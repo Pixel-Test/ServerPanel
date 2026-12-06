@@ -1,3 +1,4 @@
-versionen/
+versionen/*
+!versionen/serverpanel-1.2-76b06ac3.py
 __pycache__/
 *.pyc
