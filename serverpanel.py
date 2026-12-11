@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110175                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110176                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -11377,6 +11377,7 @@ def fwu_boot():
 # ================================================================ WEBSEITEN (nginx: einfach und geschützt)
 WEB_ROOT = "/srv/serverpanel-web"
 WEB_CONF = "/etc/nginx/conf.d/serverpanel-web.conf"
+WEB_FRONT = "/etc/nginx/conf.d/serverpanel-start.conf"
 WEB_AUTH_DIR = "/etc/nginx/serverpanel-web-auth"
 WEB_ACME = "/var/www/serverpanel-acme"
 WEB_LOGS = "/var/log/nginx"
@@ -11537,7 +11538,7 @@ def web_body(s):
 
 def web_build(sites, tunnel=False):
     out = ["# Von ServerPanel erzeugt. Änderungen von Hand gehen beim nächsten Speichern verloren.", "limit_req_zone $binary_remote_addr zone=sp_web:10m rate=20r/s;", "map $http_upgrade $sp_conn_upgrade {", "    default upgrade;", "    '' close;", "}", "",
-           "# Unbekannte Namen bekommen keine Antwort", "server {", "    listen 80;", "    listen [::]:80;", "    server_name _;", "    return 444;", "}", ""]
+           ] + ([] if os.path.exists(WEB_FRONT) else ["# Unbekannte Namen bekommen keine Antwort", "server {", "    listen 80;", "    listen [::]:80;", "    server_name _;", "    return 444;", "}", ""])
     for s in sites:
         sid = s["id"]
         head = [f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{sid}.access.log;", f"    error_log {WEB_LOGS}/sp-{sid}.error.log warn;"]
@@ -11556,6 +11557,90 @@ def web_build(sites, tunnel=False):
                 out += [f"# tunnel {s['id']}", "server {", f"    listen 127.0.0.1:{WT_PORT};", f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{s['id']}.access.log;", f"    error_log {WEB_LOGS}/sp-{s['id']}.error.log warn;",
                         "    set_real_ip_from 127.0.0.1;", "    real_ip_header CF-Connecting-IP;" if cf else "    real_ip_header X-Forwarded-For;"] + ([] if cf else ["    real_ip_recursive on;"]) + web_body(s) + ["}", ""]
     return "\n".join(out) + "\n"
+
+
+def web_front_text():
+    """Port 80 ohne Webseite: Aufruf per IP-Adresse oder Servername geht zur Anmeldung des ServerPanels (nur aus dem Heimnetz, alles andere bekommt keine Antwort)."""
+    hn = socket.gethostname().strip().lower()
+    name = ""
+    if hn and WEB_HOST_RE.match(hn):
+        name = '"~^' + re.escape(hn) + r'(\.(local|lan|home|internal|localdomain|fritz\.box))?$" 1;'
+    scheme = "https" if TLS_ON else "http"
+    return "\n".join([
+        "# Von ServerPanel erzeugt. Wer die Adresse des Servers ohne Port aufruft, landet bei der Anmeldung des ServerPanels.",
+        "map $host $sp_start_host {", "    default 0;", "    localhost 1;", '    "~^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" 1;', '    "~^\\[[0-9a-f:.]+\\]$" 1;'] + (["    " + name] if name else []) + ["}",
+        "geo $sp_start_lan {", "    default 0;", "    127.0.0.0/8 1;", "    10.0.0.0/8 1;", "    172.16.0.0/12 1;", "    192.168.0.0/16 1;", "    169.254.0.0/16 1;", "    ::1/128 1;", "    fe80::/10 1;", "    fc00::/7 1;", "}",
+        'map "$sp_start_host:$sp_start_lan" $sp_start_go {', "    default 0;", '    "1:1" 1;', "}", "",
+        "server {", "    listen 80 default_server;", "    listen [::]:80 default_server;", "    server_name _;", "    server_tokens off;", "    access_log off;",
+        "    if ($sp_start_go = 0) {", "        return 444;", "    }", "    location / {", f"        return 302 {scheme}://$host:{PORT}/;", "    }", "}", ""])
+
+
+def web_is_stock(path):
+    """Ist das die mitgelieferte Willkommensseite von nginx? (Bei Debian steht „Welcome to nginx“ nur in der HTML-Datei, die Einstellung verweist darauf.)"""
+    try:
+        t = _read(path)
+    except OSError:
+        return False
+    return "Welcome to nginx" in t or "index.nginx-debian.html" in t or "/usr/share/nginx/html" in t
+
+
+def web_stock_off():
+    """Die Willkommensseite von nginx braucht niemand. Gibt zurück, wie sich das rückgängig machen lässt."""
+    undo = []
+    stock = "/etc/nginx/sites-enabled/default"
+    try:
+        if os.path.islink(stock) and web_is_stock(os.path.realpath(stock)):
+            tgt = os.readlink(stock)
+            os.remove(stock)
+            undo.append(lambda: os.symlink(tgt, stock))
+        elif os.path.isfile(stock) and web_is_stock(stock):
+            away = "/etc/nginx/sites-available/default.vom-serverpanel-aus"
+            os.replace(stock, away)
+            undo.append(lambda: os.replace(away, stock))
+        confd = "/etc/nginx/conf.d/default.conf"
+        if os.path.isfile(confd) and web_is_stock(confd):
+            away = "/etc/nginx/default.conf.vom-serverpanel-aus"
+            os.replace(confd, away)
+            undo.append(lambda: os.replace(away, confd))
+    except OSError:
+        pass
+    return undo
+
+
+def web_front_sync():
+    ng = web_nginx()
+    if not ng:
+        return
+    with WEB_LOCK:
+        text = web_front_text()
+        had = _read(WEB_FRONT, None) if os.path.exists(WEB_FRONT) else None
+        undo = web_stock_off()
+        if had == text and not undo:
+            return
+        try:
+            if had != text:
+                web_write(WEB_FRONT, text, 0o644)
+            rc, out, err = run([ng, "-t"], timeout=30)
+        except OSError:
+            rc, out, err = 1, "", "Schreiben nicht möglich"
+        if rc != 0:                                                    # nginx mag es nicht (zum Beispiel hat eine eigene Seite schon Port 80): alles wie vorher lassen
+            try:
+                if had is None:
+                    os.remove(WEB_FRONT)
+                else:
+                    web_write(WEB_FRONT, had, 0o644)
+            except OSError:
+                pass
+            for u in undo:
+                try:
+                    u()
+                except OSError:
+                    pass
+            audit("system", "Startadresse: nginx lehnt sie ab, es bleibt alles beim Alten: " + (err or out).strip()[-150:])
+            return
+        if web_active():
+            run(["systemctl", "reload", "nginx"], timeout=60)
+        audit("system", "Startadresse: die IP-Adresse ohne Port führt jetzt zur Anmeldung des ServerPanels")
 
 
 def web_chown(path, mode):
@@ -11591,6 +11676,7 @@ def web_active():
 
 def web_apply():
     """Schreibt die nginx-Einstellungen, prüft sie und lädt nginx neu. Bei einem Fehler bleibt der alte Stand."""
+    web_front_sync()
     c = web_cfg()
     ng = web_nginx()
     sites = sorted(c["sites"].values(), key=lambda x: x["name"].lower())
@@ -11789,12 +11875,8 @@ def api_web_install(req):
         if rc != 0:
             raise ApiError("Die Installation hat nicht geklappt: " + _apt_msg(out, err))
         if what == "nginx":
-            stock = "/etc/nginx/sites-enabled/default"                    # Die Willkommensseite von nginx braucht niemand
-            try:
-                if os.path.islink(stock) and "Welcome to nginx" in _read(os.path.realpath(stock)):
-                    os.remove(stock)
-            except OSError:
-                pass
+            web_stock_off()                                               # Die Willkommensseite von nginx braucht niemand
+            web_front_sync()
             run(["systemctl", "enable", "--now", "nginx"], timeout=60)
     audit(req.user, "Webseiten: " + what + " installiert")
     return {"ok": True}
@@ -16484,6 +16566,7 @@ def serve():
         TLS_ON = True
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
+    threading.Thread(target=web_front_sync, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -16561,11 +16644,13 @@ def install():
 def uninstall():
     for c in (["stop", UNIT_NAME], ["disable", UNIT_NAME]):
         run(["systemctl"] + c)
-    for p in (f"/etc/systemd/system/{UNIT_NAME}", INSTALL_PATH):
+    for p in (f"/etc/systemd/system/{UNIT_NAME}", INSTALL_PATH, WEB_FRONT):
         try:
             os.remove(p)
         except OSError:
             pass
+    if os.path.exists("/usr/sbin/nginx") and run(["systemctl", "is-active", "nginx"])[0] == 0:
+        run(["systemctl", "reload", "nginx"])
     run(["systemctl", "daemon-reload"])
     print(f"\n  ServerPanel wurde entfernt. Einstellungen bleiben in {SERVICE_DIR} (Backups bleiben auf der Festplatte).\n")
 
