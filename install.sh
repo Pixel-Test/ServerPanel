@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# ServerPanel installieren: lädt die aktuelle Version von Google Drive und richtet sie ein.
+# ServerPanel installieren: lädt immer die NEUESTE Version aus dem Google-Drive-Ordner und richtet sie ein.
 #
 #   sudo bash install.sh
 #
-# Aktualisieren: denselben Befehl noch einmal ausführen.
+# Aktualisieren: denselben Befehl noch einmal ausführen (er nimmt wieder die neueste Version).
 # Deinstallieren: sudo python3 /usr/local/bin/serverpanel uninstall
 #
-# Eigene Quelle (zum Beispiel ein anderer Drive-Link oder ein Test):
+# Andere Quelle (zum Beispiel ein eigener Drive-Ordner oder ein Test):
+#   sudo SP_FOLDER="ORDNER-ID" bash install.sh
 #   sudo SP_URL="https://…/serverpanel.py" bash install.sh
 # Nur laden und prüfen, nichts einrichten:
 #   bash install.sh --nur-laden
 
-# >>> Hier die Datei-ID des Drive-Links eintragen <<<
-# Aus  https://drive.google.com/file/d/DATEI-ID/view  ist DATEI-ID der Teil zwischen /d/ und /view
-DRIVE_ID="HIER-DIE-DATEI-ID-EINTRAGEN"
+# Der Drive-Ordner, in dem die Versionen liegen (derselbe, den das ServerPanel für seine eigenen Updates benutzt)
+FOLDER_ID="1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4"
 
-# Optional: SHA-256 der Datei. Ist sie gesetzt, wird nur installiert, wenn sie passt (Schutz vor beschädigten oder falschen Dateien).
+# Optional: SHA-256 der Datei. Ist sie gesetzt, wird nur installiert, wenn sie passt.
 SHA256=""
 
 set -u
@@ -42,56 +42,67 @@ command -v python3 >/dev/null 2>&1 || {
   fi
 }
 
-if command -v curl >/dev/null 2>&1; then
-  hole() { curl -fsSL --retry 3 --connect-timeout 20 -c "$JAR" -b "$JAR" -o "$2" "$1"; }
-elif command -v wget >/dev/null 2>&1; then
-  hole() { wget -q --tries=3 --timeout=30 --load-cookies "$JAR" --save-cookies "$JAR" --keep-session-cookies -O "$2" "$1"; }
-else
-  if [ "$NUR_LADEN" = 0 ] && command -v apt-get >/dev/null 2>&1; then
-    info "curl fehlt, wird installiert …"
-    apt-get install -y -qq curl || fehler "curl konnte nicht installiert werden."
-    hole() { curl -fsSL --retry 3 --connect-timeout 20 -c "$JAR" -b "$JAR" -o "$2" "$1"; }
-  else
-    fehler "Weder curl noch wget gefunden. Installiere eines davon (zum Beispiel: sudo apt-get install curl)."
-  fi
-fi
-
 TMP="$(mktemp -d)" || fehler "Kein temporärer Ordner möglich."
 trap 'rm -rf "$TMP"' EXIT
-JAR="$TMP/cookies.txt"
 DATEI="$TMP/serverpanel.py"
-SEITE="$TMP/seite.html"
 
-if [ -n "${SP_URL:-}" ]; then
-  URL="$SP_URL"
-else
-  case "$DRIVE_ID" in
-    HIER-*|"") fehler "In dieser Datei fehlt noch die Drive-Datei-ID (Zeile DRIVE_ID=…)." ;;
-  esac
-  URL="https://drive.google.com/uc?export=download&id=${DRIVE_ID}"
+# Python lädt: entweder eine feste Adresse (SP_URL) oder die neueste Datei „serverpanel….py“ im Drive-Ordner
+info "Suche die neueste Version …"
+SP_FOLDER="${SP_FOLDER:-$FOLDER_ID}" python3 - "$DATEI" <<'PY'
+import hashlib, html, os, re, sys, urllib.request
+out = sys.argv[1]
+def get(url, limit=9 * 1024 * 1024):
+    rq = urllib.request.Request(url, headers={"User-Agent": "ServerPanel-Installer"})
+    with urllib.request.urlopen(rq, timeout=60) as r:
+        return r.read(limit)
+def pruefen(data):
+    """-> Release-Nummer oder 0, wenn es nicht das ServerPanel ist"""
+    if not 100_000 <= len(data) <= 8 * 1024 * 1024 or data.lstrip()[:1] == b"<":
+        return 0
+    m = re.search(rb"^RELEASE = (\d{8,12})\b", data, re.M)
+    try:
+        compile(data.decode("utf-8"), "serverpanel", "exec")
+    except (UnicodeDecodeError, SyntaxError, ValueError):
+        return 0
+    return int(m.group(1)) if m and b"ServerPanel" in data and b"def serve(" in data else 0
+def fail(msg):
+    print("FEHLER:" + msg); sys.exit(1)
+try:
+    url = os.environ.get("SP_URL")
+    if url:
+        best = get(url)
+        if not pruefen(best):
+            fail("Die geladene Datei ist nicht das ServerPanel (oder unvollständig). Ist der Link für „Jeder mit dem Link“ freigegeben?")
+        name = url
+    else:
+        fid = os.environ["SP_FOLDER"]
+        liste = os.environ.get("SP_LIST_URL", "https://drive.google.com/embeddedfolderview?id={}").format(fid)
+        dl = os.environ.get("SP_DL_URL", "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t")
+        seite = get(liste, 2 * 1024 * 1024).decode("utf-8", "replace")
+        dateien = [(m.group(1), html.unescape(m.group(2)).strip()) for m in re.finditer(r'id="entry-([A-Za-z0-9_-]{20,})".*?flip-entry-title">([^<]+)<', seite, re.S)]
+        dateien = [(i, n) for i, n in dateien if re.fullmatch(r"serverpanel[\w.\-]*\.py", n)][:8]
+        if not dateien:
+            fail("Im Drive-Ordner liegt keine Datei „serverpanel….py“, oder er ist nicht für „Jeder mit dem Link“ freigegeben.")
+        best, rel, name = None, 0, ""
+        for i, n in dateien:
+            try:
+                d = get(dl.format(i))
+            except OSError:
+                continue
+            r = pruefen(d)
+            if r > rel:
+                best, rel, name = d, r, n
+        if not best:
+            fail("Keine der Dateien im Ordner ist ein gültiges ServerPanel (oder der Download klappt nicht).")
+    open(out, "wb").write(best)
+    print("OK:" + name + " (Release " + str(pruefen(best)) + ")")
+except OSError as e:
+    fail("Der Download hat nicht geklappt (" + str(e)[:80] + "). Hast du Internet, und ist der Link freigegeben?")
+PY
+RC=$?
+if [ $RC -ne 0 ]; then
+  fehler "Es konnte keine gültige Version geladen werden. Das steht oben in der Zeile mit FEHLER."
 fi
-
-info "Lade ServerPanel herunter …"
-hole "$URL" "$DATEI" || fehler "Der Download hat nicht geklappt. Ist der Link für „Jeder mit dem Link“ freigegeben, und hast du Internet?"
-
-# Bei größeren Dateien schiebt Google eine Bestätigungsseite dazwischen: dann den Bestätigungslink nehmen
-if head -c 400 "$DATEI" | grep -qi "<html"; then
-  cp "$DATEI" "$SEITE"
-  ID="$(grep -o 'name="id" value="[^"]*"' "$SEITE" | head -1 | sed 's/.*value="//;s/"$//')"
-  CONF="$(grep -o 'name="confirm" value="[^"]*"' "$SEITE" | head -1 | sed 's/.*value="//;s/"$//')"
-  UUID="$(grep -o 'name="uuid" value="[^"]*"' "$SEITE" | head -1 | sed 's/.*value="//;s/"$//')"
-  if [ -n "$ID" ] && [ -n "$CONF" ]; then
-    hole "https://drive.usercontent.google.com/download?export=download&id=${ID}&confirm=${CONF}${UUID:+&uuid=$UUID}" "$DATEI" \
-      || fehler "Der Download hat nicht geklappt."
-  fi
-fi
-
-# Ist es wirklich das ServerPanel (und nicht eine Fehlerseite)?
-if head -c 400 "$DATEI" | grep -qi "<html" || ! head -c 600 "$DATEI" | grep -q "ServerPanel"; then
-  fehler "Die geladene Datei ist nicht das ServerPanel. Prüfe die Freigabe des Drive-Links („Jeder mit dem Link“) und die Datei-ID."
-fi
-python3 -c "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())" "$DATEI" 2>/dev/null \
-  || fehler "Die Datei ist beschädigt (unvollständig geladen). Bitte noch einmal versuchen."
 
 if [ -n "$SHA256" ]; then
   GOT="$(sha256sum "$DATEI" | cut -d' ' -f1)"
