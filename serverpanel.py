@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110176                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110177                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -197,28 +197,119 @@ def is_admin(name):
     return "sudo" in user_groups(name)
 
 
-def check_login(name, password):
-    """Prüft Benutzername + Passwort gegen /etc/shadow. -> True/False"""
-    if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}\$?", name or "") or not password or len(password) > 256:
+LOGIN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}\$?")
+
+
+def _pam_service():
+    """Eigener PAM-Dienst für das ServerPanel (ohne „rootok“: ein Passwort wird immer geprüft). -> Name oder None"""
+    path = "/etc/pam.d/serverpanel"
+    if os.path.exists(path):
+        return "serverpanel"
+    for inc in ("common-auth", "system-auth"):
+        if os.path.exists("/etc/pam.d/" + inc):
+            acc = "common-account" if inc == "common-auth" else "system-auth"
+            try:
+                with open(path, "w") as f:
+                    f.write(f"# Von ServerPanel erzeugt\nauth include {inc}\naccount include {acc}\n")
+                os.chmod(path, 0o644)
+                return "serverpanel"
+            except OSError:
+                return None
+    return None
+
+
+def _pam_auth(name, password):
+    """Fragt das System (PAM) selbst. Das klappt auch bei Passwort-Verfahren, die libcrypt nicht kennt, und bei Konten aus LDAP oder SSSD."""
+    try:
+        svc = _pam_service()
+        lib = ctypes.util.find_library("pam")
+        if not svc or not lib:
+            return False
+        pam, libc = ctypes.CDLL(lib), ctypes.CDLL(ctypes.util.find_library("c"))
+
+        class Msg(ctypes.Structure):
+            _fields_ = [("style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+        class Resp(ctypes.Structure):
+            _fields_ = [("resp", ctypes.c_void_p), ("retcode", ctypes.c_int)]
+        Conv = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(Msg)), ctypes.POINTER(ctypes.POINTER(Resp)), ctypes.c_void_p)
+
+        class PamConv(ctypes.Structure):
+            _fields_ = [("conv", Conv), ("data", ctypes.c_void_p)]
+        libc.calloc.restype = ctypes.c_void_p
+        libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+        libc.strdup.restype = ctypes.c_void_p
+        libc.strdup.argtypes = [ctypes.c_char_p]
+        pam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(PamConv), ctypes.POINTER(ctypes.c_void_p)]
+        pam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        pam.pam_acct_mgmt.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        pw = password.encode()
+
+        def talk(n, msgs, resp, _data):
+            arr = libc.calloc(n, ctypes.sizeof(Resp))
+            resp[0] = ctypes.cast(arr, ctypes.POINTER(Resp))
+            for i in range(n):
+                if msgs[i].contents.style in (1, 2):                    # Passwort- oder Texteingabe: das Passwort geben
+                    resp[0][i].resp = libc.strdup(pw)
+            return 0
+        conv = PamConv(Conv(talk), None)
+        handle = ctypes.c_void_p()
+        if pam.pam_start(svc.encode(), name.encode(), ctypes.byref(conv), ctypes.byref(handle)) != 0:
+            return False
+        rc = pam.pam_authenticate(handle, 0)
+        if rc == 0:
+            rc = pam.pam_acct_mgmt(handle, 0)
+        pam.pam_end(handle, rc)
+        return rc == 0
+    except Exception:
         return False
+
+
+def login_check(name, password):
+    """Prüft Benutzername + Passwort. -> (ok, Grund); der Grund steht bei einem Fehlschlag im Protokoll, damit man sieht, woran es liegt."""
+    if not LOGIN_NAME_RE.fullmatch(name or ""):
+        return False, "Der Benutzername enthält Zeichen, die es bei Linux-Benutzern nicht gibt."
+    if not password:
+        return False, "Es wurde kein Passwort eingegeben."
+    if len(password) > 256:
+        return False, "Das Passwort ist zu lang."
     try:
         pw = pwd.getpwnam(name)
     except KeyError:
-        return False
-    if pw.pw_shell.endswith(("nologin", "false")) or (pw.pw_uid != 0 and pw.pw_uid < 1000):
-        return False
+        return False, "Diesen Benutzer gibt es auf dem Server nicht."
+    if pw.pw_shell.endswith(("nologin", "false")):
+        return False, f"Das Konto hat keine Anmelde-Shell ({pw.pw_shell})."
+    if pw.pw_uid != 0 and pw.pw_uid < 1000:
+        return False, "Das ist ein Systemkonto (Benutzernummer unter 1000)."
     sh = read_shadow().get(name)
     if not sh:
-        return False
+        return (True, "") if _pam_auth(name, password) else (False, "Kein Passwort-Eintrag in /etc/shadow, und das System (PAM) lehnt die Anmeldung ab.")
     h = sh[1]
-    if not h or h[0] in "!*":
-        return False                                        # gesperrt oder kein Passwort
+    if not h:
+        return False, "Das Konto hat kein Passwort."
+    if h[0] in "!*":
+        return False, f"Das Konto ist gesperrt oder hat noch kein Passwort (zum Beispiel bei Cloud-Images). Passwort setzen: sudo passwd {name}"
     if sh[7].isdigit() and int(sh[7]) < int(time.time() // 86400):
-        return False                                        # Konto abgelaufen
-    lib = _load_crypt()
-    with _crypt_lock:
-        res = lib.crypt(password.encode(), h.encode())
-    return bool(res) and hmac.compare_digest(res.decode(errors="replace"), h)
+        return False, "Das Konto ist abgelaufen."
+    res = None
+    try:
+        lib = _load_crypt()
+        with _crypt_lock:
+            res = lib.crypt(password.encode(), h.encode())
+    except ApiError:
+        pass
+    if res and not res.startswith(b"*"):
+        if hmac.compare_digest(res.decode(errors="replace"), h):
+            return True, ""
+        return False, "Das Passwort stimmt nicht."
+    if _pam_auth(name, password):                          # libcrypt kennt das Verfahren nicht: das System selbst fragen
+        return True, ""
+    return False, "Das Passwort-Verfahren des Kontos kennt die Systembibliothek nicht, und das System (PAM) lehnt die Anmeldung ab (falsches Passwort?)."
+
+
+def check_login(name, password):
+    return login_check(name, password)[0]
 
 
 SESSIONS = {}
@@ -16473,10 +16564,10 @@ class Handler(BaseHTTPRequestHandler):
                     ck = f"{COOKIE}={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}" + ("; Secure" if TLS_ON else "")
                     return self._json(200, {"ok": True, "admin": is_admin(name)}, [("Set-Cookie", ck)])
                 time.sleep(0.8)
-                audit("?", f"Fehlgeschlagene Anmeldung für '{name[:32]}' von {ip}")
+                audit("?", f"Fehlgeschlagene Anmeldung für '{name[:32]}' von {ip}: " + login_check(name, pw)[1][:200])
                 if len([t for t in _fails[ip] if time.time() - t < 600]) >= 3:
                     notify("login_fail", f"⚠️ Mehrere falsche Anmeldungen am ServerPanel (zuletzt für „{name[:32]}“) von {ip}.", key="lf" + ip, min_gap=600)
-                return self._json(401, {"error": "Benutzername oder Passwort stimmt nicht."})
+                return self._json(401, {"error": "Benutzername oder Passwort stimmt nicht. Es gelten Name und Passwort eines Linux-Benutzers dieses Servers. Fehlersuche auf dem Server: sudo python3 /usr/local/bin/serverpanel anmeldecheck BENUTZER"})
             if method == "POST" and u.path == "/api/logout":
                 tok, _ = self._session()
                 with _sess_lock:
@@ -16655,6 +16746,20 @@ def uninstall():
     print(f"\n  ServerPanel wurde entfernt. Einstellungen bleiben in {SERVICE_DIR} (Backups bleiben auf der Festplatte).\n")
 
 
+def login_cli():
+    """sudo python3 /usr/local/bin/serverpanel anmeldecheck BENUTZER: zeigt, ob und warum die Anmeldung am ServerPanel (nicht) klappt."""
+    import getpass
+    name = sys.argv[2] if len(sys.argv) > 2 else input("  Benutzername: ").strip()
+    pw = getpass.getpass("  Passwort (wird nicht angezeigt): ")
+    ok, why = login_check(name, pw)
+    print()
+    if ok:
+        print(f"  Die Anmeldung als „{name}“ klappt." + (" Dieser Benutzer ist Administrator." if is_admin(name) else " Dieser Benutzer ist kein Administrator (Gruppe sudo fehlt), er hat weniger Rechte."))
+    else:
+        print(f"  Die Anmeldung als „{name}“ klappt NICHT.\n  Grund: {why}")
+    print()
+
+
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     if arg == "selftest":                                  # wird vor einem Update auf der neuen Datei ausgeführt: sie muss sich laden lassen und vollständig sein
@@ -16667,6 +16772,8 @@ def main():
         sys.exit("\n  Bitte so starten:   sudo python3 serverpanel.py\n")
     if arg == "uninstall":
         return uninstall()
+    if arg == "anmeldecheck":
+        return login_cli()
     install()
 
 

@@ -95,6 +95,18 @@ sudo python3 serverpanel.py
 sudo python3 serverpanel.py uninstall
 ```
 
+## Anmelden
+
+Du meldest dich mit **Benutzername und Passwort eines normalen Linux-Benutzers** deines Servers an, also mit denselben Daten wie bei SSH. Ein eigenes ServerPanel-Konto gibt es nicht.
+
+- Administratoren (root und alle in der Gruppe `sudo`) dürfen alles, andere Benutzer weniger.
+- Konten ohne Passwort, gesperrte Konten und Systemkonten können sich nicht anmelden. Passwort setzen: `sudo passwd BENUTZER`.
+- Klappt die Anmeldung nicht, zeigt dieser Befehl auf dem Server den Grund:
+
+  ```bash
+  sudo python3 /usr/local/bin/serverpanel anmeldecheck BENUTZER
+  ```
+
 ## Sicherheit
 
 - Das Panel ist für dein **Heimnetz** gedacht. Gib den Port im Router **nicht** ins Internet frei.
