@@ -61,19 +61,13 @@ Du brauchst einen Debian-Server (oder ein Debian-ähnliches System mit systemd) 
 
 ### Am einfachsten: ein Befehl
 
-Das Skript [`install.sh`](install.sh) holt **immer die neueste Version** aus dem Google-Drive-Ordner des Projekts, prüft sie und richtet alles ein. Fehlt Python 3, installiert es das mit.
+Dieser Befehl holt **immer die neueste Version** aus dem Google-Drive-Ordner des Projekts und richtet sie ein. Auf dem Server einfügen und Enter drücken (nur Python 3 nötig, das bei Debian meist schon da ist):
 
 ```bash
-curl -fsSL "https://drive.google.com/uc?export=download&id=SKRIPT-ID" | sudo bash
+python3 -c 'import re,html,urllib.request as u;g=lambda x:u.urlopen(x,timeout=60).read();p=g("https://drive.google.com/embeddedfolderview?id=1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4").decode("utf-8","replace");C=[(int(m.group(1)),d) for i,n in re.findall(r"id=\x22entry-([\w-]{20,})\x22.*?flip-entry-title\x22>([^<]+)<",p,re.S) if re.fullmatch(r"serverpanel[\w.-]*\.py",html.unescape(n).strip()) for d in [g("https://drive.usercontent.google.com/download?id="+i+"&export=download&confirm=t")] for m in [re.search(rb"^RELEASE = (\d{8,12})\b",d,re.M)] if m and len(d)>100000 and d[:1]!=b"<"];open("/tmp/serverpanel-neu.py","wb").write(max(C)[1] if C else exit("Im Drive-Ordner liegt keine ServerPanel-Datei."))' && sudo python3 /tmp/serverpanel-neu.py
 ```
 
-(`SKRIPT-ID` ist die Datei-ID von `install.sh` in Google Drive.) Hast du `install.sh` schon, genügt:
-
-```bash
-sudo bash install.sh
-```
-
-Zum Aktualisieren denselben Befehl noch einmal ausführen. Das Skript nimmt aus dem Ordner die Datei `serverpanel….py` mit der höchsten Release-Nummer. Den Ordner muss „Jeder mit dem Link“ lesen dürfen.
+Zum Aktualisieren denselben Befehl noch einmal ausführen. Der Ordner muss für „Jeder mit dem Link“ lesbar sein. Wer lieber ein Skript hat: [`install.sh`](install.sh) macht dasselbe mit zusätzlichen Prüfungen.
 
 ### Von Hand
 
