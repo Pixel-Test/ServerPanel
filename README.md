@@ -59,6 +59,18 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 
 Du brauchst einen Debian-Server (oder ein Debian-ähnliches System mit systemd) und Python 3.
 
+### Am einfachsten: Installationsskript
+
+Das Skript [`install.sh`](install.sh) lädt die aktuelle Version von Google Drive, prüft sie und richtet alles ein. Fehlt Python 3 oder curl, installiert es das mit.
+
+```bash
+sudo bash install.sh
+```
+
+Zum Aktualisieren denselben Befehl noch einmal ausführen. Vorher muss in der Datei in der Zeile `DRIVE_ID=` die Datei-ID des Drive-Links stehen (der Teil zwischen `/d/` und `/view`), und die Datei in Drive muss für „Jeder mit dem Link“ freigegeben sein.
+
+### Von Hand
+
 1. Lade die Datei [`serverpanel.py`](serverpanel.py) auf deinen Server.
 2. Starte sie als Administrator:
 
