@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110178                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110179                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -14389,10 +14389,13 @@ def ensure_smartctl(force=False):
     return False
 
 
-def need_smartctl():
-    """Wer eine Platte prüfen will, bekommt das Prüfprogramm sofort: fehlt es, wird es jetzt heruntergeladen und eingerichtet (dauert etwa eine Minute)."""
+def need_smartctl(confirmed=False):
+    """Wer eine Platte prüfen will, bekommt das Prüfprogramm: fehlt es, wird es nach Bestätigung heruntergeladen und eingerichtet (dauert etwa eine Minute).
+    -> True, wenn es jetzt da ist; False, wenn erst gefragt werden muss."""
     if find_smartctl():
-        return
+        return True
+    if not confirmed and HEALTH_STATE["install"] != "running":
+        return False
     if HEALTH_STATE["install"] == "running":                           # läuft schon im Hintergrund: darauf warten
         end = time.time() + 600
         while time.time() < end and HEALTH_STATE["install"] == "running" and not find_smartctl():
@@ -14401,6 +14404,7 @@ def need_smartctl():
         ensure_smartctl(True)
     if not find_smartctl():
         raise ApiError("Das Prüfprogramm (smartmontools) konnte nicht heruntergeladen werden" + (": " + HEALTH_STATE["error"] if HEALTH_STATE["error"] else "") + ". Hat der Server Internet? Von Hand geht es mit: sudo apt install smartmontools")
+    return True
 
 
 def health_time():
@@ -14534,8 +14538,8 @@ def api_disks_check(req):
     names = smart_disk_names()
     if dev and dev not in names:
         raise ApiError("Diese Festplatte kenne ich nicht.")
-    if names:
-        need_smartctl()
+    if names and not need_smartctl(req.body.get("install") is True):
+        return dict(api_disks(req), need_install=True)                      # erst nachfragen, dann herunterladen
     for d in ([dev] if dev else names):
         health_check(d, wake)
     audit(req.user, f"Festplatten-Gesundheit geprüft{' (' + dev + ')' if dev else ''}")
@@ -14546,7 +14550,8 @@ def api_disks_test(req):
     dev, kind = str(req.body.get("dev") or ""), str(req.body.get("kind") or "short")
     if dev not in smart_disk_names() or kind not in ("short", "long"):
         raise ApiError("Ungültige Anfrage.")
-    need_smartctl()
+    if not need_smartctl(req.body.get("install") is True):
+        return {"ok": False, "need_install": True}
     cur = (health_get(dev) or {}).get("test")
     if cur and cur.get("running"):
         raise ApiError("Auf dieser Platte läuft schon ein Test. Bitte warte, bis er fertig ist.")
@@ -19281,12 +19286,28 @@ function ViewServices(root) {
 function ViewDisks(root) {
   let data = null;
   const box = h('div', { class: 'grid' });
-  async function load(check, body) {
-    data = (check || body) ? await api('/api/disks/check', body || {}) : await api('/api/disks');
+  const askInstall = () => confirmBox('Prüfprogramm herunterladen?', 'Zum Prüfen der Platten braucht der Server das kleine Programm „smartmontools“. Es wird aus den Paketquellen deines Systems heruntergeladen und installiert. Das dauert etwa eine Minute.', 'Herunterladen', 'blue');
+  async function load(check, body) {                                  // -> false, wenn der Nutzer das Herunterladen abgelehnt hat
+    let r = (check || body) ? await api('/api/disks/check', body || {}) : await api('/api/disks');
+    if (r.need_install) {
+      if (!await askInstall()) { data = r; draw(); return false; }
+      toast('Das Prüfprogramm wird heruntergeladen und eingerichtet, das dauert etwa eine Minute …');
+      r = await api('/api/disks/check', Object.assign({}, body || {}, { install: true }));
+    }
+    data = r;
     draw();
+    return true;
   }
-  const sw = () => { if (data && data.smartctl === false) toast('Das Prüfprogramm wird erst heruntergeladen und eingerichtet. Das dauert etwa eine Minute …'); };
-  const topBtn = h('button', { class: 'btn blue', onclick: guardClick(async () => { try { sw(); toast('Ich prüfe die Platten …'); await load(true); toast('Fertig.', 'ok'); } catch (e) { fail(e); } }) }, icon('check'), 'Alle jetzt prüfen');
+  async function startTest(dev, kind) {
+    let r = await api('/api/disks/test', { dev, kind });
+    if (r.need_install) {
+      if (!await askInstall()) return;
+      toast('Das Prüfprogramm wird heruntergeladen und eingerichtet, das dauert etwa eine Minute …');
+      r = await api('/api/disks/test', { dev, kind, install: true });
+    }
+    toast(r.msg, 'ok'); await load(false);
+  }
+  const topBtn = h('button', { class: 'btn blue', onclick: guardClick(async () => { try { toast('Ich prüfe die Platten …'); if (await load(true)) toast('Fertig.', 'ok'); } catch (e) { fail(e); } }) }, icon('check'), 'Alle jetzt prüfen');
   root.append(head('Festplatten', 'Wie gesund sind deine Festplatten? Das ServerPanel liest ihre Gesundheitswerte (SMART) und warnt dich, bevor eine Platte kaputtgeht. Hier siehst du auch, wann sie schlafen und wer sie aufweckt, kannst Selbsttests starten und dein System auf eine neue Platte umziehen (Klonen).', topBtn), box);
   const facts = d => {
     const f = d.facts || {}, o = [];
@@ -19496,11 +19517,11 @@ function ViewDisks(root) {
       testBox(d),
       hddBox(d),
       h('div', { class: 'row wrap', style: 'margin-top:14px;gap:8px' },
-        act('Jetzt prüfen', 'grey', async () => { sw(); await load(false, { dev: d.dev }); toast('Geprüft.', 'ok'); }),
+        act('Jetzt prüfen', 'grey', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
         d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null,
-        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { sw(); await load(false, { dev: d.dev, wake: true }); toast('Geprüft.', 'ok'); }) : null,
-        testing ? null : act('Kurztest starten', 'grey', async () => { sw(); const r = await api('/api/disks/test', { dev: d.dev, kind: 'short' }); toast(r.msg, 'ok'); await load(false); }),
-        testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) { sw(); const r = await api('/api/disks/test', { dev: d.dev, kind: 'long' }); toast(r.msg, 'ok'); await load(false); } }),
+        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
+        testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
+        testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
         h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')));
   }
   function draw() {
