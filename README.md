@@ -63,6 +63,14 @@ Du brauchst einen Debian-Server (oder ein Debian-ähnliches System mit systemd) 
 
 Das Skript [`install.sh`](install.sh) lädt die aktuelle Version von Google Drive, prüft sie und richtet alles ein. Fehlt Python 3 oder curl, installiert es das mit.
 
+Ein einziger Befehl auf dem Server genügt (`SKRIPT-ID` ist die Datei-ID von `install.sh` in Google Drive):
+
+```bash
+curl -fsSL "https://drive.google.com/uc?export=download&id=SKRIPT-ID" | sudo bash
+```
+
+Oder, wenn du `install.sh` schon hast:
+
 ```bash
 sudo bash install.sh
 ```
