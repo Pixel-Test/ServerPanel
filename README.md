@@ -79,7 +79,7 @@ Zum Aktualisieren denselben Befehl noch einmal ausführen. Der Ordner muss für 
    ```
 
    Das Panel installiert sich selbst und startet als Dienst, auch nach einem Neustart.
-3. Öffne im Browser `http://<IP-DEINES-SERVERS>:8080` und melde dich mit deinem Linux-Benutzer an.
+3. Bei der ersten Einrichtung fragt das Programm nach dem Port (Enter = 8080). Danach öffne im Browser `http://<IP-DEINES-SERVERS>:PORT` und melde dich mit deinem Linux-Benutzer an. Port später ändern: `sudo python3 serverpanel.py --port 9000`
 
 ### Aktualisieren
 

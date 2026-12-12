@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110179                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110180                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -16685,12 +16685,14 @@ def serve():
 
 
 # ================================================================ INSTALLATION
-UNIT_TEXT = f"""[Unit]
+def unit_text(port):
+    return f"""[Unit]
 Description=ServerPanel (Verwaltung und Backup)
 After=network-online.target local-fs.target
 
 [Service]
 Environment=SERVERPANEL_DIR={SERVICE_DIR}
+Environment=SERVERPANEL_PORT={port}
 ExecStart=/usr/bin/python3 {INSTALL_PATH}
 Restart=always
 RestartSec=3
@@ -16698,6 +16700,74 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 """
+
+
+def _unit_port():
+    """Port aus der bisherigen Installation (oder None)."""
+    try:
+        with open(f"/etc/systemd/system/{UNIT_NAME}") as f:
+            m = re.search(r"^Environment=SERVERPANEL_PORT=(\d{1,5})\s*$", f.read(), re.M)
+        return int(m.group(1)) if m else None
+    except OSError:
+        return None
+
+
+def _port_free(p):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", p))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def choose_port():
+    """Port für das ServerPanel. Vorgabe 8080. Bei der ersten Einrichtung wird gefragt (wenn jemand am Terminal sitzt), bei Updates bleibt der bisherige.
+    Später ändern:  sudo python3 serverpanel.py --port 9000"""
+    args, want = sys.argv[1:], None
+    for i, a in enumerate(args):
+        if a == "--port" and i + 1 < len(args):
+            want = args[i + 1]
+        elif a.startswith("--port="):
+            want = a[7:]
+    if want is None and os.environ.get("SERVERPANEL_PORT"):
+        want = os.environ["SERVERPANEL_PORT"]
+    cur = _unit_port()
+    if want is not None:
+        if not (want.isdigit() and 1 <= int(want) <= 65535):
+            sys.exit("\n  Ungültiger Port. Erlaubt ist eine Zahl von 1 bis 65535, zum Beispiel:  sudo python3 serverpanel.py --port 9000\n")
+        p = int(want)
+        if p != cur and not _port_free(p):
+            sys.exit(f"\n  Der Port {p} wird schon von einem anderen Programm benutzt. Nimm einen anderen.\n")
+        return p
+    if cur:
+        return cur                                          # Update: der Port bleibt, wie er war
+    if os.path.exists(f"/etc/systemd/system/{UNIT_NAME}"):
+        return 8080                                         # Update einer älteren Installation (ohne gespeicherten Port)
+    src = None
+    try:
+        src = sys.stdin if sys.stdin.isatty() else open("/dev/tty")        # auch bei „curl … | sudo bash“ gibt es oft noch das Terminal
+    except OSError:
+        return 8080                                         # niemand zum Fragen da (zum Beispiel automatische Installation)
+    print("\n  Auf welchem Port soll das ServerPanel erreichbar sein?")
+    print("  (Eine Zahl von 1 bis 65535. Einfach Enter drücken für 8080. Später änderbar mit:  sudo python3 serverpanel.py --port 9000)")
+    for _ in range(8):
+        print("  Port [8080]: ", end="", flush=True)
+        line = src.readline()
+        if not line:
+            break
+        t = line.strip() or "8080"
+        if not (t.isdigit() and 1 <= int(t) <= 65535):
+            print("  Das ist keine gültige Portnummer.")
+            continue
+        if not _port_free(int(t)):
+            print(f"  Der Port {t} wird schon von einem anderen Programm benutzt. Bitte einen anderen wählen.")
+            continue
+        return int(t)
+    return 8080
 
 
 def server_ip():
@@ -16712,6 +16782,8 @@ def server_ip():
 
 
 def install():
+    global PORT
+    PORT = choose_port()
     print("\n  ServerPanel wird eingerichtet …")
     if not shutil.which("hdparm"):                      # für den Ruhemodus drehender Festplatten (kein Problem, wenn es nicht klappt)
         run(["apt-get", "install", "-y", "hdparm"], timeout=180)
@@ -16720,7 +16792,7 @@ def install():
     os.makedirs(SERVICE_DIR, exist_ok=True)
     os.chmod(SERVICE_DIR, 0o700)
     with open(f"/etc/systemd/system/{UNIT_NAME}", "w") as f:
-        f.write(UNIT_TEXT)
+        f.write(unit_text(PORT))
     for c in (["daemon-reload"], ["enable", UNIT_NAME], ["restart", UNIT_NAME]):
         rc, out, err = run(["systemctl"] + c)
         if rc != 0:
