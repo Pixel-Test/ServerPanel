@@ -116,9 +116,18 @@ Du meldest dich mit **Benutzername und Passwort eines normalen Linux-Benutzers**
 
 ## Für Entwickler
 
-Das ganze Panel steckt in `serverpanel.py` (Python-Server und Oberfläche in einer Datei).
+Ausgeliefert wird eine einzige Datei, `serverpanel.py`. Bearbeitet wird der Code aber in `src/`, `serverpanel.py` wird daraus gebaut:
 
-- `python3 neue_version.py` erhöht die Release-Nummer und legt eine fertige Version in `versionen/` ab.
+```
+src/reihenfolge.txt   welche Dateien in welcher Reihenfolge zusammengesetzt werden
+src/py/               der Server (ein Thema je Datei, z. B. netzwerk.py, firewall/, spiele/, nas/)
+src/web/              die Oberfläche (css/ und js/, eine Datei je Seite)
+```
+
+- Nur in `src/` ändern. Direkte Änderungen an `serverpanel.py` erkennt das Bau-Skript und bricht ab.
+- Die Dateien in `src/py/` sind Abschnitte eines Programms, keine einzelnen Module: Sie importieren sich nicht gegenseitig.
+- `python3 bauen.py` baut `serverpanel.py`.
+- `python3 neue_version.py` baut, erhöht die Release-Nummer und legt eine fertige Version in `versionen/` ab.
 - `versionen/` enthält den aktuellen fertigen Build, `tools/` die Testskripte.
 - Das Panel lässt sich zum Ausprobieren ohne Installation starten:
 
