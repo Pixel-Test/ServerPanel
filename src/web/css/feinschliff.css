@@ -1,3 +1,4 @@
+/* Datei: web/css/feinschliff.css – Oberfläche, Stil: Feinschliff fürs ganze ServerPanel (Abstände, Übergänge). */
 /* ================= Feinschliff für das ganze ServerPanel ================= */
 html{scroll-behavior:smooth}
 body{transition:background-color .35s}

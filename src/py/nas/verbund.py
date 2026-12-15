@@ -1,3 +1,6 @@
+# Datei: py/nas/verbund.py
+# NAS, Anschlüsse, Verbund, Ruhemodus: Platten zusammenfassen, vorbereiten und schlafen legen.
+
 # ---------------------------------------------------------------- NAS: Anschlüsse, Verbund, Ruhemodus
 def api_nas_ports(req):
     want = req.body.get("ports")

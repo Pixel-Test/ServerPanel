@@ -1,3 +1,7 @@
+# Datei: py/spiele/grundlagen.py
+# Spiele-Server, Grundlagen: Konfiguration, Einträge der Server, Konstanten und gemeinsame Hilfen. Die
+# übrigen Dateien in spiele/ bauen darauf auf.
+
 # ================================================================ SPIELE-SERVER
 GM_JVM_DIRS = ["/usr/lib/jvm"]
 GM_ROOT_DEFAULT = "/srv/spiele"

@@ -1,3 +1,7 @@
+# Datei: py/backup/selbsttest.py
+# Backup, Selbsttest: testet Sichern und Wiederherstellen mit Probedateien direkt auf der
+# Backup-Festplatte.
+
 # ---------------------------------------------------------------- Selbsttest
 def run_selftest(target):
     """Testet Backup + Wiederherstellen mit Probedateien direkt auf der Backup-Festplatte."""

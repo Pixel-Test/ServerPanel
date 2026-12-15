@@ -1,3 +1,7 @@
+# Datei: py/ruhemodus.py
+# Festplatten-Ruhemodus: drehende Platten nach Zeit in den Ruhezustand schicken (hdparm), Aufwecken und
+# Zustandsanzeige.
+
 # ---------------------------------------------------------------- Festplatten-Ruhemodus (HDD)
 def hdparm(*args):
     return run(["hdparm", *args], timeout=30)

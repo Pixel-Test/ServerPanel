@@ -1,3 +1,7 @@
+# Datei: py/webseiten/laender.py
+# Webseiten, Länder der Besucher: Herkunft der Aufrufe lokal bestimmen (DB-IP Country Lite), keine Adresse
+# verlässt den Server.
+
 # ---- Länder der Besucher (lokal: DB-IP Country Lite, keine Adresse verlässt den Server)
 WEB_GEO = os.path.join(DATA, "geo", "country.mmdb")
 WEB_GEO_R = {"r": None, "mt": 0.0}

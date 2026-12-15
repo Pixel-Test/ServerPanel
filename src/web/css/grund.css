@@ -1,3 +1,4 @@
+/* Datei: web/css/grund.css – Oberfläche, Stil: Farben, Schriften und Grundregeln. */
 :root{
   color-scheme:light dark;
   --brand:#F0661A; --ok:#0E9F4B; --warn:#E39500; --bad:#D92D27; --info:#2468D6; --teal:#0C8A8A;

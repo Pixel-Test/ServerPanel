@@ -42,6 +42,7 @@ py/webseiten/webseiten.py
 py/webseiten/tunnel.py
 py/webseiten/laender.py
 py/webseiten/dateien.py
+py/webseiten/herunterladen.py
 py/ueberwachung.py
 py/systemumzug.py
 py/smart.py
@@ -82,5 +83,6 @@ web/js/festplatten.js
 web/js/netzwerk.js
 web/js/server.js
 web/js/anmeldung_rahmen.js
+web/js/webseiten_dateien.js
 web/js/spiele.js
 web/ende.html

@@ -1,3 +1,6 @@
+# Datei: py/startseite.py
+# Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
+
 # ---------------------------------------------------------------- Anordnung der Startseite
 LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "grid", "nas", "proc"]
 LAYOUT_SIZES = (4, 6, 8, 12)                                          # Breite in Zwölfteln: ein Drittel, halb, zwei Drittel, ganz

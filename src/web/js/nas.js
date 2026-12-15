@@ -1,3 +1,4 @@
+/* Datei: web/js/nas.js – Oberfläche, Seite NAS: Netzwerk-Speicher, Freigaben, Platten. */
 /* ===================== Seite: NAS ===================== */
 function ViewNas(root) {
   let st = null, busy = false, working = false;

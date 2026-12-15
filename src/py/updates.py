@@ -1,3 +1,6 @@
+# Datei: py/updates.py
+# Updates: Systemaktualisierungen (apt) prüfen und einspielen, Hinweis auf nötigen Neustart.
+
 # ================================================================ UPDATES
 APT = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "apt-get"]
 UPD = {"running": "", "checked": 0, "pkgs": [], "err": "", "last": None, "tail": []}

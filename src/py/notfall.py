@@ -1,3 +1,7 @@
+# Datei: py/notfall.py
+# Notfall: ganzen Server aus einem Backup wiederherstellen (Platten suchen, Backups lesen, Zielplatte
+# vorbereiten).
+
 # ---------------------------------------------------------------- Notfall: ganzen Server wiederherstellen
 RESTORE_ROOT = os.environ.get("SERVERPANEL_RESTORE_ROOT", "/")        # nur für Tests ein anderer Ordner
 SYSTEM_SKIP = ["/etc/fstab", "/etc/crypttab", "/etc/mtab", "/etc/initramfs-tools/conf.d/resume", "/boot/grub/grub.cfg"]

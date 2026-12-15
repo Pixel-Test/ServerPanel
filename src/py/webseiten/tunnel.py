@@ -1,3 +1,6 @@
+# Datei: py/webseiten/tunnel.py
+# Webseiten, Tunnel (Cloudflare): Seiten ohne Portfreigabe im Router erreichbar machen.
+
 # ---- Tunnel (Cloudflare): Webseiten erreichbar machen, ohne im Router Ports freizugeben
 WT_BIN = "/usr/local/bin/cloudflared"
 WT_ENV = "/etc/serverpanel-tunnel.env"

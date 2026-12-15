@@ -1,3 +1,6 @@
+# Datei: py/spiele/einstellungen.py
+# Spiele-Server: Einstellungen (server.properties), Spieler, Whitelist, Dateien und Plugins bearbeiten.
+
 # ---------------------------------------------------------------- Einstellungen (server.properties), Dateien, Plugins, Spieler
 GM_PROPS = [
     ("motd", "text", "Beschreibung (MOTD)", "Der Text in der Serverliste."),

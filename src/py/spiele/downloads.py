@@ -1,3 +1,7 @@
+# Datei: py/spiele/downloads.py
+# Spiele-Server: Serverprogramme (Vanilla, Paper, Fabric …) und Versionen von den offiziellen Seiten
+# abfragen und laden.
+
 # ---------------------------------------------------------------- Downloads von den offiziellen Seiten
 def gm_http(url, limit=GM_MAX_JAR):
     return su_get(url, limit, 120)

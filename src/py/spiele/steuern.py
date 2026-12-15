@@ -1,3 +1,6 @@
+# Datei: py/spiele/steuern.py
+# Spiele-Server: Aktionen (Start, Stopp …), Befehle, Protokoll, Aktualisieren und Löschen.
+
 # ---------------------------------------------------------------- Server steuern, ändern, aktualisieren, löschen
 def api_games_action(req):
     gm_need_enabled()

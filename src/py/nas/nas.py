@@ -1,3 +1,6 @@
+# Datei: py/nas/nas.py
+# NAS (Netzwerk-Speicher): Platten, Anschlüsse, Verbund und Zustand, Grundlage für Freigaben.
+
 # ================================================================ NAS (Netzwerk-Speicher)
 NAS_MP = "/srv/nas"
 NAS_GROUP = "nasusers"

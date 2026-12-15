@@ -1,3 +1,6 @@
+# Datei: py/telegram/befehle.py
+# Telegram, Befehle: eigene Befehle und Statusabfragen, die man dem Bot schicken kann.
+
 # ================================================================ BEFEHLE per Telegram
 CMD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 CMD_RESERVED = {"start", "hilfe", "help", "status", "backup", "ja", "nein", "stop"}

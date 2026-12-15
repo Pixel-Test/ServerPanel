@@ -1,3 +1,4 @@
+/* Datei: web/js/uebersicht.js – Oberfläche, Seite Übersicht: Startseite mit Kacheln, Diagrammen, Strom, Lüfter und Überwachung. */
 /* ===================== Seite: Übersicht ===================== */
 function ViewOverview(root) {
   const admin = S.me.admin;

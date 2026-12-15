@@ -1,3 +1,6 @@
+# Datei: py/backup/status.py
+# Backup, Status und Einstellungen: Laufwerke finden, nächster Lauf, Zeitplan, Schnappschuss-Liste.
+
 # ---------------------------------------------------------------- Backup: Status & Einstellungen
 def find_drives():
     drives, seen = [], set()

@@ -1,3 +1,6 @@
+# Datei: py/protokoll.py
+# Protokoll (Audit-Log): wer hat wann was im ServerPanel getan; schreibt auch das Betriebsprotokoll.
+
 # ---------------------------------------------------------------- Protokoll
 panel_log = collections.deque(maxlen=300)      # Aktivitäten (Anmeldungen, Änderungen)
 backup_log = collections.deque(maxlen=400)     # Backup-Protokoll

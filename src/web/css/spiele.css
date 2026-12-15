@@ -1,3 +1,4 @@
+/* Datei: web/css/spiele.css – Oberfläche, Stil: Spiele-Server (Karten, Feinschliff, Bewegung). */
 /* ---- Spiele: Feinschliff und Bewegung ---- */
 .gmcard,.gmhead{position:relative;--acc:color-mix(in srgb,var(--ink3) 45%,var(--line));border-left:4px solid var(--acc);transition:transform .22s cubic-bezier(.2,.7,.2,1),box-shadow .22s,border-color .35s,background .35s}
 .gmcard[data-st=running],.gmhead[data-st=running]{--acc:var(--ok)}

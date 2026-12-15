@@ -1,3 +1,7 @@
+# Datei: py/spiele/dateien.py
+# Spiele-Server: sichere Dateizugriffe im Serverordner (keine Pfade nach außen, keine Verknüpfungen),
+# Rechte und Besitzer.
+
 # ---------------------------------------------------------------- Dateien, Rechte, Pfade
 # Wichtig: In den Server-Ordnern darf das Spiel-Programm (samt Plugins) selbst Dateien und Verknüpfungen anlegen. Das ServerPanel schreibt dort als root.
 # Deshalb nie in eine vorhandene Datei hineinschreiben und nie einer Verknüpfung folgen, sonst ließe sich root auf beliebige Systemdateien lenken.

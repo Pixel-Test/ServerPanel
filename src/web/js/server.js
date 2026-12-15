@@ -1,3 +1,4 @@
+/* Datei: web/js/server.js – Oberfläche, Seite Server: Updates, Einstellungen sichern, Telegram, Selbst-Update, Entfernen. */
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
   const gridStat = h('div', { class: 'stack', style: 'gap:10px' }), gridBox = h('div', { class: 'stack' });

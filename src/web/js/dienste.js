@@ -1,3 +1,4 @@
+/* Datei: web/js/dienste.js – Oberfläche, Seite Dienste und Autostart. */
 /* ===================== Seite: Dienste und Autostart ===================== */
 function ViewServices(root) {
   let all = [], filter = /\/bad/.test(location.hash) ? 'bad' : 'all', q = '', busy = false;

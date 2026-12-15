@@ -1,3 +1,7 @@
+# Datei: py/systemumzug.py
+# System auf eine neue Festplatte klonen (Umzug): Dateien kopieren, Startprogramm (GRUB) und Kennungen
+# anpassen.
+
 # ---------------------------------------------------------------- System auf eine neue Festplatte klonen (Umzug)
 # Dateiweise (rsync) statt Block für Block: Das läuft bei laufendem System sicher, die neue Platte darf eine andere Größe haben,
 # bekommt neue Kennungen (UUID) und ein eigenes Startprogramm (GRUB). Die alte Platte wird nur gelesen, nie verändert.

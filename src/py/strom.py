@@ -1,3 +1,6 @@
+# Datei: py/strom.py
+# Strom und Öko-Modus: Leistungsmessung (Sensoren, Steckdose), Sparmaßnahmen und Strompreis.
+
 # ---------------------------------------------------------------- Strom und Öko-Modus
 ECO_DEFAULTS = {"on": False, "saved": {}, "price": 0.35, "hdd_w": 4.0, "extras": {},
                 "base_w": None, "idle_w": 25.0, "max_w": 70.0, "plug_url": "", "plug_user": "", "plug_pass": ""}      # base_w None = Zuschlag automatisch schätzen

@@ -1,3 +1,6 @@
+# Datei: py/spiele/backups.py
+# Spiele-Server: Sicherungen anlegen, auflisten, wiederherstellen und den Server als ZIP herunterladen.
+
 # ---------------------------------------------------------------- Backups
 GM_BACKUP_SKIP = {"backups", "backup", "logs", "crash-reports", "cache", "libraries", "versions", ".screen", "debug"}
 GM_BACKUP_RE = re.compile(r"^\d{8}-\d{6}[a-z0-9-]*\.zip$")

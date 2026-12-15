@@ -1,3 +1,6 @@
+# Datei: py/einstellungen.py
+# Einstellungen des ServerPanels: laden, speichern, Vorgabewerte (eine JSON-Datei im Datenordner).
+
 # ---------------------------------------------------------------- Einstellungen
 DEFAULTS = {
     "full_system": True,

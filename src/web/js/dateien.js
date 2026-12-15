@@ -1,3 +1,4 @@
+/* Datei: web/js/dateien.js – Oberfläche, Seite Dateien und Rechte. */
 /* ===================== Seite: Dateien & Rechte ===================== */
 function ViewFiles(root) {
   let path = S.filePath || '/home', userNames = [], groupNames = [];

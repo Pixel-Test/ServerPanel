@@ -1,3 +1,4 @@
+/* Datei: web/js/festplatten.js – Oberfläche, Seite Festplatten: Zustand, Tests, neue Platte, Umzug. */
 /* ===================== Seite: Festplatten ===================== */
 function ViewDisks(root) {
   let data = null;

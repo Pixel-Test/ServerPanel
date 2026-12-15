@@ -1,3 +1,7 @@
+# Datei: py/spiele/start_stopp.py
+# Spiele-Server: starten, stoppen, Konsole, Standby (Server wacht auf Anfrage auf), Sparmodus bei leerem
+# Server.
+
 # ---------------------------------------------------------------- Server starten, stoppen, Konsole
 def gm_screen_dir(rec):
     return os.path.join(rec["dir"], ".screen")

@@ -1,3 +1,7 @@
+# Datei: py/smart.py
+# Festplatten-Gesundheit (SMART): Werte lesen, Kurz- und Langtests, Verlauf und Warnungen; lädt
+# smartmontools nach Rückfrage.
+
 # ---------------------------------------------------------------- Festplatten-Gesundheit (SMART)
 BLOCK_DIR =os.environ.get("SERVERPANEL_BLOCK_DIR", "/sys/block")
 HEALTH_INTERVAL = int(os.environ.get("SERVERPANEL_HEALTH_INTERVAL", str(6 * 3600)))

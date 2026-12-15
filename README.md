@@ -30,7 +30,7 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 | **Festplatten** | Gesundheit (SMART) verständlich erklärt, Schlafmodus, Selbsttests, und das System auf eine neue Platte klonen – mit Testlauf, bei dem nichts verändert wird. |
 | **NAS** | Platten zu einem Speicher (Spiegel/RAID) zusammenfassen, Benutzer und Freigaben für Windows, Mac und Linux, Platten schlafen, wenn niemand zugreift. |
 | **Spiele** | Minecraft-Server (Paper, Purpur, Fabric, Vanilla) erstellen, starten, Konsole, Spieler, Plugins, Dateien, Sicherungen. |
-| **Webseiten** | Eigene Seiten über nginx veröffentlichen, Passwortschutz, HTTPS, Tunnel mit Cloudflare – ohne Ports im Router freizugeben. |
+| **Webseiten** | Eigene Seiten über nginx veröffentlichen, Dateien und ganze Ordner hoch- und herunterladen, Passwortschutz, HTTPS, Tunnel mit Cloudflare – ohne Ports im Router freizugeben. |
 | **Netzwerk** | Karten und IP-Adresse, Firewall, Verbindung prüfen, Wake-on-LAN, Ping- und DNS-Werkzeuge. |
 | **Dienste** | Programme starten, stoppen, Autostart schalten, Protokolle lesen. |
 | **Benutzer & Dateien** | Benutzer und Gruppen verwalten, Dateirechte per Klick ändern. |

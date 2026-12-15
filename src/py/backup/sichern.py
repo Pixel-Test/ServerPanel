@@ -1,3 +1,7 @@
+# Datei: py/backup/sichern.py
+# Backup, Sichern: Dateien auf eine Backup-Platte kopieren (Schnappschüsse mit Hardlinks, Ausschlüsse,
+# Metadaten).
+
 # ================================================================ BACKUP
 SNAP_RE = re.compile(r"\d{4}-\d\d-\d\d_\d{6}")
 INFO_NAME = ".serverpanel.json"

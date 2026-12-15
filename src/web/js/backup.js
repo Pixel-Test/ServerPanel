@@ -1,3 +1,4 @@
+/* Datei: web/js/backup.js – Oberfläche, Seite Backup: einrichten, sichern, wiederherstellen, Notfall. */
 /* ===================== Seite: Backup ===================== */
 function ViewBackup(root) {
   let st = null, tab = S.bkTab, edit = null, drives = null, driveCheck = null, selftest = null, R = { snap: null };

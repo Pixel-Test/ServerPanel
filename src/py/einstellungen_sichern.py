@@ -1,3 +1,7 @@
+# Datei: py/einstellungen_sichern.py
+# Einstellungen sichern: alles, was das ServerPanel selbst gespeichert hat, verschlüsselt exportieren und
+# wieder einspielen.
+
 # ================================================================ EINSTELLUNGEN SICHERN
 SETTINGS_FORMAT = 1
 SET_BACKUP = ("full_system", "compression", "sources", "excludes", "keep", "schedule_enabled", "schedule_time", "sleep_after_backup", "protect_backup")

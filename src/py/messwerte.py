@@ -1,3 +1,7 @@
+# Datei: py/messwerte.py
+# Messwerte: Prozessor, Arbeitsspeicher, Temperaturen und Lüfter lesen; der Messfühler-Thread sammelt sie
+# laufend für die Diagramme.
+
 # ---------------------------------------------------------------- Messwerte
 def _read(path, default=""):
     try:

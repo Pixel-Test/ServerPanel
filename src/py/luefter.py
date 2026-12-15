@@ -1,3 +1,7 @@
+# Datei: py/luefter.py
+# Lüftersteuerung: Lüfter und Temperaturzonen erkennen, Kennlinien (leise, ausgewogen, kühl), Regelung mit
+# Schutz vor Überhitzung, Treiber für Mainboard-Chips.
+
 # ================================================================ LÜFTERSTEUERUNG
 FC_BASE = "/sys/class/hwmon"
 FC_CPU_CHIPS = ("k10temp", "coretemp", "zenpower", "cpu_thermal", "x86_pkg_temp")

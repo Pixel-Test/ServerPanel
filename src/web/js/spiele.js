@@ -1,3 +1,4 @@
+/* Datei: web/js/spiele.js – Oberfläche, Seite Spiele-Server und Seite Webseiten; am Ende steht der Start der Oberfläche (boot). */
 /* ---------- Spiele ---------- */
 const GM_STATE = { standby: ['Standby (wacht auf Anfrage auf)', 'info'], running: ['Läuft', 'ok'], starting: ['Startet …', 'info'], stopped: ['Aus', ''], crashed: ['Abgestürzt', 'bad'], failed: ['Fehler', 'bad'], creating: ['Wird erstellt …', 'info'], copying: ['Wird kopiert …', 'info'],
   unpacking: ['Wird entpackt …', 'info'], checking: ['Wird geprüft …', 'info'], rights: ['Rechte werden gesetzt …', 'info'], importing: ['Wird importiert …', 'info'], backup: ['Sicherung läuft …', 'info'], javainst: ['Java wird installiert …', 'info'], restore: ['Wird wiederhergestellt …', 'info'],
@@ -1287,13 +1288,19 @@ function ViewWebSite(root, sid) {
     const crumbs = [h('button', { class: 'btn lnk', onclick: () => loadFiles('') }, 'Hauptordner')];
     let acc = ''; (cwd ? cwd.split('/') : []).forEach(p => { acc += (acc ? '/' : '') + p; const a = acc; crumbs.push(h('span', { class: 'hint' }, '/'), h('button', { class: 'btn lnk', onclick: () => loadFiles(a) }, p)); });
     const fin = h('input', { type: 'file', multiple: true, style: 'display:none', onchange: () => { upload([...fin.files]); fin.value = ''; } });
+    const fdir = h('input', { type: 'file', multiple: true, style: 'display:none', onchange: async () => {
+      const list = [...fdir.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f })); fdir.value = '';
+      if (list.length && await webUploadFolder(sid, cwd, list)) { sig = ''; await loadFiles(cwd, true); await load(false); }
+    } });
+    fdir.setAttribute('webkitdirectory', '');
     return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Dateien'),
       !S1.has_index ? h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'notice warn' }, 'Es fehlt eine Startseite. Lege eine Datei „index.html“ an oder lade ein ZIP hoch, in dem sie liegt.')) : null,
-      h('div', { class: 'row wrap', style: 'padding:12px 16px;gap:8px' }, ...crumbs, h('span', { class: 'grow' }), fin, h('button', { class: 'btn blue sm', onclick: () => fin.click() }, icon('plus'), 'Dateien hochladen'), h('button', { class: 'btn grey sm', onclick: newFile }, 'Neue Textdatei')),
+      h('div', { class: 'row wrap', style: 'padding:12px 16px 0;gap:4px' }, ...crumbs),
+      h('div', { class: 'row wrap', style: 'padding:10px 16px 12px;gap:8px' }, fin, fdir, h('button', { class: 'btn blue sm', onclick: () => fin.click() }, icon('plus'), 'Dateien hochladen'), h('button', { class: 'btn blue sm', onclick: () => fdir.click() }, icon('plus'), 'Ordner hochladen'), h('button', { class: 'btn grey sm', onclick: newFile }, 'Neue Textdatei'), h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, cwd) }, cwd ? 'Diesen Ordner als ZIP laden' : 'Ganze Webseite als ZIP laden')),
       ...(files && files.entries.length ? files.entries.map(e => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, e.dir ? h('button', { class: 'btn lnk', style: 'font-weight:700', onclick: () => loadFiles((cwd ? cwd + '/' : '') + e.name) }, '📁 ' + e.name) : h('b', null, e.name), h('div', { class: 'hint' }, e.dir ? 'Ordner' : fmtB(e.size) + ' · ' + date(e.mtime))),
-        h('div', { class: 'row', style: 'gap:6px' }, e.text ? h('button', { class: 'btn grey sm', onclick: () => editFile(e.name) }, 'Bearbeiten') : null,
+        h('div', { class: 'row', style: 'gap:6px' }, h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, (cwd ? cwd + '/' : '') + e.name) }, e.dir ? 'Als ZIP' : 'Herunterladen'), e.text ? h('button', { class: 'btn grey sm', onclick: () => editFile(e.name) }, 'Bearbeiten') : null,
           h('button', { class: 'btn lnk', onclick: async () => { if (!await confirmBox('„' + e.name + '“ löschen?', e.dir ? 'Der Ordner mit allem darin wird gelöscht.' : 'Die Datei wird gelöscht.', 'Löschen')) return; try { await api('/api/web/file_delete', { id: sid, path: (cwd ? cwd + '/' : '') + e.name }); await loadFiles(cwd, true); load(false); } catch (er) { fail(er); } } }, 'Löschen')))) : [h('div', { class: 'gmrow' }, h('div', { class: 'hint' }, 'Dieser Ordner ist leer.'))]),
-      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen aus ZIPs entfernt. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
+      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ hinzufügen und jede Datei oder jeden Ordner (als ZIP) herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
   }
   function tabSet() {
     return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Einstellungen'),

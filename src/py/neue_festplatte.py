@@ -1,3 +1,6 @@
+# Datei: py/neue_festplatte.py
+# Neue Festplatte einrichten: unbenutzte Platten finden, formatieren, einhängen.
+
 # ---------------------------------------------------------------- Neue Festplatte einrichten
 import struct, uuid, fcntl
 

@@ -1,3 +1,6 @@
+# Datei: py/spiele/ueberblick.py
+# Spiele-Server: Übersicht aller Server, Ein/Aus der Funktion, Wächter und Menü.
+
 # ---------------------------------------------------------------- Überblick, Ein/Aus, Wächter
 def api_games(req):
     c = gm_cfg()

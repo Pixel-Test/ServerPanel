@@ -1,3 +1,7 @@
+# Datei: py/installation.py
+# Installation und Start: Einrichten als Dienst (Port-Abfrage bei der ersten Einrichtung), Entfernen,
+# Befehlszeile und Einstiegspunkt.
+
 # ================================================================ INSTALLATION
 def unit_text(port):
     return f"""[Unit]

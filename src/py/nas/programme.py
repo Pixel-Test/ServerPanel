@@ -1,3 +1,6 @@
+# Datei: py/nas/programme.py
+# NAS, Programme und Freigaben: Samba einrichten, Benutzer und Freigaben verwalten.
+
 # ---------------------------------------------------------------- NAS: Programme, Samba, Benutzer, Freigaben
 def _nas_install_worker():
     NAS_STATE.update(install="running", install_err="")

@@ -1,3 +1,6 @@
+# Datei: py/spiele/einrichten.py
+# Spiele-Server: nötige Programme (Java) und den Benutzer für die Server einrichten.
+
 # ---------------------------------------------------------------- Programme und Benutzer einrichten
 def gm_install_worker(java=21):
     try:

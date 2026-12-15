@@ -1,3 +1,7 @@
+# Datei: py/selbstupdate.py
+# Selbst-Update: sucht im Google-Drive-Ordner die neueste Version, prüft sie (Selbsttest) und startet sich
+# damit neu.
+
 # ================================================================ SELBST-UPDATE (neue Version von Google Drive holen)
 SU_DIR = os.path.join(DATA, "update")
 SU_VERS = os.path.join(DATA, "versions")

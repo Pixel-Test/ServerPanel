@@ -1,3 +1,7 @@
+# Datei: py/dienste.py
+# Dienste und Autostart (systemd): auflisten, starten, stoppen, neu starten, Protokoll lesen;
+# Herunterfahren und Neustart.
+
 # ---------------------------------------------------------------- Dienste / Autostart
 SVC_RE = re.compile(r"[A-Za-z0-9:_.@\\-]+\.service")
 PROTECTED_UNIT = UNIT_NAME

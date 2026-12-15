@@ -1,3 +1,6 @@
+# Datei: py/firewall/ufw.py
+# Firewall, ufw: ist ufw schon da, steuert das ServerPanel sie, statt eine zweite Firewall anzulegen.
+
 # ---- ufw (Uncomplicated Firewall): ist sie schon da, steuert das ServerPanel sie, statt eine zweite Firewall daneben zu setzen
 FWU_FILES = ["/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/etc/ufw/ufw.conf"]
 FWU_ACCESS_ID = "0a11ac35"

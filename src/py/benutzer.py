@@ -1,3 +1,6 @@
+# Datei: py/benutzer.py
+# Benutzer und Gruppen: Linux-Benutzer anlegen, ändern, sperren, löschen; Gruppen und sudo-Rechte.
+
 # ---------------------------------------------------------------- Benutzer & Gruppen
 USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 

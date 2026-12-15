@@ -1,3 +1,4 @@
+/* Datei: web/css/design2026.css – Oberfläche, Stil: aktuelles Design (Farben, Radien, Akzente). */
 /* ================= Design 2026 ================= */
 :root{--brand2:#E8348B;--r1:12px;--r2:20px;--r3:28px;--edge:color-mix(in srgb,var(--ink) 10%,transparent);--surf:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,255,255,.76));--grad:linear-gradient(120deg,var(--brand),var(--brand2));--bg:#EEF0F5;--panel:#FFFFFF;--well:#EDF0F4;--line:#D5DAE3;--line2:#E3E7EE;--ink:#10141C;--ink2:#485263;--ink3:#717C8E;--sh1:0 1px 2px rgba(20,25,45,.07);--sh2:0 1px 2px rgba(20,25,45,.05),0 18px 40px -22px rgba(20,25,45,.28);
   --font:"Inter","Geist","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--num:"Inter","Geist","Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}

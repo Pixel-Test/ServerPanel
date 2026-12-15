@@ -1,3 +1,7 @@
+# Datei: py/webserver.py
+# Web-Server des ServerPanels: Routen (welche Adresse welche Funktion aufruft), Anfragen, Anmeldung,
+# Berechtigungen, HTTPS und Betrieb.
+
 # ================================================================ WEB-SERVER
 class Req:
     def __init__(self, handler, parsed, body, sess):
@@ -131,6 +135,7 @@ ROUTES = {
     ("POST", "/api/web/file_put"): (api_web_file_put, "admin"),
     ("POST", "/api/web/file_delete"): (api_web_file_delete, "admin"),
     ("POST", "/api/web/upload"): (api_web_upload, "admin"),
+    ("POST", "/api/web/dl_token"): (api_web_dl_token, "admin"),
     ("POST", "/api/web/deploy"): (api_web_deploy, "admin"),
     ("POST", "/api/web/log"): (api_web_log, "admin"),
     ("POST", "/api/web/stats"): (api_web_stats, "admin"),
@@ -238,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(204, b"")
             if method == "GET" and u.path == "/api/games/zip":
                 return gm_zip_http(self, u)
+            if method == "GET" and u.path == "/api/web/download":
+                return web_dl_http(self, u)
             if not u.path.startswith("/api/"):
                 return self._json(404, {"error": "Nicht gefunden"})
 

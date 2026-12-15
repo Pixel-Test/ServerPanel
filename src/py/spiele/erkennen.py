@@ -1,3 +1,7 @@
+# Datei: py/spiele/erkennen.py
+# Spiele-Server: vorhandene Server erkennen und untersuchen (Art, Version, Java-Aufruf), Grundlage für den
+# Import.
+
 # ---------------------------------------------------------------- Server erkennen (Import)
 def gm_parse_java_args(args):
     """Aus einem Java-Aufruf: Speicher, Zusatz-Optionen, Server-Datei."""

@@ -1,3 +1,6 @@
+# Datei: py/backup/wiederherstellen.py
+# Backup, Wiederherstellen: Dateien oder Ordner aus einem Schnappschuss zurückholen.
+
 # ---------------------------------------------------------------- Wiederherstellen
 def count_tree(path):
     files = size = 0

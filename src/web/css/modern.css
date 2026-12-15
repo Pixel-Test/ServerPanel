@@ -1,3 +1,4 @@
+/* Datei: web/css/modern.css – Oberfläche, Stil: modernes Aussehen (Verläufe, Schatten, Rundungen); die Farben bleiben. */
 /* ================= Modernes Aussehen (alle Farben bleiben, wie sie waren) ================= */
 :root{
   --ring:color-mix(in srgb,var(--info) 30%,transparent)

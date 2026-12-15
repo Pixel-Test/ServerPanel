@@ -1,3 +1,4 @@
+/* Datei: web/js/netzwerk.js – Oberfläche, Seite Netzwerk: Anschlüsse, Adressen, Firewall. */
 /* ===================== Seite: Netzwerk ===================== */
 function fwInit(box, sumEl) {                               // Firewall im Bereich Netzwerk
   let ST = null, edit = null, base = '', games = null, tick = null, lastSig = '';

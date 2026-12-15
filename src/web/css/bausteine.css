@@ -1,3 +1,4 @@
+/* Datei: web/css/bausteine.css – Oberfläche, Stil: wiederverwendbare Bausteine (Knöpfe, Karten, Listen, Dialoge, Meldungen). */
 /* ---------- Bausteine ---------- */
 
 .pt{display:flex;align-items:center;gap:10px;margin-bottom:14px}

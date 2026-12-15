@@ -1,3 +1,7 @@
+# Datei: py/telegram/meldungen.py
+# Telegram, Benachrichtigungen: Meldungen bei Ereignissen (Anmeldung, Ausfall, Warnungen) an den Bot
+# senden.
+
 # ================================================================ BENACHRICHTIGUNG per Telegram
 TG_API = os.environ.get("SERVERPANEL_TELEGRAM_API", "https://api.telegram.org")
 TG_TOKEN_RE = re.compile(r"^\d{5,14}:[A-Za-z0-9_-]{30,60}$")

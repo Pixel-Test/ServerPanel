@@ -1,3 +1,4 @@
+/* Datei: web/js/festplatten_zustand.js – Oberfläche: Plattenzustand, gemeinsam für Startseite und Seite Festplatten. */
 /* ===================== Festplatten-Zustand (gemeinsam für Startseite und Seite Festplatten) ===================== */
 const HEALTH_TXT = { ok: 'Gut', warn: 'Beobachten', bad: 'Austauschen', unknown: 'Unbekannt' };
 const HEALTH_CLS = { ok: 'ok', warn: 'warn', bad: 'bad', unknown: '' };

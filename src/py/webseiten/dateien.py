@@ -1,3 +1,7 @@
+# Datei: py/webseiten/dateien.py
+# Webseiten, Dateien: Dateiliste, Bearbeiten, Löschen, Hochladen (Datei, ZIP, Ordner als ZIP) und
+# Einspielen, frühere Version zurückholen.
+
 # ---- Dateien
 def web_rel(rel):
     rel = str(rel or "").replace("\\", "/").strip("/")
@@ -167,9 +171,9 @@ def api_web_deploy(req):
         if name.lower().endswith(".zip"):
             tmp = tempfile.mkdtemp(dir=WEB_ROOT if os.path.isdir(WEB_ROOT) else None)
             gm_unzip(up, tmp, max_bytes=WEB_SITE_MAX)
-            root_ = web_find_root(tmp)
+            root_ = tmp if b.get("keep") is True else web_find_root(tmp)       # keep: ein hochgeladener Ordner behält seinen Namen
             web_scan(root_)
-            if replace and dest == base:
+            if replace and dest == base and b.get("keep") is not True:
                 prev = base + ".prev"                                    # die bisherige Version bleibt als Sicherung (nur eine)
                 shutil.rmtree(prev, ignore_errors=True)
                 os.rename(base, prev)

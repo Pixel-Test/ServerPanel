@@ -1,3 +1,4 @@
+/* Datei: web/css/rahmen.css – Oberfläche, Stil: Rahmen der Seite (Menü links, Inhalt). */
 /* ---------- Rahmen ---------- */
 .shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
 .rail{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:6px;padding:22px 14px 16px;background:var(--panel);border-right:1px solid var(--line);box-shadow:inset -1px 0 0 var(--hi)}

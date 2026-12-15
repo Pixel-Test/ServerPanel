@@ -1,3 +1,6 @@
+# Datei: py/ping.py
+# Ping in die Außenwelt: prüft laufend die Verbindung ins Internet und zeigt Ausfälle.
+
 # ---------------------------------------------------------------- Ping in die Außenwelt
 PING_TARGETS = ("1.1.1.1", "8.8.8.8")                    # Cloudflare und Google: zwei Ziele, damit nicht ein einzelner Ausfall als „Internet weg“ gilt
 PING_EVERY = int(os.environ.get("SERVERPANEL_PING_EVERY", "10"))

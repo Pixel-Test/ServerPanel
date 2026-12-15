@@ -1,3 +1,7 @@
+# Datei: py/spiele/import.py
+# Spiele-Server: bestehenden Server übernehmen (Ordner, ZIP oder Upload); sicheres Auspacken von
+# ZIP-Dateien.
+
 # ---------------------------------------------------------------- Import: Ordner, ZIP, Upload
 def gm_unzip(zpath, dest, job=None, max_bytes=30 * 1024 ** 3, max_files=300_000):
     """Packt ein ZIP sicher aus: keine Pfade nach draußen, keine Verknüpfungen, begrenzte Größe."""

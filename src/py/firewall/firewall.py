@@ -1,3 +1,7 @@
+# Datei: py/firewall/firewall.py
+# Firewall (nftables): eigene Tabelle mit Regeln; der Zugang zum ServerPanel und zu SSH bleibt immer
+# offen, mit Rückfall bei Aussperrung.
+
 # ================================================================ FIREWALL (nftables, eigene Tabelle)
 FW_TABLE = "serverpanel_fw"
 FW_FILE = "/etc/serverpanel-firewall.nft"

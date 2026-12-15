@@ -1,3 +1,6 @@
+# Datei: py/ueberwachung.py
+# Überwachung: eigene Wächter für Ports, Webseiten, Dienste und Programme mit Meldung bei Ausfall.
+
 # ================================================================ ÜBERWACHUNG (eigene Wächter auf der Startseite)
 WATCH_KINDS = ("port", "http", "service", "process", "game")
 WATCH_MAX = 40

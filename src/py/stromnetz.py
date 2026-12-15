@@ -1,3 +1,7 @@
+# Datei: py/stromnetz.py
+# Stromnetz-Wächter: erkennt Ausfälle, Spannungseinbrüche und Schwankungen am Netz (Messung per Steckdose)
+# und fährt den Server bei Bedarf geordnet herunter.
+
 # ---------------------------------------------------------------- Stromnetz-Wächter
 GRID_SENS = {"ruhig": (190.0, 6, 14), "normal": (200.0, 4, 10), "empfindlich": (207.0, 3, 7)}     # Spannung (V), ab wie vielen Störungen warnen, ab wie vielen herunterfahren
 GRID_WINDOW = 600                                                                                # so viele Sekunden zählen Störungen

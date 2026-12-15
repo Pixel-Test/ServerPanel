@@ -1,3 +1,7 @@
+# Datei: py/netzwerk.py
+# Netzwerk: Anschlüsse, IP-Adressen (DHCP oder fest), DNS und Gateway ändern, mit Rückfall bei
+# Verbindungsverlust.
+
 # ================================================================ NETZWERK
 NET_SYS = "/sys/class/net"
 NET_DIR = os.path.join(DATA, "net")

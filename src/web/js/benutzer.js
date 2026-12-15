@@ -1,3 +1,4 @@
+/* Datei: web/js/benutzer.js – Oberfläche, Seite Benutzer: Benutzer und Gruppen verwalten. */
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
   let data = null, showSys = false;

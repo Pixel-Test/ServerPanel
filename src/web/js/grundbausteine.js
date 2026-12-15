@@ -1,3 +1,4 @@
+/* Datei: web/js/grundbausteine.js – Oberfläche, Grundbausteine: Elemente bauen (h), Server-Anfragen (api), Dialoge, Meldungen, Formate und Bauteile für alle Seiten. */
 'use strict';
 /* ===================== Grundbausteine ===================== */
 const NS = 'http://www.w3.org/2000/svg';

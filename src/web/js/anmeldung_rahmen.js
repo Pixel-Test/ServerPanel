@@ -1,3 +1,4 @@
+/* Datei: web/js/anmeldung_rahmen.js – Oberfläche: Anmeldeseite und Rahmen (Menü) um alle Seiten. */
 /* ===================== Anmeldung & Rahmen ===================== */
 function showLogin(msg) {
   stopPoll(); S.me = null;

@@ -1,3 +1,6 @@
+# Datei: py/dateirechte.py
+# Dateien und Rechte: Ordner durchsehen, Besitzer, Gruppe und Zugriffsrechte ändern.
+
 # ---------------------------------------------------------------- Dateien & Rechte
 NO_RECURSIVE = {"/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run",
                 "/sbin", "/srv", "/sys", "/usr", "/var", "/mnt", "/media", "/opt"}

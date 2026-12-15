@@ -1,3 +1,7 @@
+# Datei: py/webseiten/webseiten.py
+# Webseiten (nginx): Webseiten anlegen und ausliefern, Passwortschutz, HTTPS (Let's Encrypt),
+# Weiterleitungen, Vorderseite des Servers.
+
 # ================================================================ WEBSEITEN (nginx: einfach und geschützt)
 WEB_ROOT = "/srv/serverpanel-web"
 WEB_CONF = "/etc/nginx/conf.d/serverpanel-web.conf"

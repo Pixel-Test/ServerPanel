@@ -1,3 +1,7 @@
+# Datei: py/anmeldung.py
+# Anmeldung: Prüfung von Benutzername und Passwort gegen das Linux-System (shadow, Rückfall PAM),
+# Sitzungen, Administrator-Rechte, Sperre nach Fehlversuchen, Befehl anmeldecheck.
+
 # ---------------------------------------------------------------- Anmeldung
 _crypt = None
 _crypt_lock = threading.Lock()

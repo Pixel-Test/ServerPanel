@@ -1,3 +1,6 @@
+# Datei: py/spiele/erstellen.py
+# Spiele-Server: neuen Server anlegen (Version wählen, einrichten, Einstellungen vorbelegen).
+
 # ---------------------------------------------------------------- Server erstellen
 GM_UPLOADS = os.path.join(DATA, "games_upload")
 GM_VER_CACHE = {}
