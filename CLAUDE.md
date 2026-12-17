@@ -7,7 +7,7 @@ Web-Panel für Linux-Heimserver (Debian/Ubuntu), nur Python-Standardbibliothek, 
 Anmeldung = normaler Linux-Benutzer + Passwort (Administrator = sudo/root).
 
 ## Arbeitsweise (wichtig, spart Token)
-- **Nie `serverpanel.py` lesen oder bearbeiten.** Sie wird gebaut. Bearbeitet wird `src/` (rund 80 Dateien, jede mit Beschreibung in der ersten Zeile). Erst `Grep` in `src/`, dann nur die nötige Datei lesen.
+- **`serverpanel.py` nie bearbeiten** (sie wird gebaut), bearbeitet wird nur `src/` (rund 80 Dateien, jede mit Beschreibung in der ersten Zeile). **Lesen darfst und sollst du den Code**, aber gezielt, damit es wenig Token kostet: erst `Grep` in `src/`, dann die passende Datei (oder den passenden Abschnitt) lesen. Die ganze `serverpanel.py` am Stück zu lesen ist unnötig, denn `src/` enthält denselben Code, nur sortiert. Bei Fragen zum Gesamtbild zuerst die Kopfzeilen der Dateien ansehen (`Grep "^# Datei:" src`).
 - `src/reihenfolge.txt` = Reihenfolge des Zusammensetzens (neue Datei dort eintragen). `src/py/*` sind Abschnitte eines Programms, keine Module (keine Imports untereinander; Importe stehen in `src/py/kopf.py`). `src/py/seite.py` enthält die Marke `@@SEITE@@`, dort kommt `src/web/*` (CSS, JS, HTML) hinein. In `src/web/` darf nie `"""` stehen.
 - `python bauen.py` baut `serverpanel.py` (`--pruefen`: passt sie zu src?). Bricht ab, wenn `serverpanel.py` direkt geändert wurde (`--trotzdem` überschreibt).
 - `python neue_version.py` = bauen + RELEASE in `src/py/kopf.py` um 1 erhöhen + Kopie nach `versionen/serverpanel-1.2-<sha8>.py`. **Jede Lieferung an den Nutzer ist so eine Datei**; das Selbst-Update nimmt die mit der höchsten RELEASE.
