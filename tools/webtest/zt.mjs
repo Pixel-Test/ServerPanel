@@ -1,0 +1,10 @@
+import fs from 'fs'; import vm from 'vm';
+const code = fs.readFileSync('src/web/js/webseiten_dateien.js','utf8');
+const calls=[]; const ctx = { console, File, Blob, TextEncoder, Uint8Array, Uint32Array, Date, Math, fmtB: n=>n+'B', toast:(m,k)=>calls.push(['toast',m]), fail:e=>calls.push(['fail',String(e)]), confirmBox: async (...a)=>{calls.push(['confirm',a[0],a[1]]); return true;}, webUpload: async (f)=>{ctx.__zip=Buffer.from(await f.arrayBuffer()); return 'abc';}, api: async (p,b)=>{calls.push(['api',p,JSON.stringify(b)]); return {};}, h:()=>({}), document:{} };
+vm.createContext(ctx); vm.runInContext(code, ctx);
+const mk=(n,t)=>{const f=new File([t],n.split('/').pop(),{lastModified:Date.UTC(2024,5,7,12,30,10)}); return {path:n,file:f}};
+const big=Buffer.alloc(300000); for(let i=0;i<big.length;i++) big[i]=(i*7+13)&255;
+const entries=[mk('seite/index.html','<h1>Grüße äöü</h1>'),mk('seite/css/stil.css','a{b:c}'),mk('seite/leer.txt',''),mk('seite/bild.bin',big),mk('seite/.git/config','x'),mk('seite/x.php','<?php'),mk('seite/a&b.html','x'),mk('seite/Ünter ordner/ä ö.js','1')];
+const ok = await vm.runInContext('webUploadFolder', ctx)('sid1','',entries);
+fs.writeFileSync(process.argv[2], ctx.__zip);
+console.log(ok, JSON.stringify(calls,null,0));
