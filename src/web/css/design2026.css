@@ -1,0 +1,76 @@
+/* Datei: web/css/design2026.css – Oberfläche, Stil: aktuelles Design (Farben, Radien, Akzente). */
+/* ================= Design 2026 ================= */
+:root{--brand2:#E8348B;--r1:12px;--r2:20px;--r3:28px;--edge:color-mix(in srgb,var(--ink) 10%,transparent);--surf:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,255,255,.76));--grad:linear-gradient(120deg,var(--brand),var(--brand2));--bg:#EEF0F5;--panel:#FFFFFF;--well:#EDF0F4;--line:#D5DAE3;--line2:#E3E7EE;--ink:#10141C;--ink2:#485263;--ink3:#717C8E;--sh1:0 1px 2px rgba(20,25,45,.07);--sh2:0 1px 2px rgba(20,25,45,.05),0 18px 40px -22px rgba(20,25,45,.28);
+  --font:"Inter","Geist","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--num:"Inter","Geist","Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+@media (prefers-color-scheme:dark){:root{--brand2:#FF4FA3;--bg:#07090D;--panel:#12151C;--well:#0B0E13;--line:#272D39;--line2:#1C212B;--ink:#F1F3F8;--ink2:#A9B2C3;--ink3:#737D90;--edge:rgba(255,255,255,.075);--surf:linear-gradient(180deg,rgba(28,33,44,.82),rgba(17,20,28,.82));--sh1:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px rgba(0,0,0,.45);--sh2:inset 0 1px 0 rgba(255,255,255,.05),0 24px 48px -28px rgba(0,0,0,.9)}}
+body{background:radial-gradient(760px 520px at 8% -8%,color-mix(in srgb,var(--brand) 15%,transparent),transparent 70%),radial-gradient(900px 560px at 96% 0%,color-mix(in srgb,#6D5BFF 13%,transparent),transparent 70%),radial-gradient(800px 600px at 60% 112%,color-mix(in srgb,var(--brand2) 9%,transparent),transparent 70%),var(--bg);background-attachment:fixed;letter-spacing:-.006em}
+
+/* Karten: Glasflächen */
+.plate,.gmgroup,.webtile,.wcard{background:var(--surf);border:1px solid var(--edge);box-shadow:var(--sh2)}
+.plate,.gmgroup,.webtile{border-radius:var(--r2)}
+.plate:not(.edit):not(.lamps):hover{border-color:color-mix(in srgb,var(--ink) 18%,transparent)}
+.gmgroup>summary,.gmgroup>.gh{padding:16px 22px;font-size:16.5px;letter-spacing:-.015em;background:none}
+.gmgroup[open]>summary,.gmgroup>.gh{border-bottom-color:var(--edge)}
+.gmrow{padding:16px 22px;border-bottom-color:var(--edge)}
+.gmrow:last-child{border-bottom:0}
+.pt{font-size:17px;letter-spacing:-.018em}
+.well,.chart,.webmap{border-radius:16px;box-shadow:inset 0 0 0 1px var(--edge)}
+
+/* Überschriften und Zahlen */
+.h1{font-size:40px;font-weight:760;letter-spacing:-.04em}
+.big{font-weight:660;letter-spacing:-.055em}
+.hicon{border-radius:18px;color:#fff;background:var(--grad);border:0;box-shadow:0 14px 28px -14px var(--brand)}
+
+/* Seitenleiste */
+.logo{background:var(--grad);border-radius:12px}
+.av{background:var(--grad)}
+.navgrp{padding:11px 14px 3px;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3)}
+.nl{border-radius:13px;padding:8px 14px}
+.nl.on{background:color-mix(in srgb,var(--brand) 13%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--brand) 24%,transparent)}
+.nl.more{display:none}
+@media (min-width:821px){.rail{background:var(--surf);border-color:var(--edge);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}.rail .nav{overflow-y:auto;min-height:0;scrollbar-width:none}.rail .nl{flex:none}}
+@media (min-width:821px) and (max-height:780px){.rail .navgrp{padding:7px 14px 1px}.rail .nl{padding:5px 14px}.rail .hint{display:none}}
+
+/* Knöpfe, Reiter, Eingaben */
+.btn{border-radius:99px;padding-left:20px;padding-right:20px}
+.btn.sm{border-radius:99px}
+.btn.ib{border-radius:12px;padding:0}
+.btn.go,.btn.blue,.btn.stop{background:linear-gradient(180deg,color-mix(in srgb,var(--c) 84%,#fff),var(--c));border-color:transparent;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 10px 22px -12px var(--c)}
+.btn.blue{--c:#4F6BFF}
+.btn.grey{background:color-mix(in srgb,var(--ink) 5%,transparent);border-color:var(--edge);box-shadow:none}
+.btn.grey:hover{background:color-mix(in srgb,var(--ink) 10%,transparent);border-color:color-mix(in srgb,var(--ink) 18%,transparent)}
+.tabs{border-radius:99px;background:color-mix(in srgb,var(--ink) 5%,transparent);box-shadow:inset 0 0 0 1px var(--edge)}
+.tab{border-radius:99px;padding:9px 18px}
+.tabs{flex-wrap:wrap;overflow:visible;border-radius:25px}
+.tab.on{background:var(--panel);box-shadow:var(--sh1),0 0 0 1px var(--edge)}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
+.notice{border-radius:16px;border-left-width:1px}
+.notice.bad{border-left-color:color-mix(in srgb,var(--bad) 50%,transparent)}.notice.warn{border-left-color:color-mix(in srgb,var(--warn) 55%,transparent)}.notice.ok{border-left-color:color-mix(in srgb,var(--ok) 50%,transparent)}.notice.info{border-left-color:color-mix(in srgb,var(--info) 50%,transparent)}
+.led i{border-radius:99px}
+.webbars i,.webcb i{background:var(--grad)}
+.navprog{background:var(--grad)}
+dialog{background:var(--panel);border-color:var(--edge)}
+
+/* Startseite: Kopf als Statuskarte */
+.head:has(.lamp.xl){position:relative;overflow:hidden;padding:26px 28px;border-radius:var(--r3);border:1px solid var(--edge);background:var(--surf);box-shadow:var(--sh2);align-items:center;margin-bottom:16px}
+.head:has(.lamp.xl.ok){background:radial-gradient(560px 260px at 0 50%,color-mix(in srgb,var(--ok) 22%,transparent),transparent 72%),var(--surf)}
+.head:has(.lamp.xl.warn){background:radial-gradient(560px 260px at 0 50%,color-mix(in srgb,var(--warn) 24%,transparent),transparent 72%),var(--surf)}
+.head:has(.lamp.xl.bad){background:radial-gradient(560px 260px at 0 50%,color-mix(in srgb,var(--bad) 25%,transparent),transparent 72%),var(--surf)}
+
+/* Startseite: Bento-Kacheln, jede Zeile ist gefüllt */
+.plate.lamps{display:flex;flex-wrap:wrap;gap:12px}
+.plate.lamps .lm{flex:1 1 190px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 10px;align-items:center;background:var(--surf);border:1px solid var(--edge);border-radius:var(--r2);padding:16px 18px 18px}
+.plate.lamps .lm .lamp{grid-column:2;grid-row:1;width:10px;height:10px;margin:0 3px}
+.plate.lamps .lm b{grid-column:1;grid-row:1;font-size:13px;font-weight:600;color:var(--ink3)}
+.plate.lamps .lm span:not(.lamp){grid-column:1/-1;grid-row:2;font-size:27px;font-weight:720;letter-spacing:-.04em;line-height:1.05}
+.plate.lamps .lm:has(.lamp.bad){border-color:color-mix(in srgb,var(--bad) 42%,transparent);background:radial-gradient(140% 100% at 100% 0,color-mix(in srgb,var(--bad) 20%,transparent),transparent 65%),var(--surf)}
+.plate.lamps .lm:has(.lamp.warn){border-color:color-mix(in srgb,var(--warn) 40%,transparent);background:radial-gradient(140% 100% at 100% 0,color-mix(in srgb,var(--warn) 18%,transparent),transparent 65%),var(--surf)}
+
+/* Alle-Seiten-Menü (Handy) */
+.moregrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.moreit{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 6px;min-width:0;border-radius:18px;border:1px solid var(--edge);background:color-mix(in srgb,var(--ink) 4%,transparent);color:var(--ink);text-decoration:none;font-weight:600;font-size:13px;text-align:center;overflow-wrap:anywhere}
+.moreit svg{width:24px;height:24px;color:var(--ink2)}
+.moreit.on{border-color:color-mix(in srgb,var(--brand) 55%,transparent);background:color-mix(in srgb,var(--brand) 15%,transparent)}
+.moreit.on svg{color:var(--brand)}
+.moreme{padding-top:14px;border-top:1px solid var(--edge)}
+

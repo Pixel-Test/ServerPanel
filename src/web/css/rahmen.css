@@ -1,0 +1,29 @@
+/* Datei: web/css/rahmen.css – Oberfläche, Stil: Rahmen der Seite (Menü links, Inhalt). */
+/* ---------- Rahmen ---------- */
+.shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.rail{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:6px;padding:22px 14px 16px;background:var(--panel);border-right:1px solid var(--line);box-shadow:inset -1px 0 0 var(--hi)}
+.brand{display:flex;align-items:center;gap:11px;padding:0 8px 22px}
+.logo{width:34px;height:34px;display:grid;align-content:center;gap:4px;padding:0 7px}
+.logo i{display:block;height:5px;border-radius:2px;background:#fff;opacity:.95}
+.logo i:last-child{width:55%}
+
+.nav{display:flex;flex-direction:column;gap:3px}
+.nl{display:flex;align-items:center;gap:12px;color:var(--ink2);text-decoration:none;font-weight:600;position:relative;border:0;background:none;cursor:pointer;text-align:left;width:100%}
+.nl svg{width:22px;height:22px;flex:none}
+.nl:hover{background:var(--well);color:var(--ink)}
+.nl.on{background:var(--well)}
+.nl.on::before{content:"";position:absolute;left:-14px;top:9px;bottom:9px;width:5px;border-radius:0 3px 3px 0;background:var(--brand)}
+.me{margin-top:auto;display:flex;align-items:center;gap:10px;padding:12px 8px 0;border-top:1px solid var(--line2)}
+.av{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font:700 17px var(--num);flex:none}
+.me .who{min-width:0;flex:1}
+.me .who b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.me .who span{font-size:13px;color:var(--ink3)}
+.main{min-width:0;padding:30px 38px 70px;max-width:1760px;width:100%;margin:0 auto}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap}
+
+.sub{color:var(--ink2);margin-top:8px;max-width:62ch}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr))}
+.s4{grid-column:span 4}.s5{grid-column:span 5}.s6{grid-column:span 6}.s7{grid-column:span 7}.s8{grid-column:span 8}.s12{grid-column:1/-1}
+
+.nt .short{display:none}
+

@@ -5,6 +5,9 @@
 !README.md
 !install.sh
 !screenshots/
+!src/
+!src/**
+!bauen.py
 !screenshots/*.jpg
 !versionen/
 versionen/*

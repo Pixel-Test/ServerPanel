@@ -1,0 +1,22 @@
+/* Datei: web/css/grund.css – Oberfläche, Stil: Farben, Schriften und Grundregeln. */
+:root{
+  color-scheme:light dark;
+  --brand:#F0661A; --ok:#0E9F4B; --warn:#E39500; --bad:#D92D27; --info:#2468D6; --teal:#0C8A8A;
+  --off:#B7C1C9; --hi:rgba(255,255,255,.75)
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --brand:#FF7B35; --ok:#2BC46F; --warn:#F2B01E; --bad:#F0554F; --info:#5B94F0; --teal:#2DB9B9;
+    --off:#33444F; --hi:rgba(255,255,255,.05)
+}
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+h1,h2,h3,p{margin:0}
+a{color:var(--info)}
+.num,.big,.unit,.tn{font-variant-numeric:tabular-nums}
+
+[hidden]{display:none!important}
+
