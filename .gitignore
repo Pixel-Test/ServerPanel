@@ -1,8 +1,11 @@
-# Nur diese zwei Dateien gehören auf GitHub
+# Auf GitHub gehören nur diese Dateien
 *
 !.gitignore
 !serverpanel.py
+!README.md
+!install.sh
+!screenshots/
+!screenshots/*.jpg
 !versionen/
-!versionen/serverpanel-1.2-dd94e43d.py
 versionen/*
 !versionen/serverpanel-1.2-dd94e43d.py
