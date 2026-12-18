@@ -1,5 +1,8 @@
+# Nur diese zwei Dateien gehören auf GitHub
+*
+!.gitignore
+!serverpanel.py
+!versionen/
+!versionen/serverpanel-1.2-dd94e43d.py
 versionen/*
-!versionen/serverpanel-1.2-76b06ac3.py
-__pycache__/
-*.pyc
-umzug/
+!versionen/serverpanel-1.2-dd94e43d.py

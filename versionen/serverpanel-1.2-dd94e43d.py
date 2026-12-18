@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110175                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110182                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -61,6 +61,9 @@ def need(cmd, inp=None, timeout=60):
     return out
 
 
+# Datei: py/protokoll.py
+# Protokoll (Audit-Log): wer hat wann was im ServerPanel getan; schreibt auch das Betriebsprotokoll.
+
 # ---------------------------------------------------------------- Protokoll
 panel_log = collections.deque(maxlen=300)      # Aktivitäten (Anmeldungen, Änderungen)
 backup_log = collections.deque(maxlen=400)     # Backup-Protokoll
@@ -90,6 +93,9 @@ def blog(msg):
         backup_log.append(line)
         _write("[backup] " + line)
 
+
+# Datei: py/einstellungen.py
+# Einstellungen des ServerPanels: laden, speichern, Vorgabewerte (eine JSON-Datei im Datenordner).
 
 # ---------------------------------------------------------------- Einstellungen
 DEFAULTS = {
@@ -138,6 +144,10 @@ def init_config():
         except (OSError, ValueError):
             pass
 
+
+# Datei: py/anmeldung.py
+# Anmeldung: Prüfung von Benutzername und Passwort gegen das Linux-System (shadow, Rückfall PAM),
+# Sitzungen, Administrator-Rechte, Sperre nach Fehlversuchen, Befehl anmeldecheck.
 
 # ---------------------------------------------------------------- Anmeldung
 _crypt = None
@@ -197,28 +207,119 @@ def is_admin(name):
     return "sudo" in user_groups(name)
 
 
-def check_login(name, password):
-    """Prüft Benutzername + Passwort gegen /etc/shadow. -> True/False"""
-    if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}\$?", name or "") or not password or len(password) > 256:
+LOGIN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}\$?")
+
+
+def _pam_service():
+    """Eigener PAM-Dienst für das ServerPanel (ohne „rootok“: ein Passwort wird immer geprüft). -> Name oder None"""
+    path = "/etc/pam.d/serverpanel"
+    if os.path.exists(path):
+        return "serverpanel"
+    for inc in ("common-auth", "system-auth"):
+        if os.path.exists("/etc/pam.d/" + inc):
+            acc = "common-account" if inc == "common-auth" else "system-auth"
+            try:
+                with open(path, "w") as f:
+                    f.write(f"# Von ServerPanel erzeugt\nauth include {inc}\naccount include {acc}\n")
+                os.chmod(path, 0o644)
+                return "serverpanel"
+            except OSError:
+                return None
+    return None
+
+
+def _pam_auth(name, password):
+    """Fragt das System (PAM) selbst. Das klappt auch bei Passwort-Verfahren, die libcrypt nicht kennt, und bei Konten aus LDAP oder SSSD."""
+    try:
+        svc = _pam_service()
+        lib = ctypes.util.find_library("pam")
+        if not svc or not lib:
+            return False
+        pam, libc = ctypes.CDLL(lib), ctypes.CDLL(ctypes.util.find_library("c"))
+
+        class Msg(ctypes.Structure):
+            _fields_ = [("style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+        class Resp(ctypes.Structure):
+            _fields_ = [("resp", ctypes.c_void_p), ("retcode", ctypes.c_int)]
+        Conv = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(Msg)), ctypes.POINTER(ctypes.POINTER(Resp)), ctypes.c_void_p)
+
+        class PamConv(ctypes.Structure):
+            _fields_ = [("conv", Conv), ("data", ctypes.c_void_p)]
+        libc.calloc.restype = ctypes.c_void_p
+        libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+        libc.strdup.restype = ctypes.c_void_p
+        libc.strdup.argtypes = [ctypes.c_char_p]
+        pam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(PamConv), ctypes.POINTER(ctypes.c_void_p)]
+        pam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        pam.pam_acct_mgmt.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        pw = password.encode()
+
+        def talk(n, msgs, resp, _data):
+            arr = libc.calloc(n, ctypes.sizeof(Resp))
+            resp[0] = ctypes.cast(arr, ctypes.POINTER(Resp))
+            for i in range(n):
+                if msgs[i].contents.style in (1, 2):                    # Passwort- oder Texteingabe: das Passwort geben
+                    resp[0][i].resp = libc.strdup(pw)
+            return 0
+        conv = PamConv(Conv(talk), None)
+        handle = ctypes.c_void_p()
+        if pam.pam_start(svc.encode(), name.encode(), ctypes.byref(conv), ctypes.byref(handle)) != 0:
+            return False
+        rc = pam.pam_authenticate(handle, 0)
+        if rc == 0:
+            rc = pam.pam_acct_mgmt(handle, 0)
+        pam.pam_end(handle, rc)
+        return rc == 0
+    except Exception:
         return False
+
+
+def login_check(name, password):
+    """Prüft Benutzername + Passwort. -> (ok, Grund); der Grund steht bei einem Fehlschlag im Protokoll, damit man sieht, woran es liegt."""
+    if not LOGIN_NAME_RE.fullmatch(name or ""):
+        return False, "Der Benutzername enthält Zeichen, die es bei Linux-Benutzern nicht gibt."
+    if not password:
+        return False, "Es wurde kein Passwort eingegeben."
+    if len(password) > 256:
+        return False, "Das Passwort ist zu lang."
     try:
         pw = pwd.getpwnam(name)
     except KeyError:
-        return False
-    if pw.pw_shell.endswith(("nologin", "false")) or (pw.pw_uid != 0 and pw.pw_uid < 1000):
-        return False
+        return False, "Diesen Benutzer gibt es auf dem Server nicht."
+    if pw.pw_shell.endswith(("nologin", "false")):
+        return False, f"Das Konto hat keine Anmelde-Shell ({pw.pw_shell})."
+    if pw.pw_uid != 0 and pw.pw_uid < 1000:
+        return False, "Das ist ein Systemkonto (Benutzernummer unter 1000)."
     sh = read_shadow().get(name)
     if not sh:
-        return False
+        return (True, "") if _pam_auth(name, password) else (False, "Kein Passwort-Eintrag in /etc/shadow, und das System (PAM) lehnt die Anmeldung ab.")
     h = sh[1]
-    if not h or h[0] in "!*":
-        return False                                        # gesperrt oder kein Passwort
+    if not h:
+        return False, "Das Konto hat kein Passwort."
+    if h[0] in "!*":
+        return False, f"Das Konto ist gesperrt oder hat noch kein Passwort (zum Beispiel bei Cloud-Images). Passwort setzen: sudo passwd {name}"
     if sh[7].isdigit() and int(sh[7]) < int(time.time() // 86400):
-        return False                                        # Konto abgelaufen
-    lib = _load_crypt()
-    with _crypt_lock:
-        res = lib.crypt(password.encode(), h.encode())
-    return bool(res) and hmac.compare_digest(res.decode(errors="replace"), h)
+        return False, "Das Konto ist abgelaufen."
+    res = None
+    try:
+        lib = _load_crypt()
+        with _crypt_lock:
+            res = lib.crypt(password.encode(), h.encode())
+    except ApiError:
+        pass
+    if res and not res.startswith(b"*"):
+        if hmac.compare_digest(res.decode(errors="replace"), h):
+            return True, ""
+        return False, "Das Passwort stimmt nicht."
+    if _pam_auth(name, password):                          # libcrypt kennt das Verfahren nicht: das System selbst fragen
+        return True, ""
+    return False, "Das Passwort-Verfahren des Kontos kennt die Systembibliothek nicht, und das System (PAM) lehnt die Anmeldung ab (falsches Passwort?)."
+
+
+def check_login(name, password):
+    return login_check(name, password)[0]
 
 
 SESSIONS = {}
@@ -299,6 +400,10 @@ def get_session(tok):
             return None
         return dict(s, tok=tok)
 
+
+# Datei: py/messwerte.py
+# Messwerte: Prozessor, Arbeitsspeicher, Temperaturen und Lüfter lesen; der Messfühler-Thread sammelt sie
+# laufend für die Diagramme.
 
 # ---------------------------------------------------------------- Messwerte
 def _read(path, default=""):
@@ -649,6 +754,9 @@ def failed_services():
         _failed_cache[1] = len([l for l in out.splitlines() if l.strip()]) if rc == 0 else 0
     return _failed_cache[1]
 
+
+# Datei: py/strom.py
+# Strom und Öko-Modus: Leistungsmessung (Sensoren, Steckdose), Sparmaßnahmen und Strompreis.
 
 # ---------------------------------------------------------------- Strom und Öko-Modus
 ECO_DEFAULTS = {"on": False, "saved": {}, "price": 0.35, "hdd_w": 4.0, "extras": {},
@@ -1039,6 +1147,10 @@ class PowerMeter(threading.Thread):
             except Exception as e:
                 audit("system", f"Strom-Messung: {type(e).__name__}: {e}")
 
+
+# Datei: py/stromnetz.py
+# Stromnetz-Wächter: erkennt Ausfälle, Spannungseinbrüche und Schwankungen am Netz (Messung per Steckdose)
+# und fährt den Server bei Bedarf geordnet herunter.
 
 # ---------------------------------------------------------------- Stromnetz-Wächter
 GRID_SENS = {"ruhig": (190.0, 6, 14), "normal": (200.0, 4, 10), "empfindlich": (207.0, 3, 7)}     # Spannung (V), ab wie vielen Störungen warnen, ab wie vielen herunterfahren
@@ -2682,6 +2794,9 @@ def api_metrics(req):
     return d
 
 
+# Datei: py/benutzer.py
+# Benutzer und Gruppen: Linux-Benutzer anlegen, ändern, sperren, löschen; Gruppen und sudo-Rechte.
+
 # ---------------------------------------------------------------- Benutzer & Gruppen
 USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 
@@ -2891,6 +3006,9 @@ def api_group_delete(req):
     return {"ok": True}
 
 
+# Datei: py/dateirechte.py
+# Dateien und Rechte: Ordner durchsehen, Besitzer, Gruppe und Zugriffsrechte ändern.
+
 # ---------------------------------------------------------------- Dateien & Rechte
 NO_RECURSIVE = {"/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run",
                 "/sbin", "/srv", "/sys", "/usr", "/var", "/mnt", "/media", "/opt"}
@@ -3015,6 +3133,10 @@ def api_fs_set(req):
     return {"ok": True, "changed": count[0], "failed": count[1]}
 
 
+# Datei: py/dienste.py
+# Dienste und Autostart (systemd): auflisten, starten, stoppen, neu starten, Protokoll lesen;
+# Herunterfahren und Neustart.
+
 # ---------------------------------------------------------------- Dienste / Autostart
 SVC_RE = re.compile(r"[A-Za-z0-9:_.@\\-]+\.service")
 PROTECTED_UNIT = UNIT_NAME
@@ -3125,6 +3247,10 @@ def api_server_info(req):
     d["sessions"] = len(SESSIONS)
     return d
 
+
+# Datei: py/luefter.py
+# Lüftersteuerung: Lüfter und Temperaturzonen erkennen, Kennlinien (leise, ausgewogen, kühl), Regelung mit
+# Schutz vor Überhitzung, Treiber für Mainboard-Chips.
 
 # ================================================================ LÜFTERSTEUERUNG
 FC_BASE = "/sys/class/hwmon"
@@ -3967,6 +4093,10 @@ def _fc_exit(*a):
         os._exit(0)
 
 
+# Datei: py/einstellungen_sichern.py
+# Einstellungen sichern: alles, was das ServerPanel selbst gespeichert hat, verschlüsselt exportieren und
+# wieder einspielen.
+
 # ================================================================ EINSTELLUNGEN SICHERN
 SETTINGS_FORMAT = 1
 SET_BACKUP = ("full_system", "compression", "sources", "excludes", "keep", "schedule_enabled", "schedule_time", "sleep_after_backup", "protect_backup")
@@ -4183,6 +4313,10 @@ def api_full_import(req, restart=True):
         threading.Timer(2.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()      # der Dienst startet sich selbst neu und lädt alles frisch
     return {"ok": True, "files": sorted(files), "restart": restart, "meta": {k: meta.get(k) for k in ("host", "version", "created", "driver")}}
 
+
+# Datei: py/selbstupdate.py
+# Selbst-Update: sucht im Google-Drive-Ordner die neueste Version, prüft sie (Selbsttest) und startet sich
+# damit neu.
 
 # ================================================================ SELBST-UPDATE (neue Version von Google Drive holen)
 SU_DIR = os.path.join(DATA, "update")
@@ -4463,6 +4597,10 @@ def api_selfupdate_rollback(req):
     su_launch(os.path.join(SU_VERS, name), None)
     return {"ok": True}
 
+
+# Datei: py/netzwerk.py
+# Netzwerk: Anschlüsse, IP-Adressen (DHCP oder fest), DNS und Gateway ändern, mit Rückfall bei
+# Verbindungsverlust.
 
 # ================================================================ NETZWERK
 NET_SYS = "/sys/class/net"
@@ -4927,6 +5065,10 @@ def net_alerts(admin):
     return out
 
 
+# Datei: py/spiele/grundlagen.py
+# Spiele-Server, Grundlagen: Konfiguration, Einträge der Server, Konstanten und gemeinsame Hilfen. Die
+# übrigen Dateien in spiele/ bauen darauf auf.
+
 # ================================================================ SPIELE-SERVER
 GM_JVM_DIRS = ["/usr/lib/jvm"]
 GM_ROOT_DEFAULT = "/srv/spiele"
@@ -5168,6 +5310,10 @@ def gm_tools():
     return {"screen": bool(shutil.which("screen")), "runuser": bool(shutil.which("runuser")), "systemd_run": bool(shutil.which("systemd-run")), "java": sorted(gm_java_list()), "apt": apt_ok()}
 
 
+# Datei: py/spiele/downloads.py
+# Spiele-Server: Serverprogramme (Vanilla, Paper, Fabric …) und Versionen von den offiziellen Seiten
+# abfragen und laden.
+
 # ---------------------------------------------------------------- Downloads von den offiziellen Seiten
 def gm_http(url, limit=GM_MAX_JAR):
     return su_get(url, limit, 120)
@@ -5264,6 +5410,10 @@ def gm_download_jar(kind, version, dest):
     os.replace(tmp, dest)
     return hashlib.sha256(data).hexdigest()
 
+
+# Datei: py/spiele/dateien.py
+# Spiele-Server: sichere Dateizugriffe im Serverordner (keine Pfade nach außen, keine Verknüpfungen),
+# Rechte und Besitzer.
 
 # ---------------------------------------------------------------- Dateien, Rechte, Pfade
 # Wichtig: In den Server-Ordnern darf das Spiel-Programm (samt Plugins) selbst Dateien und Verknüpfungen anlegen. Das ServerPanel schreibt dort als root.
@@ -5451,6 +5601,9 @@ def gm_props_write(d, changes, uid=None, gid=None):
     os.replace(tmp, p)
 
 
+# Datei: py/spiele/einrichten.py
+# Spiele-Server: nötige Programme (Java) und den Benutzer für die Server einrichten.
+
 # ---------------------------------------------------------------- Programme und Benutzer einrichten
 def gm_install_worker(java=21):
     try:
@@ -5518,6 +5671,10 @@ def gm_ensure_root():
     os.chmod(cfg["root"], 0o755)
     return pw, cfg["root"]
 
+
+# Datei: py/spiele/start_stopp.py
+# Spiele-Server: starten, stoppen, Konsole, Standby (Server wacht auf Anfrage auf), Sparmodus bei leerem
+# Server.
 
 # ---------------------------------------------------------------- Server starten, stoppen, Konsole
 def gm_screen_dir(rec):
@@ -6020,6 +6177,9 @@ def gm_view(rec):
             "owned": bool(rec.get("owned")), "cmd": " ".join(rec["cmd"]) if rec.get("cmd") else "", "java_min": rec.get("java_min"), **st}
 
 
+# Datei: py/spiele/erstellen.py
+# Spiele-Server: neuen Server anlegen (Version wählen, einrichten, Einstellungen vorbelegen).
+
 # ---------------------------------------------------------------- Server erstellen
 GM_UPLOADS = os.path.join(DATA, "games_upload")
 GM_VER_CACHE = {}
@@ -6124,6 +6284,10 @@ def api_games_create(req):
     audit(req.user, f"Spiele: Server „{name}“ ({GM_KINDS[kind]} {version}) wird erstellt")
     return {"ok": True, "id": sid}
 
+
+# Datei: py/spiele/erkennen.py
+# Spiele-Server: vorhandene Server erkennen und untersuchen (Art, Version, Java-Aufruf), Grundlage für den
+# Import.
 
 # ---------------------------------------------------------------- Server erkennen (Import)
 def gm_parse_java_args(args):
@@ -6301,6 +6465,10 @@ def api_games_inspect(req):
     d = gm_safe_dir(str(req.body.get("path") or ""))
     return gm_inspect(d)
 
+
+# Datei: py/spiele/import.py
+# Spiele-Server: bestehenden Server übernehmen (Ordner, ZIP oder Upload); sicheres Auspacken von
+# ZIP-Dateien.
 
 # ---------------------------------------------------------------- Import: Ordner, ZIP, Upload
 def gm_unzip(zpath, dest, job=None, max_bytes=30 * 1024 ** 3, max_files=300_000):
@@ -6548,6 +6716,9 @@ def api_games_upload(req):
         os.replace(part, os.path.join(GM_UPLOADS, uid_ + ".zip"))
     return {"upload": uid_, "size": size, "done": done}
 
+
+# Datei: py/spiele/einstellungen.py
+# Spiele-Server: Einstellungen (server.properties), Spieler, Whitelist, Dateien und Plugins bearbeiten.
 
 # ---------------------------------------------------------------- Einstellungen (server.properties), Dateien, Plugins, Spieler
 GM_PROPS = [
@@ -7280,6 +7451,9 @@ def api_games_players(req):
             "banned": gm_json_names(d, "banned-players.json"), "running": gm_running(rec), "whitelist_on": gm_props_read(d).get("white-list") == "true"}
 
 
+# Datei: py/spiele/backups.py
+# Spiele-Server: Sicherungen anlegen, auflisten, wiederherstellen und den Server als ZIP herunterladen.
+
 # ---------------------------------------------------------------- Backups
 GM_BACKUP_SKIP = {"backups", "backup", "logs", "crash-reports", "cache", "libraries", "versions", ".screen", "debug"}
 GM_BACKUP_RE = re.compile(r"^\d{8}-\d{6}[a-z0-9-]*\.zip$")
@@ -7687,6 +7861,9 @@ def _gm_try(fn):
         audit("system", "Spiele: " + (e.msg if isinstance(e, ApiError) else f"{type(e).__name__}: {e}")[:150])
 
 
+# Datei: py/spiele/steuern.py
+# Spiele-Server: Aktionen (Start, Stopp …), Befehle, Protokoll, Aktualisieren und Löschen.
+
 # ---------------------------------------------------------------- Server steuern, ändern, aktualisieren, löschen
 def api_games_action(req):
     gm_need_enabled()
@@ -7954,6 +8131,9 @@ def api_games_delete(req):
     audit(req.user, f"Spiele: Server „{rec['name']}“ entfernt{' (Dateien gelöscht)' if removed else ''}")
     return {"ok": True, "files_removed": removed}
 
+
+# Datei: py/spiele/ueberblick.py
+# Spiele-Server: Übersicht aller Server, Ein/Aus der Funktion, Wächter und Menü.
 
 # ---------------------------------------------------------------- Überblick, Ein/Aus, Wächter
 def api_games(req):
@@ -8617,6 +8797,9 @@ def gm_watcher():
         time.sleep(10)
 
 
+# Datei: py/updates.py
+# Updates: Systemaktualisierungen (apt) prüfen und einspielen, Hinweis auf nötigen Neustart.
+
 # ================================================================ UPDATES
 APT = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "apt-get"]
 UPD = {"running": "", "checked": 0, "pkgs": [], "err": "", "last": None, "tail": []}
@@ -8769,6 +8952,10 @@ def api_updates_set(req):
         save_config()
     return {"ok": True}
 
+
+# Datei: py/backup/sichern.py
+# Backup, Sichern: Dateien auf eine Backup-Platte kopieren (Schnappschüsse mit Hardlinks, Ausschlüsse,
+# Metadaten).
 
 # ================================================================ BACKUP
 SNAP_RE = re.compile(r"\d{4}-\d\d-\d\d_\d{6}")
@@ -9267,6 +9454,9 @@ def scheduler():
             blog(f"Zeitplan-Fehler: {e}")
 
 
+# Datei: py/backup/wiederherstellen.py
+# Backup, Wiederherstellen: Dateien oder Ordner aus einem Schnappschuss zurückholen.
+
 # ---------------------------------------------------------------- Wiederherstellen
 def count_tree(path):
     files = size = 0
@@ -9513,6 +9703,10 @@ def api_backup_delete(req):
     return {"ok": True}
 
 
+# Datei: py/backup/selbsttest.py
+# Backup, Selbsttest: testet Sichern und Wiederherstellen mit Probedateien direkt auf der
+# Backup-Festplatte.
+
 # ---------------------------------------------------------------- Selbsttest
 def run_selftest(target):
     """Testet Backup + Wiederherstellen mit Probedateien direkt auf der Backup-Festplatte."""
@@ -9664,6 +9858,9 @@ def api_backup_selftest(req):
     audit(req.user, f"Backup-Selbsttest: {sum(r['ok'] for r in res)}/{len(res)} bestanden")
     return {"results": res, "ok": all(r["ok"] for r in res)}
 
+
+# Datei: py/backup/status.py
+# Backup, Status und Einstellungen: Laufwerke finden, nächster Lauf, Zeitplan, Schnappschuss-Liste.
 
 # ---------------------------------------------------------------- Backup: Status & Einstellungen
 def find_drives():
@@ -9818,6 +10015,10 @@ def api_backup_check(req):
     t = req.q1("target")
     return check_target(_norm_abs(t), req.q1("allow") == "1") if t else {"ok": False, "problems": ["Kein Ordner."]}
 
+
+# Datei: py/ruhemodus.py
+# Festplatten-Ruhemodus: drehende Platten nach Zeit in den Ruhezustand schicken (hdparm), Aufwecken und
+# Zustandsanzeige.
 
 # ---------------------------------------------------------------- Festplatten-Ruhemodus (HDD)
 def hdparm(*args):
@@ -10291,6 +10492,9 @@ def api_disks_power_set(req):
     return {"ok": True}
 
 
+# Datei: py/neue_festplatte.py
+# Neue Festplatte einrichten: unbenutzte Platten finden, formatieren, einhängen.
+
 # ---------------------------------------------------------------- Neue Festplatte einrichten
 import struct, uuid, fcntl
 
@@ -10499,6 +10703,10 @@ def fmtsize(n):
         n /= 1000
 
 
+# Datei: py/notfall.py
+# Notfall: ganzen Server aus einem Backup wiederherstellen (Platten suchen, Backups lesen, Zielplatte
+# vorbereiten).
+
 # ---------------------------------------------------------------- Notfall: ganzen Server wiederherstellen
 RESTORE_ROOT = os.environ.get("SERVERPANEL_RESTORE_ROOT", "/")        # nur für Tests ein anderer Ordner
 SYSTEM_SKIP = ["/etc/fstab", "/etc/crypttab", "/etc/mtab", "/etc/initramfs-tools/conf.d/resume", "/boot/grub/grub.cfg"]
@@ -10705,6 +10913,10 @@ def api_restore_system(req):
         if not started:
             run_lock.release()
 
+
+# Datei: py/firewall/firewall.py
+# Firewall (nftables): eigene Tabelle mit Regeln; der Zugang zum ServerPanel und zu SSH bleibt immer
+# offen, mit Rückfall bei Aussperrung.
 
 # ================================================================ FIREWALL (nftables, eigene Tabelle)
 FW_TABLE = "serverpanel_fw"
@@ -11104,6 +11316,9 @@ def fw_boot():
         audit("system", f"Firewall: Start fehlgeschlagen: {str(e)[:120]}")
 
 
+# Datei: py/firewall/ufw.py
+# Firewall, ufw: ist ufw schon da, steuert das ServerPanel sie, statt eine zweite Firewall anzulegen.
+
 # ---- ufw (Uncomplicated Firewall): ist sie schon da, steuert das ServerPanel sie, statt eine zweite Firewall daneben zu setzen
 FWU_FILES = ["/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/etc/ufw/ufw.conf"]
 FWU_ACCESS_ID = "0a11ac35"
@@ -11374,9 +11589,14 @@ def fwu_boot():
     audit("system", "Firewall (ufw): unbestätigte Änderung nach Neustart zurückgesetzt")
 
 
+# Datei: py/webseiten/webseiten.py
+# Webseiten (nginx): Webseiten anlegen und ausliefern, Passwortschutz, HTTPS (Let's Encrypt),
+# Weiterleitungen, Vorderseite des Servers.
+
 # ================================================================ WEBSEITEN (nginx: einfach und geschützt)
 WEB_ROOT = "/srv/serverpanel-web"
 WEB_CONF = "/etc/nginx/conf.d/serverpanel-web.conf"
+WEB_FRONT = "/etc/nginx/conf.d/serverpanel-start.conf"
 WEB_AUTH_DIR = "/etc/nginx/serverpanel-web-auth"
 WEB_ACME = "/var/www/serverpanel-acme"
 WEB_LOGS = "/var/log/nginx"
@@ -11537,7 +11757,7 @@ def web_body(s):
 
 def web_build(sites, tunnel=False):
     out = ["# Von ServerPanel erzeugt. Änderungen von Hand gehen beim nächsten Speichern verloren.", "limit_req_zone $binary_remote_addr zone=sp_web:10m rate=20r/s;", "map $http_upgrade $sp_conn_upgrade {", "    default upgrade;", "    '' close;", "}", "",
-           "# Unbekannte Namen bekommen keine Antwort", "server {", "    listen 80;", "    listen [::]:80;", "    server_name _;", "    return 444;", "}", ""]
+           ] + ([] if os.path.exists(WEB_FRONT) else ["# Unbekannte Namen bekommen keine Antwort", "server {", "    listen 80;", "    listen [::]:80;", "    server_name _;", "    return 444;", "}", ""])
     for s in sites:
         sid = s["id"]
         head = [f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{sid}.access.log;", f"    error_log {WEB_LOGS}/sp-{sid}.error.log warn;"]
@@ -11556,6 +11776,90 @@ def web_build(sites, tunnel=False):
                 out += [f"# tunnel {s['id']}", "server {", f"    listen 127.0.0.1:{WT_PORT};", f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{s['id']}.access.log;", f"    error_log {WEB_LOGS}/sp-{s['id']}.error.log warn;",
                         "    set_real_ip_from 127.0.0.1;", "    real_ip_header CF-Connecting-IP;" if cf else "    real_ip_header X-Forwarded-For;"] + ([] if cf else ["    real_ip_recursive on;"]) + web_body(s) + ["}", ""]
     return "\n".join(out) + "\n"
+
+
+def web_front_text():
+    """Port 80 ohne Webseite: Aufruf per IP-Adresse oder Servername geht zur Anmeldung des ServerPanels (nur aus dem Heimnetz, alles andere bekommt keine Antwort)."""
+    hn = socket.gethostname().strip().lower()
+    name = ""
+    if hn and WEB_HOST_RE.match(hn):
+        name = '"~^' + re.escape(hn) + r'(\.(local|lan|home|internal|localdomain|fritz\.box))?$" 1;'
+    scheme = "https" if TLS_ON else "http"
+    return "\n".join([
+        "# Von ServerPanel erzeugt. Wer die Adresse des Servers ohne Port aufruft, landet bei der Anmeldung des ServerPanels.",
+        "map $host $sp_start_host {", "    default 0;", "    localhost 1;", '    "~^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" 1;', '    "~^\\[[0-9a-f:.]+\\]$" 1;'] + (["    " + name] if name else []) + ["}",
+        "geo $sp_start_lan {", "    default 0;", "    127.0.0.0/8 1;", "    10.0.0.0/8 1;", "    172.16.0.0/12 1;", "    192.168.0.0/16 1;", "    169.254.0.0/16 1;", "    ::1/128 1;", "    fe80::/10 1;", "    fc00::/7 1;", "}",
+        'map "$sp_start_host:$sp_start_lan" $sp_start_go {', "    default 0;", '    "1:1" 1;', "}", "",
+        "server {", "    listen 80 default_server;", "    listen [::]:80 default_server;", "    server_name _;", "    server_tokens off;", "    access_log off;",
+        "    if ($sp_start_go = 0) {", "        return 444;", "    }", "    location / {", f"        return 302 {scheme}://$host:{PORT}/;", "    }", "}", ""])
+
+
+def web_is_stock(path):
+    """Ist das die mitgelieferte Willkommensseite von nginx? (Bei Debian steht „Welcome to nginx“ nur in der HTML-Datei, die Einstellung verweist darauf.)"""
+    try:
+        t = _read(path)
+    except OSError:
+        return False
+    return "Welcome to nginx" in t or "index.nginx-debian.html" in t or "/usr/share/nginx/html" in t
+
+
+def web_stock_off():
+    """Die Willkommensseite von nginx braucht niemand. Gibt zurück, wie sich das rückgängig machen lässt."""
+    undo = []
+    stock = "/etc/nginx/sites-enabled/default"
+    try:
+        if os.path.islink(stock) and web_is_stock(os.path.realpath(stock)):
+            tgt = os.readlink(stock)
+            os.remove(stock)
+            undo.append(lambda: os.symlink(tgt, stock))
+        elif os.path.isfile(stock) and web_is_stock(stock):
+            away = "/etc/nginx/sites-available/default.vom-serverpanel-aus"
+            os.replace(stock, away)
+            undo.append(lambda: os.replace(away, stock))
+        confd = "/etc/nginx/conf.d/default.conf"
+        if os.path.isfile(confd) and web_is_stock(confd):
+            away = "/etc/nginx/default.conf.vom-serverpanel-aus"
+            os.replace(confd, away)
+            undo.append(lambda: os.replace(away, confd))
+    except OSError:
+        pass
+    return undo
+
+
+def web_front_sync():
+    ng = web_nginx()
+    if not ng:
+        return
+    with WEB_LOCK:
+        text = web_front_text()
+        had = _read(WEB_FRONT, None) if os.path.exists(WEB_FRONT) else None
+        undo = web_stock_off()
+        if had == text and not undo:
+            return
+        try:
+            if had != text:
+                web_write(WEB_FRONT, text, 0o644)
+            rc, out, err = run([ng, "-t"], timeout=30)
+        except OSError:
+            rc, out, err = 1, "", "Schreiben nicht möglich"
+        if rc != 0:                                                    # nginx mag es nicht (zum Beispiel hat eine eigene Seite schon Port 80): alles wie vorher lassen
+            try:
+                if had is None:
+                    os.remove(WEB_FRONT)
+                else:
+                    web_write(WEB_FRONT, had, 0o644)
+            except OSError:
+                pass
+            for u in undo:
+                try:
+                    u()
+                except OSError:
+                    pass
+            audit("system", "Startadresse: nginx lehnt sie ab, es bleibt alles beim Alten: " + (err or out).strip()[-150:])
+            return
+        if web_active():
+            run(["systemctl", "reload", "nginx"], timeout=60)
+        audit("system", "Startadresse: die IP-Adresse ohne Port führt jetzt zur Anmeldung des ServerPanels")
 
 
 def web_chown(path, mode):
@@ -11591,6 +11895,7 @@ def web_active():
 
 def web_apply():
     """Schreibt die nginx-Einstellungen, prüft sie und lädt nginx neu. Bei einem Fehler bleibt der alte Stand."""
+    web_front_sync()
     c = web_cfg()
     ng = web_nginx()
     sites = sorted(c["sites"].values(), key=lambda x: x["name"].lower())
@@ -11789,12 +12094,8 @@ def api_web_install(req):
         if rc != 0:
             raise ApiError("Die Installation hat nicht geklappt: " + _apt_msg(out, err))
         if what == "nginx":
-            stock = "/etc/nginx/sites-enabled/default"                    # Die Willkommensseite von nginx braucht niemand
-            try:
-                if os.path.islink(stock) and "Welcome to nginx" in _read(os.path.realpath(stock)):
-                    os.remove(stock)
-            except OSError:
-                pass
+            web_stock_off()                                               # Die Willkommensseite von nginx braucht niemand
+            web_front_sync()
             run(["systemctl", "enable", "--now", "nginx"], timeout=60)
     audit(req.user, "Webseiten: " + what + " installiert")
     return {"ok": True}
@@ -11940,6 +12241,9 @@ def api_web_firewall(req):
     audit(req.user, "Webseiten: Port 80 und 443 in der Firewall freigegeben")
     return {"ok": True}
 
+
+# Datei: py/webseiten/tunnel.py
+# Webseiten, Tunnel (Cloudflare): Seiten ohne Portfreigabe im Router erreichbar machen.
 
 # ---- Tunnel (Cloudflare): Webseiten erreichbar machen, ohne im Router Ports freizugeben
 WT_BIN = "/usr/local/bin/cloudflared"
@@ -12346,6 +12650,10 @@ def api_web_quick(req):
     return {"ok": True}
 
 
+# Datei: py/webseiten/laender.py
+# Webseiten, Länder der Besucher: Herkunft der Aufrufe lokal bestimmen (DB-IP Country Lite), keine Adresse
+# verlässt den Server.
+
 # ---- Länder der Besucher (lokal: DB-IP Country Lite, keine Adresse verlässt den Server)
 WEB_GEO = os.path.join(DATA, "geo", "country.mmdb")
 WEB_GEO_R = {"r": None, "mt": 0.0}
@@ -12575,6 +12883,10 @@ def api_web_stats(req):
     return out
 
 
+# Datei: py/webseiten/dateien.py
+# Webseiten, Dateien: Dateiliste, Bearbeiten, Löschen, Hochladen (Datei, ZIP, Ordner als ZIP) und
+# Einspielen, frühere Version zurückholen.
+
 # ---- Dateien
 def web_rel(rel):
     rel = str(rel or "").replace("\\", "/").strip("/")
@@ -12744,9 +13056,9 @@ def api_web_deploy(req):
         if name.lower().endswith(".zip"):
             tmp = tempfile.mkdtemp(dir=WEB_ROOT if os.path.isdir(WEB_ROOT) else None)
             gm_unzip(up, tmp, max_bytes=WEB_SITE_MAX)
-            root_ = web_find_root(tmp)
+            root_ = tmp if b.get("keep") is True else web_find_root(tmp)       # keep: ein hochgeladener Ordner behält seinen Namen
             web_scan(root_)
-            if replace and dest == base:
+            if replace and dest == base and b.get("keep") is not True:
                 prev = base + ".prev"                                    # die bisherige Version bleibt als Sicherung (nur eine)
                 shutil.rmtree(prev, ignore_errors=True)
                 os.rename(base, prev)
@@ -12812,6 +13124,106 @@ def api_web_log(req):
     today = [x for x in lines if day in x]
     return {"lines": [x[:300] for x in lines[-40:]][::-1], "today": len(today), "ips": len({x.split(" ", 1)[0] for x in today})}
 
+
+# Datei: py/webseiten/herunterladen.py
+# Webseiten, Download: einzelne Dateien oder Ordner (als ZIP) mit einmaliger Kennung herunterladen.
+
+# ---- Webseiten: Dateien und Ordner herunterladen
+# Ablauf wie bei den Spiele-Servern: Die Oberfläche holt sich per POST eine einmalige Kennung (2 Minuten gültig)
+# und ruft damit GET /api/web/download?t=… auf. Eine Datei kommt unverändert, ein Ordner (oder die ganze Seite) als ZIP.
+WEB_DL_TOKENS = {}
+
+
+def web_dl_header(n):
+    """Dateiname für den Download-Kopf: einfache Form für alte Browser plus die echte Schreibweise (Umlaute)."""
+    simple = re.sub(r"[^A-Za-z0-9._-]+", "_", n).strip("._") or "download"
+    return f"attachment; filename=\"{simple}\"; filename*=UTF-8''{quote(n, safe='')}"
+
+
+def api_web_dl_token(req):
+    web_need_enabled()
+    s = web_site(req.body.get("id"))
+    base, p = web_path(s, req.body.get("path"))
+    if not os.path.exists(p):
+        raise ApiError("Das gibt es nicht mehr.")
+    now = time.time()
+    for k in [k for k, v in WEB_DL_TOKENS.items() if v[2] < now]:
+        WEB_DL_TOKENS.pop(k, None)
+    tok = secrets.token_urlsafe(18)
+    WEB_DL_TOKENS[tok] = (s["id"], "" if p == base else os.path.relpath(p, base), now + 120, req.user)
+    return {"token": tok, "dir": os.path.isdir(p)}
+
+
+def web_dl_http(h, u):
+    """GET /api/web/download?t=…: sendet eine Datei oder einen Ordner (als ZIP)."""
+    _, sess = h._session()
+    if not sess or not sess["admin"]:
+        return h._json(401, {"error": "Bitte als Administrator anmelden."})
+    tok = (parse_qs(u.query).get("t") or [""])[0]
+    ent = WEB_DL_TOKENS.pop(tok, None)
+    if not ent or ent[2] < time.time() or not web_cfg()["enabled"]:
+        return h._json(403, {"error": "Der Download-Link ist abgelaufen. Starte den Download noch einmal."})
+    s = web_cfg()["sites"].get(ent[0])
+    try:
+        if not s:
+            raise ApiError("Diese Webseite gibt es nicht mehr.")
+        base, p = web_path(s, ent[1])
+    except ApiError as e:
+        return h._json(404, {"error": e.msg})
+    if not os.path.exists(p):
+        return h._json(404, {"error": "Das gibt es nicht mehr."})
+    what = ent[1] or "ganze Webseite"
+    if os.path.isfile(p):
+        try:
+            size = os.path.getsize(p)
+            src = open(p, "rb")
+        except OSError:
+            return h._json(404, {"error": "Die Datei lässt sich nicht lesen."})
+        with src:
+            h.send_response(200)
+            h.send_header("Content-Type", "application/octet-stream")
+            h.send_header("Content-Length", str(size))
+            h.send_header("Content-Disposition", web_dl_header(os.path.basename(p)))
+            h.send_header("Cache-Control", "no-store")
+            h.send_header("X-Content-Type-Options", "nosniff")
+            h.end_headers()
+            h.close_connection = True
+            audit(ent[3], f"Webseiten: „{s['name']}“ {what} heruntergeladen")
+            try:
+                shutil.copyfileobj(src, h.wfile, 1024 * 1024)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        return
+    top = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(p) if p != base else s["name"]).strip("-") or "webseite"
+    h.send_response(200)
+    h.send_header("Content-Type", "application/zip")
+    h.send_header("Content-Disposition", web_dl_header(f"{top}-{time.strftime('%Y%m%d')}.zip"))
+    h.send_header("Transfer-Encoding", "chunked")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.close_connection = True
+    out = GmChunkOut(h.wfile)
+    audit(ent[3], f"Webseiten: „{s['name']}“ {what} als ZIP heruntergeladen")
+    try:
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as z:
+            for d, dirs, files in os.walk(p):
+                dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
+                for f in sorted(files):
+                    full = os.path.join(d, f)
+                    if os.path.islink(full):
+                        continue
+                    try:
+                        z.write(full, os.path.join(top, os.path.relpath(full, p)))
+                    except OSError:
+                        continue
+        out.finish()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+
+
+# Datei: py/ueberwachung.py
+# Überwachung: eigene Wächter für Ports, Webseiten, Dienste und Programme mit Meldung bei Ausfall.
 
 # ================================================================ ÜBERWACHUNG (eigene Wächter auf der Startseite)
 WATCH_KINDS = ("port", "http", "service", "process", "game")
@@ -13104,6 +13516,10 @@ def api_watches_listening(req):
                 ports.setdefault(port, inodes.get(f[9], ""))
     return {"ports": [{"port": p, "program": ports[p]} for p in sorted(ports)][:60]}
 
+
+# Datei: py/systemumzug.py
+# System auf eine neue Festplatte klonen (Umzug): Dateien kopieren, Startprogramm (GRUB) und Kennungen
+# anpassen.
 
 # ---------------------------------------------------------------- System auf eine neue Festplatte klonen (Umzug)
 # Dateiweise (rsync) statt Block für Block: Das läuft bei laufendem System sicher, die neue Platte darf eine andere Größe haben,
@@ -13879,6 +14295,10 @@ def api_clone_cancel(req):
     return {"ok": True}
 
 
+# Datei: py/smart.py
+# Festplatten-Gesundheit (SMART): Werte lesen, Kurz- und Langtests, Verlauf und Warnungen; lädt
+# smartmontools nach Rückfrage.
+
 # ---------------------------------------------------------------- Festplatten-Gesundheit (SMART)
 BLOCK_DIR =os.environ.get("SERVERPANEL_BLOCK_DIR", "/sys/block")
 HEALTH_INTERVAL = int(os.environ.get("SERVERPANEL_HEALTH_INTERVAL", str(6 * 3600)))
@@ -14216,6 +14636,24 @@ def ensure_smartctl(force=False):
     return False
 
 
+def need_smartctl(confirmed=False):
+    """Wer eine Platte prüfen will, bekommt das Prüfprogramm: fehlt es, wird es nach Bestätigung heruntergeladen und eingerichtet (dauert etwa eine Minute).
+    -> True, wenn es jetzt da ist; False, wenn erst gefragt werden muss."""
+    if find_smartctl():
+        return True
+    if not confirmed and HEALTH_STATE["install"] != "running":
+        return False
+    if HEALTH_STATE["install"] == "running":                           # läuft schon im Hintergrund: darauf warten
+        end = time.time() + 600
+        while time.time() < end and HEALTH_STATE["install"] == "running" and not find_smartctl():
+            time.sleep(2)
+    if not find_smartctl():
+        ensure_smartctl(True)
+    if not find_smartctl():
+        raise ApiError("Das Prüfprogramm (smartmontools) konnte nicht heruntergeladen werden" + (": " + HEALTH_STATE["error"] if HEALTH_STATE["error"] else "") + ". Hat der Server Internet? Von Hand geht es mit: sudo apt install smartmontools")
+    return True
+
+
 def health_time():
     """Feste Uhrzeit 'HH:MM' für die Prüfung, oder '' für automatisch."""
     with cfg_lock:
@@ -14347,6 +14785,8 @@ def api_disks_check(req):
     names = smart_disk_names()
     if dev and dev not in names:
         raise ApiError("Diese Festplatte kenne ich nicht.")
+    if names and not need_smartctl(req.body.get("install") is True):
+        return dict(api_disks(req), need_install=True)                      # erst nachfragen, dann herunterladen
     for d in ([dev] if dev else names):
         health_check(d, wake)
     audit(req.user, f"Festplatten-Gesundheit geprüft{' (' + dev + ')' if dev else ''}")
@@ -14357,8 +14797,8 @@ def api_disks_test(req):
     dev, kind = str(req.body.get("dev") or ""), str(req.body.get("kind") or "short")
     if dev not in smart_disk_names() or kind not in ("short", "long"):
         raise ApiError("Ungültige Anfrage.")
-    if not find_smartctl():
-        raise ApiError("smartmontools ist noch nicht installiert.")
+    if not need_smartctl(req.body.get("install") is True):
+        return {"ok": False, "need_install": True}
     cur = (health_get(dev) or {}).get("test")
     if cur and cur.get("running"):
         raise ApiError("Auf dieser Platte läuft schon ein Test. Bitte warte, bis er fertig ist.")
@@ -14386,6 +14826,9 @@ def api_disks_install(req):
         threading.Thread(target=lambda: (ensure_smartctl(True) and health_kick.set()), daemon=True).start()
     return {"ok": True}
 
+
+# Datei: py/startseite.py
+# Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
 
 # ---------------------------------------------------------------- Anordnung der Startseite
 LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "grid", "nas", "proc"]
@@ -14435,6 +14878,10 @@ def api_layout_save(req):
     audit(req.user, "Startseite angepasst")
     return {"ok": True, "layout": layout_get()}
 
+
+# Datei: py/telegram/meldungen.py
+# Telegram, Benachrichtigungen: Meldungen bei Ereignissen (Anmeldung, Ausfall, Warnungen) an den Bot
+# senden.
 
 # ================================================================ BENACHRICHTIGUNG per Telegram
 TG_API = os.environ.get("SERVERPANEL_TELEGRAM_API", "https://api.telegram.org")
@@ -14665,6 +15112,9 @@ def notify_restore():
         notify("restore", "❌ Wiederherstellung fehlgeschlagen: " + r.get("msg", ""))
 
 
+# Datei: py/telegram/befehle.py
+# Telegram, Befehle: eigene Befehle und Statusabfragen, die man dem Bot schicken kann.
+
 # ================================================================ BEFEHLE per Telegram
 CMD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 CMD_RESERVED = {"start", "hilfe", "help", "status", "backup", "ja", "nein", "stop"}
@@ -14852,6 +15302,9 @@ def api_notify_cmd_run(req):
     rc, text = run_user_cmd(c["cmd"])
     return {"ok": rc == 0, "text": text}
 
+
+# Datei: py/nas/nas.py
+# NAS (Netzwerk-Speicher): Platten, Anschlüsse, Verbund und Zustand, Grundlage für Freigaben.
 
 # ================================================================ NAS (Netzwerk-Speicher)
 NAS_MP = "/srv/nas"
@@ -15433,6 +15886,9 @@ def nas_state():
                 "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", []))}
 
 
+# Datei: py/nas/programme.py
+# NAS, Programme und Freigaben: Samba einrichten, Benutzer und Freigaben verwalten.
+
 # ---------------------------------------------------------------- NAS: Programme, Samba, Benutzer, Freigaben
 def _nas_install_worker():
     NAS_STATE.update(install="running", install_err="")
@@ -15654,6 +16110,9 @@ def api_nas_share_delete(req):
     audit(req.user, f"NAS-Freigabe {name} entfernt (die Dateien bleiben liegen)")
     return {"ok": True}
 
+
+# Datei: py/nas/verbund.py
+# NAS, Anschlüsse, Verbund, Ruhemodus: Platten zusammenfassen, vorbereiten und schlafen legen.
 
 # ---------------------------------------------------------------- NAS: Anschlüsse, Verbund, Ruhemodus
 def api_nas_ports(req):
@@ -15980,6 +16439,9 @@ def nas_watcher():
             pass
 
 
+# Datei: py/ping.py
+# Ping in die Außenwelt: prüft laufend die Verbindung ins Internet und zeigt Ausfälle.
+
 # ---------------------------------------------------------------- Ping in die Außenwelt
 PING_TARGETS = ("1.1.1.1", "8.8.8.8")                    # Cloudflare und Google: zwei Ziele, damit nicht ein einzelner Ausfall als „Internet weg“ gilt
 PING_EVERY = int(os.environ.get("SERVERPANEL_PING_EVERY", "10"))
@@ -16098,6 +16560,10 @@ def api_ping_set(req):
     audit(req.user, "Internet-Ping: " + ("AN" if on else "AUS"))
     return {"ok": True}
 
+
+# Datei: py/webserver.py
+# Web-Server des ServerPanels: Routen (welche Adresse welche Funktion aufruft), Anfragen, Anmeldung,
+# Berechtigungen, HTTPS und Betrieb.
 
 # ================================================================ WEB-SERVER
 class Req:
@@ -16232,6 +16698,7 @@ ROUTES = {
     ("POST", "/api/web/file_put"): (api_web_file_put, "admin"),
     ("POST", "/api/web/file_delete"): (api_web_file_delete, "admin"),
     ("POST", "/api/web/upload"): (api_web_upload, "admin"),
+    ("POST", "/api/web/dl_token"): (api_web_dl_token, "admin"),
     ("POST", "/api/web/deploy"): (api_web_deploy, "admin"),
     ("POST", "/api/web/log"): (api_web_log, "admin"),
     ("POST", "/api/web/stats"): (api_web_stats, "admin"),
@@ -16339,6 +16806,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(204, b"")
             if method == "GET" and u.path == "/api/games/zip":
                 return gm_zip_http(self, u)
+            if method == "GET" and u.path == "/api/web/download":
+                return web_dl_http(self, u)
             if not u.path.startswith("/api/"):
                 return self._json(404, {"error": "Nicht gefunden"})
 
@@ -16391,10 +16860,10 @@ class Handler(BaseHTTPRequestHandler):
                     ck = f"{COOKIE}={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}" + ("; Secure" if TLS_ON else "")
                     return self._json(200, {"ok": True, "admin": is_admin(name)}, [("Set-Cookie", ck)])
                 time.sleep(0.8)
-                audit("?", f"Fehlgeschlagene Anmeldung für '{name[:32]}' von {ip}")
+                audit("?", f"Fehlgeschlagene Anmeldung für '{name[:32]}' von {ip}: " + login_check(name, pw)[1][:200])
                 if len([t for t in _fails[ip] if time.time() - t < 600]) >= 3:
                     notify("login_fail", f"⚠️ Mehrere falsche Anmeldungen am ServerPanel (zuletzt für „{name[:32]}“) von {ip}.", key="lf" + ip, min_gap=600)
-                return self._json(401, {"error": "Benutzername oder Passwort stimmt nicht."})
+                return self._json(401, {"error": "Benutzername oder Passwort stimmt nicht. Es gelten Name und Passwort eines Linux-Benutzers dieses Servers. Fehlersuche auf dem Server: sudo python3 /usr/local/bin/serverpanel anmeldecheck BENUTZER"})
             if method == "POST" and u.path == "/api/logout":
                 tok, _ = self._session()
                 with _sess_lock:
@@ -16484,19 +16953,26 @@ def serve():
         TLS_ON = True
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
+    threading.Thread(target=web_front_sync, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
 
 
+# Datei: py/installation.py
+# Installation und Start: Einrichten als Dienst (Port-Abfrage bei der ersten Einrichtung), Entfernen,
+# Befehlszeile und Einstiegspunkt.
+
 # ================================================================ INSTALLATION
-UNIT_TEXT = f"""[Unit]
+def unit_text(port):
+    return f"""[Unit]
 Description=ServerPanel (Verwaltung und Backup)
 After=network-online.target local-fs.target
 
 [Service]
 Environment=SERVERPANEL_DIR={SERVICE_DIR}
+Environment=SERVERPANEL_PORT={port}
 ExecStart=/usr/bin/python3 {INSTALL_PATH}
 Restart=always
 RestartSec=3
@@ -16504,6 +16980,74 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 """
+
+
+def _unit_port():
+    """Port aus der bisherigen Installation (oder None)."""
+    try:
+        with open(f"/etc/systemd/system/{UNIT_NAME}") as f:
+            m = re.search(r"^Environment=SERVERPANEL_PORT=(\d{1,5})\s*$", f.read(), re.M)
+        return int(m.group(1)) if m else None
+    except OSError:
+        return None
+
+
+def _port_free(p):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", p))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def choose_port():
+    """Port für das ServerPanel. Vorgabe 8080. Bei der ersten Einrichtung wird gefragt (wenn jemand am Terminal sitzt), bei Updates bleibt der bisherige.
+    Später ändern:  sudo python3 serverpanel.py --port 9000"""
+    args, want = sys.argv[1:], None
+    for i, a in enumerate(args):
+        if a == "--port" and i + 1 < len(args):
+            want = args[i + 1]
+        elif a.startswith("--port="):
+            want = a[7:]
+    if want is None and os.environ.get("SERVERPANEL_PORT"):
+        want = os.environ["SERVERPANEL_PORT"]
+    cur = _unit_port()
+    if want is not None:
+        if not (want.isdigit() and 1 <= int(want) <= 65535):
+            sys.exit("\n  Ungültiger Port. Erlaubt ist eine Zahl von 1 bis 65535, zum Beispiel:  sudo python3 serverpanel.py --port 9000\n")
+        p = int(want)
+        if p != cur and not _port_free(p):
+            sys.exit(f"\n  Der Port {p} wird schon von einem anderen Programm benutzt. Nimm einen anderen.\n")
+        return p
+    if cur:
+        return cur                                          # Update: der Port bleibt, wie er war
+    if os.path.exists(f"/etc/systemd/system/{UNIT_NAME}"):
+        return 8080                                         # Update einer älteren Installation (ohne gespeicherten Port)
+    src = None
+    try:
+        src = sys.stdin if sys.stdin.isatty() else open("/dev/tty")        # auch bei „curl … | sudo bash“ gibt es oft noch das Terminal
+    except OSError:
+        return 8080                                         # niemand zum Fragen da (zum Beispiel automatische Installation)
+    print("\n  Auf welchem Port soll das ServerPanel erreichbar sein?")
+    print("  (Eine Zahl von 1 bis 65535. Einfach Enter drücken für 8080. Später änderbar mit:  sudo python3 serverpanel.py --port 9000)")
+    for _ in range(8):
+        print("  Port [8080]: ", end="", flush=True)
+        line = src.readline()
+        if not line:
+            break
+        t = line.strip() or "8080"
+        if not (t.isdigit() and 1 <= int(t) <= 65535):
+            print("  Das ist keine gültige Portnummer.")
+            continue
+        if not _port_free(int(t)):
+            print(f"  Der Port {t} wird schon von einem anderen Programm benutzt. Bitte einen anderen wählen.")
+            continue
+        return int(t)
+    return 8080
 
 
 def server_ip():
@@ -16518,6 +17062,8 @@ def server_ip():
 
 
 def install():
+    global PORT
+    PORT = choose_port()
     print("\n  ServerPanel wird eingerichtet …")
     if not shutil.which("hdparm"):                      # für den Ruhemodus drehender Festplatten (kein Problem, wenn es nicht klappt)
         run(["apt-get", "install", "-y", "hdparm"], timeout=180)
@@ -16526,7 +17072,7 @@ def install():
     os.makedirs(SERVICE_DIR, exist_ok=True)
     os.chmod(SERVICE_DIR, 0o700)
     with open(f"/etc/systemd/system/{UNIT_NAME}", "w") as f:
-        f.write(UNIT_TEXT)
+        f.write(unit_text(PORT))
     for c in (["daemon-reload"], ["enable", UNIT_NAME], ["restart", UNIT_NAME]):
         rc, out, err = run(["systemctl"] + c)
         if rc != 0:
@@ -16561,13 +17107,29 @@ def install():
 def uninstall():
     for c in (["stop", UNIT_NAME], ["disable", UNIT_NAME]):
         run(["systemctl"] + c)
-    for p in (f"/etc/systemd/system/{UNIT_NAME}", INSTALL_PATH):
+    for p in (f"/etc/systemd/system/{UNIT_NAME}", INSTALL_PATH, WEB_FRONT):
         try:
             os.remove(p)
         except OSError:
             pass
+    if os.path.exists("/usr/sbin/nginx") and run(["systemctl", "is-active", "nginx"])[0] == 0:
+        run(["systemctl", "reload", "nginx"])
     run(["systemctl", "daemon-reload"])
     print(f"\n  ServerPanel wurde entfernt. Einstellungen bleiben in {SERVICE_DIR} (Backups bleiben auf der Festplatte).\n")
+
+
+def login_cli():
+    """sudo python3 /usr/local/bin/serverpanel anmeldecheck BENUTZER: zeigt, ob und warum die Anmeldung am ServerPanel (nicht) klappt."""
+    import getpass
+    name = sys.argv[2] if len(sys.argv) > 2 else input("  Benutzername: ").strip()
+    pw = getpass.getpass("  Passwort (wird nicht angezeigt): ")
+    ok, why = login_check(name, pw)
+    print()
+    if ok:
+        print(f"  Die Anmeldung als „{name}“ klappt." + (" Dieser Benutzer ist Administrator." if is_admin(name) else " Dieser Benutzer ist kein Administrator (Gruppe sudo fehlt), er hat weniger Rechte."))
+    else:
+        print(f"  Die Anmeldung als „{name}“ klappt NICHT.\n  Grund: {why}")
+    print()
 
 
 def main():
@@ -16582,6 +17144,8 @@ def main():
         sys.exit("\n  Bitte so starten:   sudo python3 serverpanel.py\n")
     if arg == "uninstall":
         return uninstall()
+    if arg == "anmeldecheck":
+        return login_cli()
     install()
 
 
@@ -16594,6 +17158,7 @@ PAGE = r"""<!doctype html>
 <title>ServerPanel</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23F0661A'/%3E%3Crect x='7' y='9' width='18' height='4' rx='2' fill='white'/%3E%3Crect x='7' y='15' width='18' height='4' rx='2' fill='white'/%3E%3Crect x='7' y='21' width='10' height='4' rx='2' fill='white'/%3E%3C/svg%3E">
 <style>
+/* Datei: web/css/grund.css – Oberfläche, Stil: Farben, Schriften und Grundregeln. */
 :root{
   color-scheme:light dark;
   --brand:#F0661A; --ok:#0E9F4B; --warn:#E39500; --bad:#D92D27; --info:#2468D6; --teal:#0C8A8A;
@@ -16615,6 +17180,7 @@ a{color:var(--info)}
 
 [hidden]{display:none!important}
 
+/* Datei: web/css/rahmen.css – Oberfläche, Stil: Rahmen der Seite (Menü links, Inhalt). */
 /* ---------- Rahmen ---------- */
 .shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
 .rail{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:6px;padding:22px 14px 16px;background:var(--panel);border-right:1px solid var(--line);box-shadow:inset -1px 0 0 var(--hi)}
@@ -16643,6 +17209,7 @@ a{color:var(--info)}
 
 .nt .short{display:none}
 
+/* Datei: web/css/bausteine.css – Oberfläche, Stil: wiederverwendbare Bausteine (Knöpfe, Karten, Listen, Dialoge, Meldungen). */
 /* ---------- Bausteine ---------- */
 
 .pt{display:flex;align-items:center;gap:10px;margin-bottom:14px}
@@ -16809,6 +17376,7 @@ dialog .df{display:flex;gap:10px;justify-content:flex-end;border-top:1px solid v
 .login .form{display:grid;place-items:center;padding:30px}
 .login form{width:min(400px,100%);display:flex;flex-direction:column;gap:16px}
 
+/* Datei: web/css/handy.css – Oberfläche, Stil: Anpassungen für schmale Bildschirme (erste Fassung). */
 /* ---------- Handy ---------- */
 @media (max-width:980px){
   .main{padding:22px 22px 100px}
@@ -16940,6 +17508,7 @@ a:hover>.gmicon0{border-color:var(--info);color:var(--info)}
 @keyframes gmlegA{0%{opacity:1}50%{opacity:0}}
 @keyframes gmlegB{0%{opacity:0}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.gmchick{animation:none;left:calc(50% - 15px)}.gmchick .bob,.gmchick .lgA,.gmchick .lgB{animation:none}.gmchick .lgB{opacity:0}}
+/* Datei: web/css/spiele.css – Oberfläche, Stil: Spiele-Server (Karten, Feinschliff, Bewegung). */
 /* ---- Spiele: Feinschliff und Bewegung ---- */
 .gmcard,.gmhead{position:relative;--acc:color-mix(in srgb,var(--ink3) 45%,var(--line));border-left:4px solid var(--acc);transition:transform .22s cubic-bezier(.2,.7,.2,1),box-shadow .22s,border-color .35s,background .35s}
 .gmcard[data-st=running],.gmhead[data-st=running]{--acc:var(--ok)}
@@ -17023,6 +17592,7 @@ a:hover>.gmicon0{border-color:var(--info);color:var(--info)}
 .sfold[open]>summary::after{transform:rotate(-135deg);margin-top:3px}
 .sfold>.foldbody{margin-top:16px;display:flex;flex-direction:column;gap:12px}
 
+/* Datei: web/css/modern.css – Oberfläche, Stil: modernes Aussehen (Verläufe, Schatten, Rundungen); die Farben bleiben. */
 /* ================= Modernes Aussehen (alle Farben bleiben, wie sie waren) ================= */
 :root{
   --ring:color-mix(in srgb,var(--info) 30%,transparent)
@@ -17166,6 +17736,7 @@ dialog .df{padding:16px 22px}
 
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Datei: web/css/feinschliff.css – Oberfläche, Stil: Feinschliff fürs ganze ServerPanel (Abstände, Übergänge). */
 /* ================= Feinschliff für das ganze ServerPanel ================= */
 html{scroll-behavior:smooth}
 body{transition:background-color .35s}
@@ -17289,6 +17860,7 @@ details[open]>.foldbody{animation:rise .32s cubic-bezier(.2,.7,.2,1) both}
 @media (prefers-reduced-motion:reduce){.webbars i,.webcb i,.webtile{transition:none;animation:none}}
 .tabs,.tab,.webtile,.webbars,.weblabs,.webmap,.gh,.btn{-webkit-user-select:none;user-select:none}
 
+/* Datei: web/css/design2026.css – Oberfläche, Stil: aktuelles Design (Farben, Radien, Akzente). */
 /* ================= Design 2026 ================= */
 :root{--brand2:#E8348B;--r1:12px;--r2:20px;--r3:28px;--edge:color-mix(in srgb,var(--ink) 10%,transparent);--surf:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,255,255,.76));--grad:linear-gradient(120deg,var(--brand),var(--brand2));--bg:#EEF0F5;--panel:#FFFFFF;--well:#EDF0F4;--line:#D5DAE3;--line2:#E3E7EE;--ink:#10141C;--ink2:#485263;--ink3:#717C8E;--sh1:0 1px 2px rgba(20,25,45,.07);--sh2:0 1px 2px rgba(20,25,45,.05),0 18px 40px -22px rgba(20,25,45,.28);
   --font:"Inter","Geist","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--num:"Inter","Geist","Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
@@ -17364,6 +17936,7 @@ dialog{background:var(--panel);border-color:var(--edge)}
 .moreit.on svg{color:var(--brand)}
 .moreme{padding-top:14px;border-top:1px solid var(--edge)}
 
+/* Datei: web/css/handy2.css – Oberfläche, Stil: Anpassungen für Handys (zweite Fassung, gilt zuletzt). */
 /* ================= Handy ================= */
 @media (max-width:820px){
   .rail .navgrp{display:none}
@@ -17434,6 +18007,7 @@ dialog{background:var(--panel);border-color:var(--edge)}
 <div id="app"></div>
 <noscript><p style="padding:24px;font:16px sans-serif">Für das ServerPanel muss JavaScript im Browser eingeschaltet sein.</p></noscript>
 <script>
+/* Datei: web/js/grundbausteine.js – Oberfläche, Grundbausteine: Elemente bauen (h), Server-Anfragen (api), Dialoge, Meldungen, Formate und Bauteile für alle Seiten. */
 'use strict';
 /* ===================== Grundbausteine ===================== */
 const NS = 'http://www.w3.org/2000/svg';
@@ -17731,6 +18305,7 @@ function pickFolder(title, start, choose) {
   });
 }
 
+/* Datei: web/js/festplatten_zustand.js – Oberfläche: Plattenzustand, gemeinsam für Startseite und Seite Festplatten. */
 /* ===================== Festplatten-Zustand (gemeinsam für Startseite und Seite Festplatten) ===================== */
 const HEALTH_TXT = { ok: 'Gut', warn: 'Beobachten', bad: 'Austauschen', unknown: 'Unbekannt' };
 const HEALTH_CLS = { ok: 'ok', warn: 'warn', bad: 'bad', unknown: '' };
@@ -17747,6 +18322,7 @@ function head(title, sub, right) {
   return h('div', { class: 'head' }, h('div', { class: 'hrow' }, pg ? h('span', { class: 'hicon' }, icon(pg[2])) : null, h('div', { style: 'min-width:0' }, h('h1', { class: 'h1' }, title), sub ? h('p', { class: 'sub' }, sub) : null)), right || null);
 }
 
+/* Datei: web/js/uebersicht.js – Oberfläche, Seite Übersicht: Startseite mit Kacheln, Diagrammen, Strom, Lüfter und Überwachung. */
 /* ===================== Seite: Übersicht ===================== */
 function ViewOverview(root) {
   const admin = S.me.admin;
@@ -18400,6 +18976,7 @@ function ViewOverview(root) {
   return { poll, interval: 3000 };
 }
 
+/* Datei: web/js/backup.js – Oberfläche, Seite Backup: einrichten, sichern, wiederherstellen, Notfall. */
 /* ===================== Seite: Backup ===================== */
 function ViewBackup(root) {
   let st = null, tab = S.bkTab, edit = null, drives = null, driveCheck = null, selftest = null, R = { snap: null };
@@ -18712,6 +19289,7 @@ function ViewBackup(root) {
   return { poll, interval: 2000 };
 }
 
+/* Datei: web/js/benutzer.js – Oberfläche, Seite Benutzer: Benutzer und Gruppen verwalten. */
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
   let data = null, showSys = false;
@@ -18776,6 +19354,7 @@ function ViewUsers(root) {
   return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 15000 };
 }
 
+/* Datei: web/js/dateien.js – Oberfläche, Seite Dateien und Rechte. */
 /* ===================== Seite: Dateien & Rechte ===================== */
 function ViewFiles(root) {
   let path = S.filePath || '/home', userNames = [], groupNames = [];
@@ -18825,6 +19404,7 @@ function ViewFiles(root) {
   return { poll: () => { }, interval: 0 };
 }
 
+/* Datei: web/js/nas.js – Oberfläche, Seite NAS: Netzwerk-Speicher, Freigaben, Platten. */
 /* ===================== Seite: NAS ===================== */
 function ViewNas(root) {
   let st = null, busy = false, working = false;
@@ -19019,6 +19599,7 @@ function ViewNas(root) {
   return { poll: () => { if (!anyDialogOpen() && !working) load(); }, interval: 6000 };
 }
 
+/* Datei: web/js/dienste.js – Oberfläche, Seite Dienste und Autostart. */
 /* ===================== Seite: Dienste und Autostart ===================== */
 function ViewServices(root) {
   let all = [], filter = /\/bad/.test(location.hash) ? 'bad' : 'all', q = '', busy = false;
@@ -19070,15 +19651,33 @@ function ViewServices(root) {
   return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 8000 };
 }
 
+/* Datei: web/js/festplatten.js – Oberfläche, Seite Festplatten: Zustand, Tests, neue Platte, Umzug. */
 /* ===================== Seite: Festplatten ===================== */
 function ViewDisks(root) {
   let data = null;
   const box = h('div', { class: 'grid' });
-  async function load(check, body) {
-    data = (check || body) ? await api('/api/disks/check', body || {}) : await api('/api/disks');
+  const askInstall = () => confirmBox('Prüfprogramm herunterladen?', 'Zum Prüfen der Platten braucht der Server das kleine Programm „smartmontools“. Es wird aus den Paketquellen deines Systems heruntergeladen und installiert. Das dauert etwa eine Minute.', 'Herunterladen', 'blue');
+  async function load(check, body) {                                  // -> false, wenn der Nutzer das Herunterladen abgelehnt hat
+    let r = (check || body) ? await api('/api/disks/check', body || {}) : await api('/api/disks');
+    if (r.need_install) {
+      if (!await askInstall()) { data = r; draw(); return false; }
+      toast('Das Prüfprogramm wird heruntergeladen und eingerichtet, das dauert etwa eine Minute …');
+      r = await api('/api/disks/check', Object.assign({}, body || {}, { install: true }));
+    }
+    data = r;
     draw();
+    return true;
   }
-  const topBtn = h('button', { class: 'btn blue', onclick: guardClick(async () => { try { toast('Ich prüfe die Platten …'); await load(true); toast('Fertig.', 'ok'); } catch (e) { fail(e); } }) }, icon('check'), 'Alle jetzt prüfen');
+  async function startTest(dev, kind) {
+    let r = await api('/api/disks/test', { dev, kind });
+    if (r.need_install) {
+      if (!await askInstall()) return;
+      toast('Das Prüfprogramm wird heruntergeladen und eingerichtet, das dauert etwa eine Minute …');
+      r = await api('/api/disks/test', { dev, kind, install: true });
+    }
+    toast(r.msg, 'ok'); await load(false);
+  }
+  const topBtn = h('button', { class: 'btn blue', onclick: guardClick(async () => { try { toast('Ich prüfe die Platten …'); if (await load(true)) toast('Fertig.', 'ok'); } catch (e) { fail(e); } }) }, icon('check'), 'Alle jetzt prüfen');
   root.append(head('Festplatten', 'Wie gesund sind deine Festplatten? Das ServerPanel liest ihre Gesundheitswerte (SMART) und warnt dich, bevor eine Platte kaputtgeht. Hier siehst du auch, wann sie schlafen und wer sie aufweckt, kannst Selbsttests starten und dein System auf eine neue Platte umziehen (Klonen).', topBtn), box);
   const facts = d => {
     const f = d.facts || {}, o = [];
@@ -19288,11 +19887,11 @@ function ViewDisks(root) {
       testBox(d),
       hddBox(d),
       h('div', { class: 'row wrap', style: 'margin-top:14px;gap:8px' },
-        act('Jetzt prüfen', 'grey', async () => { await load(false, { dev: d.dev }); toast('Geprüft.', 'ok'); }),
+        act('Jetzt prüfen', 'grey', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
         d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null,
-        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { await load(false, { dev: d.dev, wake: true }); toast('Geprüft.', 'ok'); }) : null,
-        testing ? null : act('Kurztest starten', 'grey', async () => { const r = await api('/api/disks/test', { dev: d.dev, kind: 'short' }); toast(r.msg, 'ok'); await load(false); }),
-        testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) { const r = await api('/api/disks/test', { dev: d.dev, kind: 'long' }); toast(r.msg, 'ok'); await load(false); } }),
+        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
+        testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
+        testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
         h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')));
   }
   function draw() {
@@ -19328,6 +19927,7 @@ function ViewDisks(root) {
   return { poll: () => { const ae = document.activeElement; if (!anyDialogOpen() && !(ae && box.contains(ae) && /INPUT|SELECT/.test(ae.tagName))) load(false).catch(() => {}); }, interval: 10000 };
 }
 
+/* Datei: web/js/netzwerk.js – Oberfläche, Seite Netzwerk: Anschlüsse, Adressen, Firewall. */
 /* ===================== Seite: Netzwerk ===================== */
 function fwInit(box, sumEl) {                               // Firewall im Bereich Netzwerk
   let ST = null, edit = null, base = '', games = null, tick = null, lastSig = '';
@@ -19530,6 +20130,7 @@ function ViewNetwork(root) {
   return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000 };
 }
 
+/* Datei: web/js/server.js – Oberfläche, Seite Server: Updates, Einstellungen sichern, Telegram, Selbst-Update, Entfernen. */
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
   const gridStat = h('div', { class: 'stack', style: 'gap:10px' }), gridBox = h('div', { class: 'stack' });
@@ -19965,6 +20566,7 @@ function ViewServer(root) {
   return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); if (!anyDialogOpen()) statGrid(); }, interval: 5000 };
 }
 
+/* Datei: web/js/anmeldung_rahmen.js – Oberfläche: Anmeldeseite und Rahmen (Menü) um alle Seiten. */
 /* ===================== Anmeldung & Rahmen ===================== */
 function showLogin(msg) {
   stopPoll(); S.me = null;
@@ -19988,6 +20590,71 @@ function showLogin(msg) {
   user.focus();
 }
 
+/* Datei: web/js/webseiten_dateien.js – Oberfläche, Webseiten: Ordner hochladen (als ZIP gepackt) sowie Dateien und Ordner herunterladen. */
+/* ===================== Webseiten: Ordner hochladen, Dateien und Ordner herunterladen ===================== */
+// Ein Ordner wird im Browser zu einer ZIP-Datei (ohne Komprimierung) gepackt, in Stücken hochgeladen und vom Server
+// mit denselben Schutzregeln ausgepackt wie jedes andere ZIP (keine versteckten Dateien, keine Programme, keine Verknüpfungen).
+const WEB_CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function webCrc(buf) { let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = WEB_CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+async function webMakeZip(list, onStep) {                       // list: [{ path, file }] -> Blob (ZIP, nur gespeichert)
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const u16 = v => [v & 255, (v >> 8) & 255], u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  for (let i = 0; i < list.length; i++) {
+    const { path, file } = list[i];
+    const data = new Uint8Array(await file.arrayBuffer());
+    const name = enc.encode(path), crc = webCrc(data), d = new Date(file.lastModified || Date.now());
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const day = ((Math.max(d.getFullYear(), 1980) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const head = new Uint8Array([0x50, 0x4b, 3, 4, ...u16(20), ...u16(0x0800), ...u16(0), ...u16(time), ...u16(day), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)]);
+    parts.push(head, name, data);
+    central.push(new Uint8Array([0x50, 0x4b, 1, 2, ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(time), ...u16(day), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), name);
+    off += head.length + name.length + data.length;
+    if (onStep) onStep(i + 1, list.length);
+  }
+  const cd = central.reduce((a, p) => a + p.length, 0);
+  const end = new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, ...u16(list.length), ...u16(list.length), ...u32(cd), ...u32(off), 0, 0]);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+}
+
+// Lädt einen Ordner in den Ordner `folder` der Webseite `sid`. entries: [{ path: 'ordner/unter/datei.html', file }].
+// Liefert true, wenn etwas hochgeladen wurde. Gleiche Dateinamen werden überschrieben.
+async function webUploadFolder(sid, folder, entries) {
+  const okName = /^[A-Za-z0-9_+()äöüÄÖÜß\-][A-Za-z0-9._+() äöüÄÖÜß\-]{0,99}$/, blocked = /\.(php\d?|phtml|phps|cgi|asp|aspx|jsp)$/i;
+  const use = [], skip = [];
+  for (const e of entries) {
+    const parts = e.path.split('/');
+    if (parts.some(p => p.startsWith('.'))) skip.push(e.path + ' (versteckt)');
+    else if (blocked.test(e.path)) skip.push(e.path + ' (Programmdatei)');
+    else if (parts.length > 11 || parts.some(p => !okName.test(p))) skip.push(e.path + ' (Name nicht erlaubt)');
+    else use.push(e);
+  }
+  const total = use.reduce((a, e) => a + e.file.size, 0);
+  if (!use.length) { toast('In diesem Ordner gibt es nichts, was hochgeladen werden darf.', 'bad'); return false; }
+  if (use.length > 20000 || total > 500 * 1024 * 1024) { toast('Der Ordner ist zu groß für den direkten Upload (höchstens 20.000 Dateien und 500 MB). Packe ihn als ZIP und lade das ZIP hoch.', 'bad'); return false; }
+  const top = use[0].path.split('/')[0];
+  const skipNote = skip.length ? ' Nicht hochgeladen (' + skip.length + '): ' + skip.slice(0, 5).join(', ') + (skip.length > 5 ? ' …' : '') : '';
+  if (!await confirmBox('Ordner „' + top + '“ hochladen?', use.length + ' Dateien (' + fmtB(total) + ') kommen in „' + (folder || 'Hauptordner') + '“. Gleiche Dateinamen werden überschrieben.' + skipNote, 'Hochladen', 'blue')) return false;
+  try {
+    toast('Ordner wird gepackt …', 'info');
+    const blob = await webMakeZip(use);
+    toast('Lade „' + top + '“ hoch …', 'info');
+    const up = await webUpload(new File([blob], 'ordner.zip'), () => { });
+    await api('/api/web/deploy', { id: sid, upload: up, name: 'ordner.zip', folder, mode: 'merge', keep: true });
+    toast('Fertig: Ordner „' + top + '“ hochgeladen (' + use.length + ' Dateien).', 'ok');
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+async function webDownload(sid, path) {                         // path '' = die ganze Webseite als ZIP
+  try {
+    const r = await api('/api/web/dl_token', { id: sid, path });
+    toast(r.dir ? 'Der ZIP-Download beginnt. Bei großen Ordnern dauert es, bis der Browser die Datei zeigt.' : 'Der Download beginnt.', 'ok');
+    const a = h('a', { href: '/api/web/download?t=' + encodeURIComponent(r.token), download: '' }); document.body.append(a); a.click(); a.remove();
+  } catch (e) { fail(e); }
+}
+
+/* Datei: web/js/spiele.js – Oberfläche, Seite Spiele-Server und Seite Webseiten; am Ende steht der Start der Oberfläche (boot). */
 /* ---------- Spiele ---------- */
 const GM_STATE = { standby: ['Standby (wacht auf Anfrage auf)', 'info'], running: ['Läuft', 'ok'], starting: ['Startet …', 'info'], stopped: ['Aus', ''], crashed: ['Abgestürzt', 'bad'], failed: ['Fehler', 'bad'], creating: ['Wird erstellt …', 'info'], copying: ['Wird kopiert …', 'info'],
   unpacking: ['Wird entpackt …', 'info'], checking: ['Wird geprüft …', 'info'], rights: ['Rechte werden gesetzt …', 'info'], importing: ['Wird importiert …', 'info'], backup: ['Sicherung läuft …', 'info'], javainst: ['Java wird installiert …', 'info'], restore: ['Wird wiederhergestellt …', 'info'],
@@ -21277,13 +21944,19 @@ function ViewWebSite(root, sid) {
     const crumbs = [h('button', { class: 'btn lnk', onclick: () => loadFiles('') }, 'Hauptordner')];
     let acc = ''; (cwd ? cwd.split('/') : []).forEach(p => { acc += (acc ? '/' : '') + p; const a = acc; crumbs.push(h('span', { class: 'hint' }, '/'), h('button', { class: 'btn lnk', onclick: () => loadFiles(a) }, p)); });
     const fin = h('input', { type: 'file', multiple: true, style: 'display:none', onchange: () => { upload([...fin.files]); fin.value = ''; } });
+    const fdir = h('input', { type: 'file', multiple: true, style: 'display:none', onchange: async () => {
+      const list = [...fdir.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f })); fdir.value = '';
+      if (list.length && await webUploadFolder(sid, cwd, list)) { sig = ''; await loadFiles(cwd, true); await load(false); }
+    } });
+    fdir.setAttribute('webkitdirectory', '');
     return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Dateien'),
       !S1.has_index ? h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'notice warn' }, 'Es fehlt eine Startseite. Lege eine Datei „index.html“ an oder lade ein ZIP hoch, in dem sie liegt.')) : null,
-      h('div', { class: 'row wrap', style: 'padding:12px 16px;gap:8px' }, ...crumbs, h('span', { class: 'grow' }), fin, h('button', { class: 'btn blue sm', onclick: () => fin.click() }, icon('plus'), 'Dateien hochladen'), h('button', { class: 'btn grey sm', onclick: newFile }, 'Neue Textdatei')),
+      h('div', { class: 'row wrap', style: 'padding:12px 16px 0;gap:4px' }, ...crumbs),
+      h('div', { class: 'row wrap', style: 'padding:10px 16px 12px;gap:8px' }, fin, fdir, h('button', { class: 'btn blue sm', onclick: () => fin.click() }, icon('plus'), 'Dateien hochladen'), h('button', { class: 'btn blue sm', onclick: () => fdir.click() }, icon('plus'), 'Ordner hochladen'), h('button', { class: 'btn grey sm', onclick: newFile }, 'Neue Textdatei'), h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, cwd) }, cwd ? 'Diesen Ordner als ZIP laden' : 'Ganze Webseite als ZIP laden')),
       ...(files && files.entries.length ? files.entries.map(e => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, e.dir ? h('button', { class: 'btn lnk', style: 'font-weight:700', onclick: () => loadFiles((cwd ? cwd + '/' : '') + e.name) }, '📁 ' + e.name) : h('b', null, e.name), h('div', { class: 'hint' }, e.dir ? 'Ordner' : fmtB(e.size) + ' · ' + date(e.mtime))),
-        h('div', { class: 'row', style: 'gap:6px' }, e.text ? h('button', { class: 'btn grey sm', onclick: () => editFile(e.name) }, 'Bearbeiten') : null,
+        h('div', { class: 'row', style: 'gap:6px' }, h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, (cwd ? cwd + '/' : '') + e.name) }, e.dir ? 'Als ZIP' : 'Herunterladen'), e.text ? h('button', { class: 'btn grey sm', onclick: () => editFile(e.name) }, 'Bearbeiten') : null,
           h('button', { class: 'btn lnk', onclick: async () => { if (!await confirmBox('„' + e.name + '“ löschen?', e.dir ? 'Der Ordner mit allem darin wird gelöscht.' : 'Die Datei wird gelöscht.', 'Löschen')) return; try { await api('/api/web/file_delete', { id: sid, path: (cwd ? cwd + '/' : '') + e.name }); await loadFiles(cwd, true); load(false); } catch (er) { fail(er); } } }, 'Löschen')))) : [h('div', { class: 'gmrow' }, h('div', { class: 'hint' }, 'Dieser Ordner ist leer.'))]),
-      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen aus ZIPs entfernt. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
+      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ hinzufügen und jede Datei oder jeden Ordner (als ZIP) herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
   }
   function tabSet() {
     return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Einstellungen'),
