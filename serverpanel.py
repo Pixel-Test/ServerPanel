@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110183                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110184                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -19061,7 +19061,20 @@ function ViewNetwork(root) {
 /* ===================== Seite: Fernzugriff ===================== */
 function ViewRemote(root) {
   const box = h('div', { class: 'stack' });
-  root.append(head('Fernzugriff', 'Mit NetBird (Open Source, WireGuard) erreichst du den Server von unterwegs, auch die Konsole per SSH. Im Router wird nichts freigegeben, nur deine eigenen Geräte im NetBird-Netz kommen drauf.'), box);
+  const helpBtn = h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => openHelp() }, '!');
+  function openHelp() {
+    const port = D && D.port ? D.port : 8080;
+    const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
+    const d = dialog('Anleitung: Fernzugriff einrichten', h('div', { class: 'stack' },
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, 'Setup-Key holen: '), 'Auf app.netbird.io anmelden (Google oder GitHub). Links „Setup Keys“ → „Create Setup Key“, Typ „One-off“ mit kurzer Ablaufzeit. Oder im Assistenten „Install with a setup key“ wählen und nur den Key nach --setup-key kopieren. Den Rest des Befehls brauchst du nicht.'),
+        li(h('b', null, 'Hier im Panel: '), '„Installieren“, den Key einfügen, „Verbinden“. Danach erscheint eine Adresse wie 100.x.x.x.'),
+        li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
+        li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
+      h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile den Setup-Key mit niemandem.')),
+      [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
+  }
+  root.append(head('Fernzugriff', 'Mit NetBird (Open Source, WireGuard) erreichst du den Server von unterwegs, auch die Konsole per SSH. Im Router wird nichts freigegeben, nur deine eigenen Geräte im NetBird-Netz kommen drauf.', helpBtn), box);
   let D = null, sig = '';
   const copyBtn = txt => h('button', { class: 'btn grey sm', onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('Kopiert.', 'ok'); } catch (e) { toast('Kopieren ging nicht. Bitte von Hand markieren.', 'warn'); } } }, 'Kopieren');
   const row = (title, hint, ctl) => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, title), hint ? h('div', { class: 'hint' }, hint) : null), ctl ? h('div', { class: 'ct' }, ctl) : null);
