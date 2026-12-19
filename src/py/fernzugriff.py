@@ -12,14 +12,9 @@ NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
 
 
-def nb_ssh_pref():
-    """Gewünschter Zustand des NetBird-SSH-Zugangs. Standard: an."""
-    with cfg_lock:
-        return (CFG.get("netbird") or {}).get("ssh") is not False
-
-
 def nb_ssh_flag():
-    return "--allow-server-ssh=" + ("true" if nb_ssh_pref() else "false")
+    """Der NetBird-eigene SSH-Server bleibt immer aus: Für die Konsole gilt das normale SSH des Systems (Port 22 im NetBird-Netz)."""
+    return "--allow-server-ssh=false"
 
 
 def nb_bin():
@@ -41,7 +36,6 @@ def nb_status():
     det = peers.get("details") or []
     return {"daemon": True, "ip": str(d.get("netbirdIp") or "").split("/")[0], "fqdn": str(d.get("fqdn") or ""), "mgm": bool((d.get("management") or {}).get("connected")),
             "mgm_url": str((d.get("management") or {}).get("url") or ""), "peers_total": int(peers.get("total") or 0), "peers_up": int(peers.get("connected") or 0),
-            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else None,
             "peers": [{"name": str(p.get("fqdn") or p.get("ip") or "")[:80], "ip": str(p.get("netbirdIp") or ""), "status": str(p.get("status") or "")[:20]} for p in det[:50]]}
 
 
@@ -136,8 +130,6 @@ def nb_login_view():
 
 def api_nb(req):
     st = nb_status()
-    if st and st.get("daemon") and st.get("ssh") is None:             # ältere NetBird-Versionen melden den SSH-Zustand nicht: dann gilt die Einstellung des Panels
-        st["ssh"] = nb_ssh_pref()
     return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
 
 
@@ -229,29 +221,6 @@ def api_nb_down(req):
         raise ApiError("NetBird ist nicht installiert.")
     need([b, "down"], timeout=40)
     audit(req.user, "Fernzugriff: NetBird getrennt")
-    return {"ok": True}
-
-
-def api_nb_ssh(req):
-    """NetBird-SSH ein- oder ausschalten. Die Wahl wird gemerkt und gilt auch bei jedem neuen Verbinden."""
-    b = nb_bin()
-    if not b:
-        raise ApiError("NetBird ist nicht installiert.")
-    on = bool((req.body or {}).get("on"))
-    with cfg_lock:
-        c = dict(CFG.get("netbird") or {})
-        c["ssh"] = on
-        CFG["netbird"] = c
-        save_config()
-    flag = "--allow-server-ssh=" + ("true" if on else "false")
-    rc, out, err = run([b, "up", flag], timeout=60)
-    st = nb_status() or {}
-    if (rc != 0 or (st.get("ssh") is not None and st["ssh"] != on)) and st.get("daemon"):
-        rc, out, err = run([b, "down"], timeout=40)                      # Einstellung greift erst nach neuem Start der Verbindung (gespeicherte Anmeldung, kein neuer Key nötig)
-        rc, out, err = run([b, "up", flag], timeout=90)
-    if rc != 0:
-        raise ApiError("Das Umschalten hat nicht geklappt: " + ((err or out).strip().splitlines() or ["unbekannter Fehler"])[-1][:160])
-    audit(req.user, "Fernzugriff: NetBird-SSH " + ("erlaubt" if on else "abgeschaltet"))
     return {"ok": True}
 
 

@@ -11,7 +11,26 @@ function ViewRemote(root) {
         li(h('b', null, 'Anmelden: '), 'Hier im Panel „NetBird installieren“, dann „Mit NetBird-Konto anmelden“. Es erscheint ein Link. Öffne ihn, melde dich bei NetBird an (Google, GitHub …) und bestätige das Gerät. Danach erscheint hier eine Adresse wie 100.x.x.x. Einen Key brauchst du dafür nicht.'),
         li(h('b', null, 'Alternativ mit Setup-Key: '), 'Auf app.netbird.io „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht netbird up --setup-key XXXX… Kopiere nur den Key. Im Panel unter „Manuell mit Setup-Key“ einfügen.'),
         li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
-        li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
+        li(h('b', null, 'Panel benutzen: '), 'Im Browser deines Geräts http://100.x.x.x:' + port + ' öffnen. Die echte Adresse steht hier unter „Von unterwegs zugreifen“.')),
+      h('div', null, h('a', { href: 'https://docs.netbird.io/get-started', target: '_blank', rel: 'noopener noreferrer' }, 'Offizielle Anleitung von NetBird (englisch)'), ' mit allen Einzelheiten.'),
+      h('b', null, 'Gut zu wissen'),
+      h('ul', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, 'Von überall: '), 'Du musst nicht im selben WLAN oder Heimnetz sein. Es klappt auch unterwegs über Mobilfunk, solange NetBird auf deinem Gerät verbunden ist (mit demselben NetBird-Konto wie der Server).'),
+        li(h('b', null, 'Feste Adresse: '), 'Die NetBird-Adresse (100.x.x.x) bleibt dem Server fest zugeordnet, auch nach Neustart oder wenn sich deine Internetadresse zu Hause ändert. Sie ändert sich nur, wenn du den Server aus NetBird entfernst und neu einbindest.'),
+        li(h('b', null, 'Name statt Zahlen: '), 'Statt der Adresse geht auch der Name ' + ((D && D.st && D.st.fqdn) || 'MEINSERVER.netbird.cloud') + ', zum Beispiel http://' + ((D && D.st && D.st.fqdn) || 'MEINSERVER.netbird.cloud') + ':' + port + '. Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.'),
+        li(h('b', null, 'Kopieren-Knopf: '), 'Er kopiert nur den fertigen Befehl oder die Adresse in die Zwischenablage. Du fügst ihn auf deinem Gerät ins Terminal, in die SSH-App oder in die Adresszeile des Browsers ein. Das Panel verbindet sich dabei nicht selbst.')),
+      h('b', null, 'Konsole (SSH) Schritt für Schritt'),
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, 'NetBird an: '), 'Auf dem Gerät, mit dem du zugreifst, muss NetBird verbunden sein (App öffnen, Schalter an).'),
+        li(h('b', null, 'Am Computer: '), 'Terminal öffnen (Windows: „Terminal“ oder „PowerShell“, Mac und Linux: „Terminal“). Den Befehl ssh BENUTZER@100.x.x.x eingeben. Der Befehl steht fertig hier unter „Konsole (SSH)“ mit Kopieren-Knopf. BENUTZER ist dein Benutzername auf dem Server, derselbe wie beim Anmelden im Panel.'),
+        li(h('b', null, 'Am Handy: '), 'Eine SSH-App installieren (zum Beispiel Termius). Neuen Eintrag anlegen: Adresse = 100.x.x.x, Benutzer = dein Benutzername, Passwort = dein Passwort auf dem Server.'),
+        li(h('b', null, 'Erstes Mal: '), 'Die Frage nach dem Fingerabdruck („Are you sure you want to continue connecting?“) mit yes bestätigen. Dann das Passwort eingeben. Beim Tippen erscheint nichts, das ist normal.')),
+      h('b', null, 'Geht SSH nicht?'),
+      h('ul', { style: 'padding-left:20px;margin:0' },
+        li('Steht hier „Auf dem Server läuft kein SSH-Dienst“? Dann auf dem Server sudo apt install openssh-server ausführen.'),
+        li('In der NetBird-Verwaltung (app.netbird.io, Access Control) muss es eine Regel von deinem Gerät zum Server geben, mit Protokoll „All“ oder „TCP 22“. Die Regel „Default“ passt schon.'),
+        li('Ist die Firewall des Panels an, muss das Netz 100.64.0.0/10 erlaubt sein (siehe unten).'),
+        li('Das Panel hält den NetBird-eigenen SSH-Server absichtlich aus. Es gilt das normale SSH mit Linux-Passwort, das ist einfacher und sicherer zu verstehen.')),
       h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile Links und Setup-Keys mit niemandem.')),
       [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
   }
@@ -44,6 +63,7 @@ function ViewRemote(root) {
   function render() {
     if (!D) return;
     const st = D.st, nodes = [];
+    nodes.push(h('details', { class: 'gmgroup' }, h('summary', { class: 'gh', style: 'cursor:pointer' }, 'Neu bei NetBird? Was ist das?'), h('div', { class: 'stack', style: 'padding:4px 18px 16px' }, h('div', null, 'NetBird baut ein privates, verschlüsseltes Netz nur zwischen deinen eigenen Geräten (Server, Handy, Computer). Jedes Gerät, das du mit demselben NetBird-Konto verbindest, erreicht den Server direkt, meist ohne Umweg über fremde Server (WireGuard, Peer-to-Peer). Im Router musst du keinen Port öffnen.'), h('div', null, 'Es ist kein klassisches VPN, über das dein ganzer Internetverkehr läuft: Nur der Weg zu deinen eigenen Geräten geht darüber. Das Verschlüsseln übernehmen deine Geräte selbst. Preise und Bedingungen stehen bei NetBird.'), h('div', null, 'Wichtig: NetBird muss auf dem Gerät eingeschaltet sein, mit dem du zugreifst. Ist es aus, kommt niemand an den Server. Das ist gewollt und macht es sicherer.'), h('div', null, h('a', { href: 'https://docs.netbird.io/get-started', target: '_blank', rel: 'noopener noreferrer' }, 'Offizielle Anleitung von NetBird (englisch)')))));
     nodes.push(h('div', { class: 'notice' }, h('b', null, 'Sicherheit: '), 'Es gibt nur den Weg über das verschlüsselte NetBird-Netz. Öffne weder das Panel noch SSH zusätzlich im Router. Lege in NetBird fest (Zugriffsregeln), welche Geräte den Server erreichen dürfen, und benutze Setup-Keys nur einmal.'));
     if (!D.installed) {
       nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, '1. NetBird installieren'), row('NetBird-Programm', 'Lädt das offizielle Programm von GitHub (netbirdio/netbird), prüft die Prüfsumme und richtet den Dienst ein. Der Dienst läuft als Administrator, das braucht NetBird für die Netzwerkkarte.',
@@ -67,8 +87,7 @@ function ViewRemote(root) {
         const url = proto + '://' + st.ip + ':' + D.port, ssh = 'ssh BENUTZER@' + st.ip;
         nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Von unterwegs zugreifen'),
           row('Panel', 'Öffne das Panel im Browser, wenn dein Gerät im selben NetBird-Netz ist: ' + url + (D.tls ? '' : ' (der Weg ist durch NetBird verschlüsselt)'), h('div', { class: 'row', style: 'gap:8px' }, h('a', { class: 'btn grey sm', href: url, target: '_blank', rel: 'noopener' }, 'Öffnen'), copyBtn(url))),
-          row('Konsole (SSH)', D.sshd ? 'Auf dem Server läuft SSH. Verbinde dich von einem Gerät im NetBird-Netz: ' + ssh : 'Auf dem Server läuft kein SSH-Dienst (ssh). Installiere „openssh-server“, dann geht die Konsole über ' + ssh + '.', D.sshd ? copyBtn(ssh) : null),
-          row('NetBird-eigener SSH-Zugang', 'Standardmäßig an: Geräte im NetBird-Netz, die deine NetBird-Regeln erlauben, bekommen eine Konsole auf dem Server. Schalte ihn aus, wenn du ihn nicht brauchst (SSH des Systems reicht).', rocker(!!st.ssh, async on => { if (on && !await confirmBox('NetBird-SSH erlauben?', 'Geräte im NetBird-Netz, die laut deinen NetBird-Regeln dürfen, bekommen dann eine Konsole auf dem Server. Prüfe vorher dort die Zugriffsregeln.', 'Erlauben')) { sig = ''; load(); return; } try { toast('Wird umgestellt …', 'info'); await api('/api/nb/ssh', { on }); toast(on ? 'Erlaubt.' : 'Aus.', 'ok'); } catch (e) { fail(e); } sig = ''; load(); }, 'NetBird-SSH'))));
+          row('Konsole (SSH)', D.sshd ? 'Auf dem Server läuft SSH. Verbinde dich von einem Gerät im NetBird-Netz: ' + ssh + ' (BENUTZER = dein Linux-Benutzer auf dem Server). Schritt für Schritt: Knopf „!“ oben.' : 'Auf dem Server läuft kein SSH-Dienst (ssh). Installiere „openssh-server“, dann geht die Konsole über ' + ssh + '.', D.sshd ? copyBtn(ssh) : null)));
         if (D.fw) nodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Die Firewall des Panels ist an. '), 'Sie lässt Verbindungen über die NetBird-Karte „wt0“ nur durch, wenn eine passende Regel besteht (Adressen 100.64.0.0/10 als „bestimmte Adresse“). Sonst kommst du von außen nicht drauf. Prüfe das im Bereich Netzwerk.'));
         if (st.peers && st.peers.length) nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Geräte im Netz'), ...st.peers.map(p => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, p.name || p.ip), h('div', { class: 'hint' }, p.ip)), h('div', { class: 'ct' }, h('span', { class: 'chip ' + (p.status === 'Connected' ? 'ok' : '') }, p.status === 'Connected' ? 'online' : p.status || '–'))))));
       }
