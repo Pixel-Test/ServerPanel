@@ -402,6 +402,34 @@ def get_session(tok):
         return dict(s, tok=tok)
 
 
+
+
+def sess_id(tok):
+    return hashlib.sha256(tok.encode()).hexdigest()[:16]               # Kennung statt Token: das Token selbst verlässt den Server nie
+
+
+def api_sessions(req):
+    """Alle Anmeldungen im Panel (nur ansehen)."""
+    now = time.time()
+    with _sess_lock:
+        items = [{"id": sess_id(t), "user": v["user"], "ip": v.get("ip", ""), "admin": bool(v.get("admin")), "idle": max(0, int(now - (v["exp"] - SESSION_SECONDS))), "me": t == (req.sess or {}).get("tok")}
+                 for t, v in SESSIONS.items() if v["exp"] >= now]
+    items.sort(key=lambda x: (not x["me"], x["idle"]))
+    return {"sessions": items}
+
+
+def api_session_end(req):
+    """Beendet eine fremde Anmeldung. Die eigene endet nur über „Abmelden“."""
+    sid = str(req.body.get("id") or "")
+    with _sess_lock:
+        tok = next((t for t in SESSIONS if sess_id(t) == sid), None)
+        if tok is None:
+            raise ApiError("Diese Anmeldung gibt es nicht mehr.")
+        if tok == (req.sess or {}).get("tok"):
+            raise ApiError("Das ist deine eigene Anmeldung. Zum Beenden nutze „Abmelden“.")
+        v = SESSIONS.pop(tok)
+    audit(req.user, f"Anmeldung von {v['user']} ({v.get('ip', '?')}) beendet")
+    return {"ok": True}
 # Datei: py/messwerte.py
 # Messwerte: Prozessor, Arbeitsspeicher, Temperaturen und Lüfter lesen; der Messfühler-Thread sammelt sie
 # laufend für die Diagramme.
@@ -733,9 +761,12 @@ def system_info():
     if "info" not in _static_cache:
         model = ""
         for line in _read("/proc/cpuinfo").splitlines():
-            if line.lower().startswith(("model name", "hardware", "model\t")):
-                model = line.split(":", 1)[1].strip()
-                break
+            low = line.lower()
+            if low.startswith(("model name", "hardware", "model\t")):
+                val = line.split(":", 1)[1].strip()
+                if val and not val.isdigit():                  # x86: „model : 207“ ist nur eine Nummer, der Name steht in „model name“
+                    model = val
+                    break
         osn = ""
         for line in _read("/etc/os-release").splitlines():
             if line.startswith("PRETTY_NAME="):
@@ -3509,6 +3540,52 @@ def api_net(req):
     return {"backend": be, "writable": be in ("networkmanager", "ifupdown"), "interfaces": nics, "dns": net_dns(), "hostname": host, "gateway": default_gateway(),
             "client_ip": cip, "pending": net_pending(), "port": PORT, "tls": TLS_ON,
             "wol": {n["name"]: net_wol(n["name"]) for n in nics if n["kind"] == "ethernet"}, "ethtool": bool(shutil.which("ethtool"))}
+
+
+NET_PORT_NAMES = {22: "SSH (Fernzugriff per Terminal)", 25: "Mail", 53: "DNS", 80: "Webseiten (HTTP)", 443: "Webseiten (HTTPS)", 445: "Windows-Freigaben (SMB)", 139: "Windows-Freigaben (SMB)",
+                  2049: "NFS-Freigaben", 3306: "MySQL/MariaDB", 5432: "PostgreSQL", 25565: "Minecraft", 51820: "WireGuard"}
+
+
+def net_ports():
+    """Alle Programme, die auf einen Port warten (TCP und UDP). Nur lesen, nichts ändern."""
+    rc, out, _ = run(["ss", "-H", "-tulnp"], timeout=10)
+    if rc != 0:
+        return None
+    seen, res = set(), []
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        proto, local = f[0], f[4]
+        addr, _, port = local.rpartition(":")
+        addr = addr.strip("[]").split("%")[0]
+        if not port.isdigit():
+            continue
+        port = int(port)
+        m = re.search(r'\(\("([^"]+)"', line)
+        prog = m.group(1) if m else ""
+        if addr in ("127.0.0.1", "::1") or addr.startswith("127."):
+            where = "intern"                                  # nur von diesem Server selbst erreichbar
+        elif addr in ("0.0.0.0", "::", "*"):
+            where = "alle"                                    # von jedem Gerät im Netzwerk erreichbar
+        else:
+            where = "adresse"
+        key = (proto, port, prog, where)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = "ServerPanel (diese Seite)" if port == PORT and proto == "tcp" else NET_PORT_NAMES.get(port, "")
+        res.append({"proto": proto, "port": port, "addr": addr, "where": where, "prog": prog, "name": name})
+    order = {"alle": 0, "adresse": 1, "intern": 2}
+    res.sort(key=lambda x: (order[x["where"]], x["port"], x["proto"]))
+    return res
+
+
+def api_net_ports(req):
+    ports = net_ports()
+    if ports is None:
+        raise ApiError("Die Liste der offenen Ports lässt sich auf diesem Server nicht lesen (Programm „ss“ fehlt).")
+    return {"ports": ports}
 
 
 def api_net_check(req):
@@ -13848,6 +13925,40 @@ tg_pending = {}                       # chat -> (befehlsname, gültig bis)
 tg_cmd_last = [0.0]
 
 
+CMD_UNIT = r"[A-Za-z0-9][A-Za-z0-9@._-]{0,60}"
+CMD_ALLOW = {                         # erlaubte Programme und die einzig erlaubten Argumente (Muster)
+    "systemctl": rf"(restart|start|stop|reload|status|is-active) {CMD_UNIT}|reboot",
+    "service": rf"{CMD_UNIT} (restart|start|stop|status)",
+    "journalctl": rf"(-u {CMD_UNIT} )?(-n [0-9]{{1,4}} )?--no-pager",
+    "df": r"(-h)?", "free": r"(-h|-m)?", "uptime": r"", "reboot": r"", "shutdown": r"(-r|-h|-P) now",
+    "apt": r"(update|list --upgradable)", "apt-get": r"update|upgrade -y|-y upgrade",
+    "ping": r"-c [1-9] [A-Za-z0-9][A-Za-z0-9.:-]{0,100}",
+}
+CMD_BAD = re.compile(r"[;|`$<>\\\n\r(){}*?~!\"'#]|&&&|(?<!&)&(?!&)")
+CMD_HINT = "Erlaubt sind nur Befehle aus dieser Liste, ohne Sonderzeichen: " + ", ".join(sorted(CMD_ALLOW)) + ". Mehrere Befehle lassen sich mit && verbinden (höchstens 3). Beispiel: systemctl restart nginx"
+
+
+def cmd_parse(cmd):
+    """Zerlegt einen Befehl in Argumentlisten (ohne Shell) und prüft ihn gegen die Liste erlaubter Befehle."""
+    cmd = str(cmd).strip()
+    if CMD_BAD.search(cmd):
+        raise ApiError("Der Befehl enthält Sonderzeichen, die nicht erlaubt sind. " + CMD_HINT)
+    parts = [x.strip() for x in cmd.split("&&")]
+    if not 1 <= len(parts) <= 3 or not all(parts):
+        raise ApiError("Der Befehl ist leer oder hat mehr als 3 Teile. " + CMD_HINT)
+    out = []
+    for part in parts:
+        prog, _, args = " ".join(part.split()).partition(" ")
+        pat = CMD_ALLOW.get(prog)
+        if pat is None or not re.fullmatch(pat, args):
+            raise ApiError(f"„{part[:60]}“ ist nicht erlaubt. " + CMD_HINT)
+        path = shutil.which(prog, path="/usr/sbin:/usr/bin:/sbin:/bin")
+        if not path:
+            raise ApiError(f"„{prog}“ ist auf diesem Server nicht installiert.")
+        out.append([path] + args.split())
+    return out
+
+
 def cmd_clean(it):
     if not isinstance(it, dict):
         raise ApiError("Ungültiger Befehl.")
@@ -13859,6 +13970,7 @@ def cmd_clean(it):
     cmd = str(it.get("cmd", "")).strip()
     if not cmd or len(cmd) > 500 or "\0" in cmd:
         raise ApiError("Bitte gib den Befehl ein, der ausgeführt werden soll (höchstens 500 Zeichen).")
+    cmd_parse(cmd)
     desc = str(it.get("desc", "")).strip()[:60] or "Eigener Befehl"
     if any(ord(c) < 32 for c in desc):
         raise ApiError("Die Beschreibung enthält ungültige Zeichen.")
@@ -13870,14 +13982,24 @@ def cmd_list():
 
 
 def run_user_cmd(cmd):
-    """Führt einen vom Administrator angelegten Befehl aus. -> Text für die Antwort"""
+    """Führt einen vom Administrator angelegten Befehl aus (ohne Shell, nur erlaubte Befehle). -> (Code, Text für die Antwort)"""
     t0 = time.time()
     try:
-        p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, timeout=CMD_TIMEOUT, stdin=subprocess.DEVNULL, cwd="/",
-                           env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "LANG": "C.UTF-8", "HOME": "/root"})
-        out = ((p.stdout or "") + (p.stderr or "")).strip()
-        head = f"{'✅ Fertig' if p.returncode == 0 else '❌ Fehler (Code ' + str(p.returncode) + ')'} nach {time.time() - t0:.0f} s"
-        return p.returncode, head + ("\n\n" + out[-2800:] if out else "\n(keine Ausgabe)")
+        steps = cmd_parse(cmd)
+    except ApiError as e:
+        return 1, "❌ Der Befehl ist nicht mehr erlaubt und wurde nicht ausgeführt. Bitte im Panel neu anlegen. " + e.msg[:200]
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive"}
+    try:
+        rc, out = 0, ""
+        for argv in steps:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=max(5, CMD_TIMEOUT - (time.time() - t0)), stdin=subprocess.DEVNULL, cwd="/", env=env)
+            rc = p.returncode
+            out += ((p.stdout or "") + (p.stderr or "")).strip() + "\n"
+            if rc != 0:
+                break
+        out = out.strip()
+        head = f"{'✅ Fertig' if rc == 0 else '❌ Fehler (Code ' + str(rc) + ')'} nach {time.time() - t0:.0f} s"
+        return rc, head + ("\n\n" + out[-2800:] if out else "\n(keine Ausgabe)")
     except subprocess.TimeoutExpired:
         return 124, f"⏱️ Abgebrochen: Der Befehl brauchte länger als {CMD_TIMEOUT} Sekunden."
     except Exception as e:
@@ -15290,12 +15412,25 @@ def api_ping_set(req):
 # Berechtigungen, HTTPS und Betrieb.
 
 # ================================================================ WEB-SERVER
+def real_ip(handler):
+    """Adresse des Besuchers. Hinter nginx oder dem Cloudflare-Tunnel (Verbindung kommt von 127.0.0.1) wird die vom Proxy gesetzte
+    Adresse genommen, sonst immer die echte Gegenstelle: von außen lässt sich die Adresse so nicht fälschen."""
+    peer = handler.client_address[0]
+    if peer.removeprefix("::ffff:") not in ("127.0.0.1", "::1"):
+        return peer
+    cand = handler.headers.get("CF-Connecting-IP") or (handler.headers.get("X-Forwarded-For") or "").split(",")[-1]
+    try:
+        return str(ipaddress.ip_address(cand.strip()))
+    except ValueError:
+        return peer
+
+
 class Req:
     def __init__(self, handler, parsed, body, sess):
         self.path, self.query, self.body = parsed.path, parse_qs(parsed.query), body
         self.sess = sess
         self.user = sess["user"] if sess else None
-        self.ip = handler.client_address[0]
+        self.ip = real_ip(handler)
 
     def q1(self, k):
         return (self.query.get(k) or [""])[0]
@@ -15358,6 +15493,8 @@ ROUTES = {
     ("GET", "/api/watches/listening"): (api_watches_listening, "admin"),
     ("GET", "/api/metrics"): (api_metrics, "user"),
     ("GET", "/api/users"): (api_users, "admin"),
+    ("GET", "/api/sessions"): (api_sessions, "admin"),
+    ("POST", "/api/sessions/end"): (api_session_end, "admin"),
     ("POST", "/api/users/create"): (api_user_create, "admin"),
     ("POST", "/api/users/password"): (api_user_password, "admin"),
     ("POST", "/api/users/sudo"): (api_user_sudo, "admin"),
@@ -15387,6 +15524,7 @@ ROUTES = {
     ("POST", "/api/selfupdate/install"): (api_selfupdate_install, "admin"),
     ("POST", "/api/selfupdate/rollback"): (api_selfupdate_rollback, "admin"),
     ("GET", "/api/net"): (api_net, "admin"),
+    ("GET", "/api/net/ports"): (api_net_ports, "admin"),
     ("POST", "/api/net/check"): (api_net_check, "admin"),
     ("POST", "/api/net/tool"): (api_net_tool, "admin"),
     ("POST", "/api/net/hostname"): (api_net_hostname, "admin"),
@@ -15550,7 +15688,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "Ungültige Anfrage."})
 
-            ip = self.client_address[0]
+            ip = real_ip(self)
             if method == "POST" and u.path == "/api/login":
                 wait, mark = login_reserve(ip)
                 if wait:
@@ -17523,17 +17661,17 @@ function ViewOverview(root) {
       if (mo.forecast_wh) mt.push('Hochrechnung: ' + fmtEur(mo.forecast_wh, eco.price) + ' pro Monat');
       if (mo.trend) { const p = mo.trend.pct; mt.push(Math.abs(p) < 5 ? '→ gleichbleibend' : p > 0 ? '↗ ' + p + ' % mehr als letzte Woche' : '↘ ' + (-p) + ' % weniger als letzte Woche'); }
       pwMonth.textContent = mt.join(' · ');
-      pwNote.textContent = pw.plug === 'auth' ? 'Die Steckdose verlangt ein Passwort. Trage es unter Einstellungen ein (Benutzername bei Shelly meistens „admin“). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : pw.plug === 'fail' ?'Die smarte Steckdose antwortet nicht (Adresse, WLAN oder Strom prüfen). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : est ?'Der Server hat keinen Strom-Sensor, den das ServerPanel auslesen kann. Genau wird es mit einer smarten Steckdose (Einstellungen).'
-        : !pw.full ? 'Gemessen wird nur der Prozessor' + (pw.source.includes('Grafik') ? ' und die Grafikkarte' : '') + '. Mainboard, Arbeitsspeicher, Platten und Netzteil kommen als geschätzter Zuschlag dazu (änderbar in den Einstellungen). Genauer wird es mit einer smarten Steckdose.' : '';
+      pwNote.textContent = pw.plug === 'auth' ? 'Die Steckdose verlangt ein Passwort. Trage es unter Einstellungen ein (Benutzername bei Shelly meistens „admin“). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : pw.plug === 'fail' ?'Die smarte Steckdose antwortet nicht (Adresse, WLAN oder Strom prüfen). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : est ?'Kein Strom-Sensor gefunden. Genauer geht es mit einer smarten Steckdose (Einstellungen).'
+        : !pw.full ? 'Gemessen wird nur der Prozessor' + (pw.source.includes('Grafik') ? ' und die Grafikkarte' : '') + '. Der Rest ist ein geschätzter Zuschlag (änderbar unter Einstellungen).' : '';
       if (ecoSw) ecoSw.setOn(eco.on);
       const ecoWarn = !eco.on ? [] : [eco.failed.includes('cpu') ? 'Der Energiespar-Modus des Prozessors ließ sich auf diesem Server nicht setzen.' : '', eco.turbo === true || eco.failed.includes('turbo') ? 'Der Turbo-Takt ließ sich nicht abschalten (das Mainboard oder der Treiber erlaubt es nicht).' : '', eco.turbo === null ? 'Der Turbo-Takt lässt sich auf diesem Server nicht schalten.' : ''].filter(Boolean);
-      pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, und drehende Festplatten schlafen im Smart-Modus, sobald nichts mehr auf sie zugreift.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
-        : 'Ist aus. Beim Einschalten spart der Prozessor Energie (ohne Turbo-Takt) und drehende Festplatten schlafen im Smart-Modus (Backup-Platte nach 2, andere nach 10 Minuten ohne Zugriff). Weitere Sparmaßnahmen wählst du unter Einstellungen.';
+      pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, Festplatten schlafen, wenn sie nicht gebraucht werden.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
+        : 'Ist aus. Einschalten: Prozessor ohne Turbo-Takt, Festplatten schlafen nach 2 bis 10 Minuten ohne Zugriff. Mehr unter Einstellungen.';
       const sv = [h('div', { class: 'nm' }, 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')'),
-        h('div', { class: 'hint' }, 'Davon Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor im Öko-Modus: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Stunden')];
-      if (est) sv.push(h('div', { class: 'hint' }, 'Mit geschätzten Werten kann die Ersparnis des Prozessors nicht berechnet werden, nur der Festplatten-Schlaf.'));
-      else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis braucht das ServerPanel erst Vergleichswerte ohne Öko-Modus. Schalte ihn dafür ein paar Stunden aus. Die Zahlen sind Schätzungen.'));
-      else sv.push(h('div', { class: 'hint' }, 'Die Zahlen sind Schätzungen: gemessen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
+        h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
+      if (est) sv.push(h('div', { class: 'hint' }, 'Bei geschätzten Werten lässt sich nur der Festplatten-Schlaf berechnen.'));
+      else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis fehlen Vergleichswerte: Schalte den Öko-Modus ein paar Stunden aus.'));
+      else sv.push(h('div', { class: 'hint' }, 'Alles Schätzungen: Verglichen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
       pwSave.replaceChildren(...sv);
     }
 
@@ -17888,10 +18026,11 @@ function ViewBackup(root) {
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
   let data = null, showSys = false;
-  const body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
+  const sessBox = h('div', { class: 'stack', style: 'gap:8px' }), body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
   root.append(head('Benutzer', 'Wer darf sich anmelden und was darf er? Administratoren dürfen alles auf dem Server verwalten.', h('button', { class: 'btn blue', onclick: newUser }, icon('plus'), 'Neuer Benutzer')),
     h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Benutzer', h('span', { class: 'r' }, sysBtn)),
       h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Rolle'), h('th', { class: 'hide-s' }, 'Gruppen'), h('th', null, 'Anmeldung'))), body)),
+    h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Angemeldet im Panel'), h('p', { class: 'hint', style: 'margin-bottom:8px' }, 'Wer gerade eingeloggt ist. Fremde Anmeldungen kannst du beenden, wenn dir eine verdächtig vorkommt (danach das Passwort ändern).'), sessBox),
     h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Gruppen', h('span', { class: 'r' }, h('button', { class: 'btn grey sm', onclick: newGroup }, icon('plus'), 'Neue Gruppe'))), h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Mit Gruppen steuerst du, wer auf bestimmte Dateien oder Programme zugreifen darf.'), grpBox));
 
   async function load() {
@@ -17902,6 +18041,11 @@ function ViewUsers(root) {
       h('td', null, u.sudo ? h('span', { class: 'chip info' }, 'Administrator') : h('span', { class: 'chip' }, u.system ? 'System' : 'Benutzer')),
       h('td', { class: 'hide-s' }, h('div', { class: 'chips' }, ...u.groups.slice(0, 3).map(g => h('span', { class: 'chip' }, g)), u.groups.length > 3 ? h('span', { class: 'hint' }, '+' + (u.groups.length - 3)) : null)),
       h('td', { title: u.locked ? 'gesperrt' : u.nopass ? 'ohne Passwort' : u.can_login ? 'darf sich anmelden' : 'keine Anmeldung' }, h('div', { class: 'row', style: 'gap:8px' }, lamp(u.locked ? 'bad' : u.can_login ? 'ok' : ''), h('span', { class: 'hide-s' }, u.locked ? 'gesperrt' : u.nopass ? 'ohne Passwort' : u.can_login ? 'darf sich anmelden' : 'keine Anmeldung'))))));
+    try {
+      const ss = (await api('/api/sessions')).sessions;
+      sessBox.replaceChildren(...ss.map(x => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.user + (x.me ? ' (du)' : '')), h('div', { class: 'hint' }, 'von ' + x.ip + ' · ' + (x.idle < 60 ? 'gerade aktiv' : 'zuletzt aktiv vor ' + (x.idle < 3600 ? Math.round(x.idle / 60) + ' Min.' : Math.round(x.idle / 3600) + ' Std.')))),
+        x.me ? h('span', { class: 'chip ok' }, 'diese Sitzung') : h('button', { class: 'btn stop sm', onclick: guardClick(async () => { if (!await confirmBox('Anmeldung beenden?', x.user + ' von ' + x.ip + ' wird abgemeldet.')) return; try { await api('/api/sessions/end', { id: x.id }); toast('Anmeldung beendet.', 'ok'); load(); } catch (e) { fail(e); } }) }, 'Beenden'))));
+    } catch (e) { /* Liste ist nur eine Zugabe */ }
     const gs = data.groups.filter(g => !g.system);
     grpBox.replaceChildren(...(gs.length ? gs.map(g => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, g.name), h('div', { class: 'hint' }, g.members.length ? 'Mitglieder: ' + g.members.join(', ') : 'Noch keine Mitglieder')), h('button', { class: 'btn grey sm', 'aria-label': g.name + ' löschen', onclick: async () => { if (await confirmBox('Gruppe löschen?', 'Die Gruppe „' + g.name + '“ wird gelöscht. Dateien bleiben bestehen.', 'Löschen')) { try { await api('/api/groups/delete', { name: g.name }); toast('Gruppe gelöscht.'); load(); } catch (e) { fail(e); } } } }, icon('x')))) : [h('div', { class: 'hint' }, 'Es gibt noch keine eigenen Gruppen.')]));
   }
@@ -18629,15 +18773,29 @@ function ViewNetwork(root) {
     det.addEventListener('toggle', () => { open[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const pendBox = h('div', { class: 'stack' }), nicBox = h('div', { class: 'stack' }), testBox = h('div', { class: 'stack' }), hostBox = h('div', { class: 'stack' }), wolBox = h('div', { class: 'stack' }), toolBox = h('div', { class: 'stack' });
+  const pendBox = h('div', { class: 'stack' }), nicBox = h('div', { class: 'stack' }), testBox = h('div', { class: 'stack' }), hostBox = h('div', { class: 'stack' }), wolBox = h('div', { class: 'stack' }), portBox = h('div', { class: 'stack' }), toolBox = h('div', { class: 'stack' });
   const fwBox = h('div', { class: 'stack' });
-  const F = { fw: mk('fw', 'Firewall', 'n-fw', fwBox), test: mk('test', 'Verbindung prüfen', 'n-test', testBox), nic: mk('nic', 'Netzwerkkarten und IP-Adresse', 'n-nic', nicBox), host: mk('host', 'Name des Servers', 'n-host', hostBox), wol: mk('wol', 'Wake-on-LAN', 'n-wol', wolBox), tool: mk('tool', 'Werkzeuge (Ping, DNS, Weg ins Internet)', 'n-tool', toolBox) };
+  const F = { fw: mk('fw', 'Firewall', 'n-fw', fwBox), test: mk('test', 'Verbindung prüfen', 'n-test', testBox), nic: mk('nic', 'Netzwerkkarten und IP-Adresse', 'n-nic', nicBox), host: mk('host', 'Name des Servers', 'n-host', hostBox), wol: mk('wol', 'Wake-on-LAN', 'n-wol', wolBox), ports: mk('ports', 'Offene Ports', 'n-ports', portBox), tool: mk('tool', 'Werkzeuge (Ping, DNS, Weg ins Internet)', 'n-tool', toolBox) };
   root.append(head('Netzwerk', 'Die Netzwerkkarten, die IP-Adresse, der Name des Servers und Werkzeuge, um Probleme zu finden. Tippe auf einen Bereich, um ihn zu öffnen.'), pendBox,
-    h('div', { class: 'grid' }, F.nic.el, F.fw.el, F.test.el, F.host.el, F.wol.el, F.tool.el));
+    h('div', { class: 'grid' }, F.nic.el, F.fw.el, F.ports.el, F.test.el, F.host.el, F.wol.el, F.tool.el));
   const fw = fwInit(fwBox, F.fw.sum);
   let N = null, sig = '', countT = null;
   const lampOf = ok => lamp(ok ? 'ok' : 'bad');
   const speedTxt = n => n.speed ? (n.speed >= 1000 ? nf(n.speed / 1000, 0) + ' GBit/s' : n.speed + ' MBit/s') : '–';
+
+  async function loadPorts() {                                      // nur ansehen: welche Programme von außen erreichbar sind
+    portBox.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lese …'));
+    try {
+      const ps = (await api('/api/net/ports')).ports, ext = ps.filter(x => x.where !== 'intern'), inn = ps.filter(x => x.where === 'intern');
+      const rowOf = x => h('div', { class: 'row' }, h('span', { class: 'nm' }, (x.proto === 'udp' ? 'UDP ' : '') + x.port), h('span', { class: 'hint grow' }, [x.name, x.prog].filter(Boolean).join(' · ') || 'unbekannt'),
+        h('span', { class: 'chip ' + (x.where === 'alle' ? 'warn' : 'info') }, x.where === 'alle' ? 'für alle im Netzwerk' : x.where === 'intern' ? 'nur intern' : 'Adresse ' + x.addr));
+      portBox.replaceChildren(h('p', { class: 'hint' }, 'Diese Programme warten auf Verbindungen. „Für alle im Netzwerk“ heißt: jedes Gerät im Heimnetz kommt heran, mit offener Firewall auch aus dem Internet. Schließe, was du nicht brauchst, mit der Firewall oder beim jeweiligen Dienst.'),
+        ...(ext.length ? ext.map(rowOf) : [h('div', { class: 'notice ok' }, 'Nichts ist von außen erreichbar.')]),
+        ...(inn.length ? [h('details', null, h('summary', { class: 'hint' }, inn.length + ' nur interne Ports anzeigen'), h('div', { class: 'stack' }, ...inn.map(rowOf)))] : []),
+        h('div', null, h('button', { class: 'btn grey', onclick: guardClick(loadPorts) }, 'Neu lesen')));
+      F.ports.sum.textContent = ext.length + (ext.length === 1 ? ' Port offen' : ' Ports offen');
+    } catch (e) { portBox.replaceChildren(h('div', { class: 'notice warn' }, e.message || 'Fehler')); }
+  }
 
   async function runCheck() {
     testBox.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Prüfe …'));
@@ -18721,7 +18879,7 @@ function ViewNetwork(root) {
   }
   testBox.replaceChildren(h('p', { class: 'hint' }, 'Prüft der Reihe nach: Kabel, Router, Internet, Namen und Webseiten. So siehst du, wo es hakt.'), h('div', null, h('button', { class: 'btn blue', onclick: guardClick(runCheck) }, 'Jetzt prüfen')));
   F.test.sum.textContent = 'Kabel, Router, Internet, DNS';
-  drawTools(); load();
+  drawTools(); load(); loadPorts();
   return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000 };
 }
 
@@ -18781,7 +18939,7 @@ function ViewServer(root) {
     const ex = isNew ? h('div', null, h('div', { class: 'hint', style: 'margin-bottom:6px' }, 'Vorlagen zum Anklicken:'), h('div', { class: 'chips' },
       ...[['Dienst neu starten', 'neustart_nginx', 'Webserver neu starten', 'systemctl restart nginx'], ['Server neu starten', 'neustart', 'Ganzen Server neu starten', 'systemctl reboot'], ['Updates installieren', 'updates', 'Debian-Updates installieren', 'apt-get update && apt-get -y upgrade']].map(([t, n, ds, cm]) => h('button', { class: 'chip info pbtn', type: 'button', onclick: () => fill(n, ds, cm) }, t)))) : null;
     const body = h('div', { class: 'stack' }, ex, h('label', { class: 'field' }, h('span', null, 'Name im Chat'), h('div', { style: 'position:relative' }, h('span', { style: 'position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--ink3)' }, '/'), name), h('span', { class: 'hint' }, 'Kleinbuchstaben, Ziffern und _')),
-      h('label', { class: 'field' }, h('span', null, 'Beschreibung (erscheint in /hilfe)'), desc), h('label', { class: 'field' }, h('span', null, 'Befehl auf dem Server'), cmd),
+      h('label', { class: 'field' }, h('span', null, 'Beschreibung (erscheint in /hilfe)'), desc), h('label', { class: 'field' }, h('span', null, 'Befehl auf dem Server'), cmd, h('span', { class: 'hint' }, 'Aus Sicherheitsgründen nur diese Programme, ohne Sonderzeichen: systemctl, service, journalctl, df, free, uptime, reboot, shutdown, apt, apt-get, ping. Mit && lassen sich bis zu 3 verbinden.')),
       h('label', { class: 'ck' }, ck, h('span', null, 'Vorher nachfragen (empfohlen): Der Bot zeigt den Befehl und wartet auf „/ja“.')));
     const save = async items => { try { await api('/api/notify/commands', { enabled: d0.cmds_enabled, items }); dlg.close(); toast('Gespeichert.', 'ok'); loadTg(); } catch (e) { fail(e); } };
     const del = isNew ? null : h('button', { class: 'btn stop', style: 'margin-right:auto', onclick: async () => { if (await confirmBox('„/' + c.name + '“ entfernen?', 'Der Befehl steht dann im Bot nicht mehr zur Verfügung.', 'Entfernen')) save(list.filter(x => x.name !== c.name)); } }, 'Entfernen');
@@ -19067,7 +19225,7 @@ function ViewServer(root) {
     try {
       const d = await api('/api/server'); kv.replaceChildren(...[['Name', d.host], ['System', d.os || '–'], ['Kernel', d.kernel], ['Prozessor', d.cpu_model || d.arch], ['Angemeldet', d.sessions + (d.sessions === 1 ? ' Sitzung' : ' Sitzungen')], ['ServerPanel', 'Version ' + d.version]].flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
       logBox.textContent = d.log.slice().reverse().join('\n') || 'Noch nichts passiert.';
-      sum('log', d.log.length ? d.log[d.log.length - 1].replace(/^\d{4}-\d\d-\d\d /, '').slice(0, 70) : 'noch nichts passiert');
+      sum('log', d.log.length ? d.log.length + (d.log.length === 1 ? ' Eintrag' : ' Einträge') : 'noch nichts passiert');
     } catch (e) { fail(e); }
   }
   load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();

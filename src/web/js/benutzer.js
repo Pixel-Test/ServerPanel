@@ -2,10 +2,11 @@
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
   let data = null, showSys = false;
-  const body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
+  const sessBox = h('div', { class: 'stack', style: 'gap:8px' }), body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
   root.append(head('Benutzer', 'Wer darf sich anmelden und was darf er? Administratoren dürfen alles auf dem Server verwalten.', h('button', { class: 'btn blue', onclick: newUser }, icon('plus'), 'Neuer Benutzer')),
     h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Benutzer', h('span', { class: 'r' }, sysBtn)),
       h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Rolle'), h('th', { class: 'hide-s' }, 'Gruppen'), h('th', null, 'Anmeldung'))), body)),
+    h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Angemeldet im Panel'), h('p', { class: 'hint', style: 'margin-bottom:8px' }, 'Wer gerade eingeloggt ist. Fremde Anmeldungen kannst du beenden, wenn dir eine verdächtig vorkommt (danach das Passwort ändern).'), sessBox),
     h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Gruppen', h('span', { class: 'r' }, h('button', { class: 'btn grey sm', onclick: newGroup }, icon('plus'), 'Neue Gruppe'))), h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Mit Gruppen steuerst du, wer auf bestimmte Dateien oder Programme zugreifen darf.'), grpBox));
 
   async function load() {
@@ -16,6 +17,11 @@ function ViewUsers(root) {
       h('td', null, u.sudo ? h('span', { class: 'chip info' }, 'Administrator') : h('span', { class: 'chip' }, u.system ? 'System' : 'Benutzer')),
       h('td', { class: 'hide-s' }, h('div', { class: 'chips' }, ...u.groups.slice(0, 3).map(g => h('span', { class: 'chip' }, g)), u.groups.length > 3 ? h('span', { class: 'hint' }, '+' + (u.groups.length - 3)) : null)),
       h('td', { title: u.locked ? 'gesperrt' : u.nopass ? 'ohne Passwort' : u.can_login ? 'darf sich anmelden' : 'keine Anmeldung' }, h('div', { class: 'row', style: 'gap:8px' }, lamp(u.locked ? 'bad' : u.can_login ? 'ok' : ''), h('span', { class: 'hide-s' }, u.locked ? 'gesperrt' : u.nopass ? 'ohne Passwort' : u.can_login ? 'darf sich anmelden' : 'keine Anmeldung'))))));
+    try {
+      const ss = (await api('/api/sessions')).sessions;
+      sessBox.replaceChildren(...ss.map(x => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.user + (x.me ? ' (du)' : '')), h('div', { class: 'hint' }, 'von ' + x.ip + ' · ' + (x.idle < 60 ? 'gerade aktiv' : 'zuletzt aktiv vor ' + (x.idle < 3600 ? Math.round(x.idle / 60) + ' Min.' : Math.round(x.idle / 3600) + ' Std.')))),
+        x.me ? h('span', { class: 'chip ok' }, 'diese Sitzung') : h('button', { class: 'btn stop sm', onclick: guardClick(async () => { if (!await confirmBox('Anmeldung beenden?', x.user + ' von ' + x.ip + ' wird abgemeldet.')) return; try { await api('/api/sessions/end', { id: x.id }); toast('Anmeldung beendet.', 'ok'); load(); } catch (e) { fail(e); } }) }, 'Beenden'))));
+    } catch (e) { /* Liste ist nur eine Zugabe */ }
     const gs = data.groups.filter(g => !g.system);
     grpBox.replaceChildren(...(gs.length ? gs.map(g => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, g.name), h('div', { class: 'hint' }, g.members.length ? 'Mitglieder: ' + g.members.join(', ') : 'Noch keine Mitglieder')), h('button', { class: 'btn grey sm', 'aria-label': g.name + ' löschen', onclick: async () => { if (await confirmBox('Gruppe löschen?', 'Die Gruppe „' + g.name + '“ wird gelöscht. Dateien bleiben bestehen.', 'Löschen')) { try { await api('/api/groups/delete', { name: g.name }); toast('Gruppe gelöscht.'); load(); } catch (e) { fail(e); } } } }, icon('x')))) : [h('div', { class: 'hint' }, 'Es gibt noch keine eigenen Gruppen.')]));
   }

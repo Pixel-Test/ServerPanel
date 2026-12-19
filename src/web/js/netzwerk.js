@@ -105,15 +105,29 @@ function ViewNetwork(root) {
     det.addEventListener('toggle', () => { open[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const pendBox = h('div', { class: 'stack' }), nicBox = h('div', { class: 'stack' }), testBox = h('div', { class: 'stack' }), hostBox = h('div', { class: 'stack' }), wolBox = h('div', { class: 'stack' }), toolBox = h('div', { class: 'stack' });
+  const pendBox = h('div', { class: 'stack' }), nicBox = h('div', { class: 'stack' }), testBox = h('div', { class: 'stack' }), hostBox = h('div', { class: 'stack' }), wolBox = h('div', { class: 'stack' }), portBox = h('div', { class: 'stack' }), toolBox = h('div', { class: 'stack' });
   const fwBox = h('div', { class: 'stack' });
-  const F = { fw: mk('fw', 'Firewall', 'n-fw', fwBox), test: mk('test', 'Verbindung prüfen', 'n-test', testBox), nic: mk('nic', 'Netzwerkkarten und IP-Adresse', 'n-nic', nicBox), host: mk('host', 'Name des Servers', 'n-host', hostBox), wol: mk('wol', 'Wake-on-LAN', 'n-wol', wolBox), tool: mk('tool', 'Werkzeuge (Ping, DNS, Weg ins Internet)', 'n-tool', toolBox) };
+  const F = { fw: mk('fw', 'Firewall', 'n-fw', fwBox), test: mk('test', 'Verbindung prüfen', 'n-test', testBox), nic: mk('nic', 'Netzwerkkarten und IP-Adresse', 'n-nic', nicBox), host: mk('host', 'Name des Servers', 'n-host', hostBox), wol: mk('wol', 'Wake-on-LAN', 'n-wol', wolBox), ports: mk('ports', 'Offene Ports', 'n-ports', portBox), tool: mk('tool', 'Werkzeuge (Ping, DNS, Weg ins Internet)', 'n-tool', toolBox) };
   root.append(head('Netzwerk', 'Die Netzwerkkarten, die IP-Adresse, der Name des Servers und Werkzeuge, um Probleme zu finden. Tippe auf einen Bereich, um ihn zu öffnen.'), pendBox,
-    h('div', { class: 'grid' }, F.nic.el, F.fw.el, F.test.el, F.host.el, F.wol.el, F.tool.el));
+    h('div', { class: 'grid' }, F.nic.el, F.fw.el, F.ports.el, F.test.el, F.host.el, F.wol.el, F.tool.el));
   const fw = fwInit(fwBox, F.fw.sum);
   let N = null, sig = '', countT = null;
   const lampOf = ok => lamp(ok ? 'ok' : 'bad');
   const speedTxt = n => n.speed ? (n.speed >= 1000 ? nf(n.speed / 1000, 0) + ' GBit/s' : n.speed + ' MBit/s') : '–';
+
+  async function loadPorts() {                                      // nur ansehen: welche Programme von außen erreichbar sind
+    portBox.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lese …'));
+    try {
+      const ps = (await api('/api/net/ports')).ports, ext = ps.filter(x => x.where !== 'intern'), inn = ps.filter(x => x.where === 'intern');
+      const rowOf = x => h('div', { class: 'row' }, h('span', { class: 'nm' }, (x.proto === 'udp' ? 'UDP ' : '') + x.port), h('span', { class: 'hint grow' }, [x.name, x.prog].filter(Boolean).join(' · ') || 'unbekannt'),
+        h('span', { class: 'chip ' + (x.where === 'alle' ? 'warn' : 'info') }, x.where === 'alle' ? 'für alle im Netzwerk' : x.where === 'intern' ? 'nur intern' : 'Adresse ' + x.addr));
+      portBox.replaceChildren(h('p', { class: 'hint' }, 'Diese Programme warten auf Verbindungen. „Für alle im Netzwerk“ heißt: jedes Gerät im Heimnetz kommt heran, mit offener Firewall auch aus dem Internet. Schließe, was du nicht brauchst, mit der Firewall oder beim jeweiligen Dienst.'),
+        ...(ext.length ? ext.map(rowOf) : [h('div', { class: 'notice ok' }, 'Nichts ist von außen erreichbar.')]),
+        ...(inn.length ? [h('details', null, h('summary', { class: 'hint' }, inn.length + ' nur interne Ports anzeigen'), h('div', { class: 'stack' }, ...inn.map(rowOf)))] : []),
+        h('div', null, h('button', { class: 'btn grey', onclick: guardClick(loadPorts) }, 'Neu lesen')));
+      F.ports.sum.textContent = ext.length + (ext.length === 1 ? ' Port offen' : ' Ports offen');
+    } catch (e) { portBox.replaceChildren(h('div', { class: 'notice warn' }, e.message || 'Fehler')); }
+  }
 
   async function runCheck() {
     testBox.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Prüfe …'));
@@ -197,7 +211,7 @@ function ViewNetwork(root) {
   }
   testBox.replaceChildren(h('p', { class: 'hint' }, 'Prüft der Reihe nach: Kabel, Router, Internet, Namen und Webseiten. So siehst du, wo es hakt.'), h('div', null, h('button', { class: 'btn blue', onclick: guardClick(runCheck) }, 'Jetzt prüfen')));
   F.test.sum.textContent = 'Kabel, Router, Internet, DNS';
-  drawTools(); load();
+  drawTools(); load(); loadPorts();
   return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000 };
 }
 

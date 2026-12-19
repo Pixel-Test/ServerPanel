@@ -501,17 +501,17 @@ function ViewOverview(root) {
       if (mo.forecast_wh) mt.push('Hochrechnung: ' + fmtEur(mo.forecast_wh, eco.price) + ' pro Monat');
       if (mo.trend) { const p = mo.trend.pct; mt.push(Math.abs(p) < 5 ? '→ gleichbleibend' : p > 0 ? '↗ ' + p + ' % mehr als letzte Woche' : '↘ ' + (-p) + ' % weniger als letzte Woche'); }
       pwMonth.textContent = mt.join(' · ');
-      pwNote.textContent = pw.plug === 'auth' ? 'Die Steckdose verlangt ein Passwort. Trage es unter Einstellungen ein (Benutzername bei Shelly meistens „admin“). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : pw.plug === 'fail' ?'Die smarte Steckdose antwortet nicht (Adresse, WLAN oder Strom prüfen). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : est ?'Der Server hat keinen Strom-Sensor, den das ServerPanel auslesen kann. Genau wird es mit einer smarten Steckdose (Einstellungen).'
-        : !pw.full ? 'Gemessen wird nur der Prozessor' + (pw.source.includes('Grafik') ? ' und die Grafikkarte' : '') + '. Mainboard, Arbeitsspeicher, Platten und Netzteil kommen als geschätzter Zuschlag dazu (änderbar in den Einstellungen). Genauer wird es mit einer smarten Steckdose.' : '';
+      pwNote.textContent = pw.plug === 'auth' ? 'Die Steckdose verlangt ein Passwort. Trage es unter Einstellungen ein (Benutzername bei Shelly meistens „admin“). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : pw.plug === 'fail' ?'Die smarte Steckdose antwortet nicht (Adresse, WLAN oder Strom prüfen). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : est ?'Kein Strom-Sensor gefunden. Genauer geht es mit einer smarten Steckdose (Einstellungen).'
+        : !pw.full ? 'Gemessen wird nur der Prozessor' + (pw.source.includes('Grafik') ? ' und die Grafikkarte' : '') + '. Der Rest ist ein geschätzter Zuschlag (änderbar unter Einstellungen).' : '';
       if (ecoSw) ecoSw.setOn(eco.on);
       const ecoWarn = !eco.on ? [] : [eco.failed.includes('cpu') ? 'Der Energiespar-Modus des Prozessors ließ sich auf diesem Server nicht setzen.' : '', eco.turbo === true || eco.failed.includes('turbo') ? 'Der Turbo-Takt ließ sich nicht abschalten (das Mainboard oder der Treiber erlaubt es nicht).' : '', eco.turbo === null ? 'Der Turbo-Takt lässt sich auf diesem Server nicht schalten.' : ''].filter(Boolean);
-      pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, und drehende Festplatten schlafen im Smart-Modus, sobald nichts mehr auf sie zugreift.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
-        : 'Ist aus. Beim Einschalten spart der Prozessor Energie (ohne Turbo-Takt) und drehende Festplatten schlafen im Smart-Modus (Backup-Platte nach 2, andere nach 10 Minuten ohne Zugriff). Weitere Sparmaßnahmen wählst du unter Einstellungen.';
+      pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, Festplatten schlafen, wenn sie nicht gebraucht werden.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
+        : 'Ist aus. Einschalten: Prozessor ohne Turbo-Takt, Festplatten schlafen nach 2 bis 10 Minuten ohne Zugriff. Mehr unter Einstellungen.';
       const sv = [h('div', { class: 'nm' }, 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')'),
-        h('div', { class: 'hint' }, 'Davon Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor im Öko-Modus: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Stunden')];
-      if (est) sv.push(h('div', { class: 'hint' }, 'Mit geschätzten Werten kann die Ersparnis des Prozessors nicht berechnet werden, nur der Festplatten-Schlaf.'));
-      else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis braucht das ServerPanel erst Vergleichswerte ohne Öko-Modus. Schalte ihn dafür ein paar Stunden aus. Die Zahlen sind Schätzungen.'));
-      else sv.push(h('div', { class: 'hint' }, 'Die Zahlen sind Schätzungen: gemessen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
+        h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
+      if (est) sv.push(h('div', { class: 'hint' }, 'Bei geschätzten Werten lässt sich nur der Festplatten-Schlaf berechnen.'));
+      else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis fehlen Vergleichswerte: Schalte den Öko-Modus ein paar Stunden aus.'));
+      else sv.push(h('div', { class: 'hint' }, 'Alles Schätzungen: Verglichen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
       pwSave.replaceChildren(...sv);
     }
 

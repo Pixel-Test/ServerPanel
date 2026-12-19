@@ -254,3 +254,31 @@ def get_session(tok):
         return dict(s, tok=tok)
 
 
+
+
+def sess_id(tok):
+    return hashlib.sha256(tok.encode()).hexdigest()[:16]               # Kennung statt Token: das Token selbst verlässt den Server nie
+
+
+def api_sessions(req):
+    """Alle Anmeldungen im Panel (nur ansehen)."""
+    now = time.time()
+    with _sess_lock:
+        items = [{"id": sess_id(t), "user": v["user"], "ip": v.get("ip", ""), "admin": bool(v.get("admin")), "idle": max(0, int(now - (v["exp"] - SESSION_SECONDS))), "me": t == (req.sess or {}).get("tok")}
+                 for t, v in SESSIONS.items() if v["exp"] >= now]
+    items.sort(key=lambda x: (not x["me"], x["idle"]))
+    return {"sessions": items}
+
+
+def api_session_end(req):
+    """Beendet eine fremde Anmeldung. Die eigene endet nur über „Abmelden“."""
+    sid = str(req.body.get("id") or "")
+    with _sess_lock:
+        tok = next((t for t in SESSIONS if sess_id(t) == sid), None)
+        if tok is None:
+            raise ApiError("Diese Anmeldung gibt es nicht mehr.")
+        if tok == (req.sess or {}).get("tok"):
+            raise ApiError("Das ist deine eigene Anmeldung. Zum Beenden nutze „Abmelden“.")
+        v = SESSIONS.pop(tok)
+    audit(req.user, f"Anmeldung von {v['user']} ({v.get('ip', '?')}) beendet")
+    return {"ok": True}

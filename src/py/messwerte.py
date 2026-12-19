@@ -329,9 +329,12 @@ def system_info():
     if "info" not in _static_cache:
         model = ""
         for line in _read("/proc/cpuinfo").splitlines():
-            if line.lower().startswith(("model name", "hardware", "model\t")):
-                model = line.split(":", 1)[1].strip()
-                break
+            low = line.lower()
+            if low.startswith(("model name", "hardware", "model\t")):
+                val = line.split(":", 1)[1].strip()
+                if val and not val.isdigit():                  # x86: „model : 207“ ist nur eine Nummer, der Name steht in „model name“
+                    model = val
+                    break
         osn = ""
         for line in _read("/etc/os-release").splitlines():
             if line.startswith("PRETTY_NAME="):

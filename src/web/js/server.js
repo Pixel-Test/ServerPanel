@@ -54,7 +54,7 @@ function ViewServer(root) {
     const ex = isNew ? h('div', null, h('div', { class: 'hint', style: 'margin-bottom:6px' }, 'Vorlagen zum Anklicken:'), h('div', { class: 'chips' },
       ...[['Dienst neu starten', 'neustart_nginx', 'Webserver neu starten', 'systemctl restart nginx'], ['Server neu starten', 'neustart', 'Ganzen Server neu starten', 'systemctl reboot'], ['Updates installieren', 'updates', 'Debian-Updates installieren', 'apt-get update && apt-get -y upgrade']].map(([t, n, ds, cm]) => h('button', { class: 'chip info pbtn', type: 'button', onclick: () => fill(n, ds, cm) }, t)))) : null;
     const body = h('div', { class: 'stack' }, ex, h('label', { class: 'field' }, h('span', null, 'Name im Chat'), h('div', { style: 'position:relative' }, h('span', { style: 'position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--ink3)' }, '/'), name), h('span', { class: 'hint' }, 'Kleinbuchstaben, Ziffern und _')),
-      h('label', { class: 'field' }, h('span', null, 'Beschreibung (erscheint in /hilfe)'), desc), h('label', { class: 'field' }, h('span', null, 'Befehl auf dem Server'), cmd),
+      h('label', { class: 'field' }, h('span', null, 'Beschreibung (erscheint in /hilfe)'), desc), h('label', { class: 'field' }, h('span', null, 'Befehl auf dem Server'), cmd, h('span', { class: 'hint' }, 'Aus Sicherheitsgründen nur diese Programme, ohne Sonderzeichen: systemctl, service, journalctl, df, free, uptime, reboot, shutdown, apt, apt-get, ping. Mit && lassen sich bis zu 3 verbinden.')),
       h('label', { class: 'ck' }, ck, h('span', null, 'Vorher nachfragen (empfohlen): Der Bot zeigt den Befehl und wartet auf „/ja“.')));
     const save = async items => { try { await api('/api/notify/commands', { enabled: d0.cmds_enabled, items }); dlg.close(); toast('Gespeichert.', 'ok'); loadTg(); } catch (e) { fail(e); } };
     const del = isNew ? null : h('button', { class: 'btn stop', style: 'margin-right:auto', onclick: async () => { if (await confirmBox('„/' + c.name + '“ entfernen?', 'Der Befehl steht dann im Bot nicht mehr zur Verfügung.', 'Entfernen')) save(list.filter(x => x.name !== c.name)); } }, 'Entfernen');
@@ -340,7 +340,7 @@ function ViewServer(root) {
     try {
       const d = await api('/api/server'); kv.replaceChildren(...[['Name', d.host], ['System', d.os || '–'], ['Kernel', d.kernel], ['Prozessor', d.cpu_model || d.arch], ['Angemeldet', d.sessions + (d.sessions === 1 ? ' Sitzung' : ' Sitzungen')], ['ServerPanel', 'Version ' + d.version]].flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
       logBox.textContent = d.log.slice().reverse().join('\n') || 'Noch nichts passiert.';
-      sum('log', d.log.length ? d.log[d.log.length - 1].replace(/^\d{4}-\d\d-\d\d /, '').slice(0, 70) : 'noch nichts passiert');
+      sum('log', d.log.length ? d.log.length + (d.log.length === 1 ? ' Eintrag' : ' Einträge') : 'noch nichts passiert');
     } catch (e) { fail(e); }
   }
   load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();

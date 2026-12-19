@@ -185,6 +185,52 @@ def api_net(req):
             "wol": {n["name"]: net_wol(n["name"]) for n in nics if n["kind"] == "ethernet"}, "ethtool": bool(shutil.which("ethtool"))}
 
 
+NET_PORT_NAMES = {22: "SSH (Fernzugriff per Terminal)", 25: "Mail", 53: "DNS", 80: "Webseiten (HTTP)", 443: "Webseiten (HTTPS)", 445: "Windows-Freigaben (SMB)", 139: "Windows-Freigaben (SMB)",
+                  2049: "NFS-Freigaben", 3306: "MySQL/MariaDB", 5432: "PostgreSQL", 25565: "Minecraft", 51820: "WireGuard"}
+
+
+def net_ports():
+    """Alle Programme, die auf einen Port warten (TCP und UDP). Nur lesen, nichts ändern."""
+    rc, out, _ = run(["ss", "-H", "-tulnp"], timeout=10)
+    if rc != 0:
+        return None
+    seen, res = set(), []
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        proto, local = f[0], f[4]
+        addr, _, port = local.rpartition(":")
+        addr = addr.strip("[]").split("%")[0]
+        if not port.isdigit():
+            continue
+        port = int(port)
+        m = re.search(r'\(\("([^"]+)"', line)
+        prog = m.group(1) if m else ""
+        if addr in ("127.0.0.1", "::1") or addr.startswith("127."):
+            where = "intern"                                  # nur von diesem Server selbst erreichbar
+        elif addr in ("0.0.0.0", "::", "*"):
+            where = "alle"                                    # von jedem Gerät im Netzwerk erreichbar
+        else:
+            where = "adresse"
+        key = (proto, port, prog, where)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = "ServerPanel (diese Seite)" if port == PORT and proto == "tcp" else NET_PORT_NAMES.get(port, "")
+        res.append({"proto": proto, "port": port, "addr": addr, "where": where, "prog": prog, "name": name})
+    order = {"alle": 0, "adresse": 1, "intern": 2}
+    res.sort(key=lambda x: (order[x["where"]], x["port"], x["proto"]))
+    return res
+
+
+def api_net_ports(req):
+    ports = net_ports()
+    if ports is None:
+        raise ApiError("Die Liste der offenen Ports lässt sich auf diesem Server nicht lesen (Programm „ss“ fehlt).")
+    return {"ports": ports}
+
+
 def api_net_check(req):
     steps, fazit = net_check()
     return {"steps": steps, "fazit": fazit}

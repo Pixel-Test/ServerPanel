@@ -10,6 +10,40 @@ tg_pending = {}                       # chat -> (befehlsname, gültig bis)
 tg_cmd_last = [0.0]
 
 
+CMD_UNIT = r"[A-Za-z0-9][A-Za-z0-9@._-]{0,60}"
+CMD_ALLOW = {                         # erlaubte Programme und die einzig erlaubten Argumente (Muster)
+    "systemctl": rf"(restart|start|stop|reload|status|is-active) {CMD_UNIT}|reboot",
+    "service": rf"{CMD_UNIT} (restart|start|stop|status)",
+    "journalctl": rf"(-u {CMD_UNIT} )?(-n [0-9]{{1,4}} )?--no-pager",
+    "df": r"(-h)?", "free": r"(-h|-m)?", "uptime": r"", "reboot": r"", "shutdown": r"(-r|-h|-P) now",
+    "apt": r"(update|list --upgradable)", "apt-get": r"update|upgrade -y|-y upgrade",
+    "ping": r"-c [1-9] [A-Za-z0-9][A-Za-z0-9.:-]{0,100}",
+}
+CMD_BAD = re.compile(r"[;|`$<>\\\n\r(){}*?~!\"'#]|&&&|(?<!&)&(?!&)")
+CMD_HINT = "Erlaubt sind nur Befehle aus dieser Liste, ohne Sonderzeichen: " + ", ".join(sorted(CMD_ALLOW)) + ". Mehrere Befehle lassen sich mit && verbinden (höchstens 3). Beispiel: systemctl restart nginx"
+
+
+def cmd_parse(cmd):
+    """Zerlegt einen Befehl in Argumentlisten (ohne Shell) und prüft ihn gegen die Liste erlaubter Befehle."""
+    cmd = str(cmd).strip()
+    if CMD_BAD.search(cmd):
+        raise ApiError("Der Befehl enthält Sonderzeichen, die nicht erlaubt sind. " + CMD_HINT)
+    parts = [x.strip() for x in cmd.split("&&")]
+    if not 1 <= len(parts) <= 3 or not all(parts):
+        raise ApiError("Der Befehl ist leer oder hat mehr als 3 Teile. " + CMD_HINT)
+    out = []
+    for part in parts:
+        prog, _, args = " ".join(part.split()).partition(" ")
+        pat = CMD_ALLOW.get(prog)
+        if pat is None or not re.fullmatch(pat, args):
+            raise ApiError(f"„{part[:60]}“ ist nicht erlaubt. " + CMD_HINT)
+        path = shutil.which(prog, path="/usr/sbin:/usr/bin:/sbin:/bin")
+        if not path:
+            raise ApiError(f"„{prog}“ ist auf diesem Server nicht installiert.")
+        out.append([path] + args.split())
+    return out
+
+
 def cmd_clean(it):
     if not isinstance(it, dict):
         raise ApiError("Ungültiger Befehl.")
@@ -21,6 +55,7 @@ def cmd_clean(it):
     cmd = str(it.get("cmd", "")).strip()
     if not cmd or len(cmd) > 500 or "\0" in cmd:
         raise ApiError("Bitte gib den Befehl ein, der ausgeführt werden soll (höchstens 500 Zeichen).")
+    cmd_parse(cmd)
     desc = str(it.get("desc", "")).strip()[:60] or "Eigener Befehl"
     if any(ord(c) < 32 for c in desc):
         raise ApiError("Die Beschreibung enthält ungültige Zeichen.")
@@ -32,14 +67,24 @@ def cmd_list():
 
 
 def run_user_cmd(cmd):
-    """Führt einen vom Administrator angelegten Befehl aus. -> Text für die Antwort"""
+    """Führt einen vom Administrator angelegten Befehl aus (ohne Shell, nur erlaubte Befehle). -> (Code, Text für die Antwort)"""
     t0 = time.time()
     try:
-        p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, timeout=CMD_TIMEOUT, stdin=subprocess.DEVNULL, cwd="/",
-                           env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "LANG": "C.UTF-8", "HOME": "/root"})
-        out = ((p.stdout or "") + (p.stderr or "")).strip()
-        head = f"{'✅ Fertig' if p.returncode == 0 else '❌ Fehler (Code ' + str(p.returncode) + ')'} nach {time.time() - t0:.0f} s"
-        return p.returncode, head + ("\n\n" + out[-2800:] if out else "\n(keine Ausgabe)")
+        steps = cmd_parse(cmd)
+    except ApiError as e:
+        return 1, "❌ Der Befehl ist nicht mehr erlaubt und wurde nicht ausgeführt. Bitte im Panel neu anlegen. " + e.msg[:200]
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive"}
+    try:
+        rc, out = 0, ""
+        for argv in steps:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=max(5, CMD_TIMEOUT - (time.time() - t0)), stdin=subprocess.DEVNULL, cwd="/", env=env)
+            rc = p.returncode
+            out += ((p.stdout or "") + (p.stderr or "")).strip() + "\n"
+            if rc != 0:
+                break
+        out = out.strip()
+        head = f"{'✅ Fertig' if rc == 0 else '❌ Fehler (Code ' + str(rc) + ')'} nach {time.time() - t0:.0f} s"
+        return rc, head + ("\n\n" + out[-2800:] if out else "\n(keine Ausgabe)")
     except subprocess.TimeoutExpired:
         return 124, f"⏱️ Abgebrochen: Der Befehl brauchte länger als {CMD_TIMEOUT} Sekunden."
     except Exception as e:

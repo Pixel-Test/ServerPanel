@@ -3,12 +3,25 @@
 # Berechtigungen, HTTPS und Betrieb.
 
 # ================================================================ WEB-SERVER
+def real_ip(handler):
+    """Adresse des Besuchers. Hinter nginx oder dem Cloudflare-Tunnel (Verbindung kommt von 127.0.0.1) wird die vom Proxy gesetzte
+    Adresse genommen, sonst immer die echte Gegenstelle: von außen lässt sich die Adresse so nicht fälschen."""
+    peer = handler.client_address[0]
+    if peer.removeprefix("::ffff:") not in ("127.0.0.1", "::1"):
+        return peer
+    cand = handler.headers.get("CF-Connecting-IP") or (handler.headers.get("X-Forwarded-For") or "").split(",")[-1]
+    try:
+        return str(ipaddress.ip_address(cand.strip()))
+    except ValueError:
+        return peer
+
+
 class Req:
     def __init__(self, handler, parsed, body, sess):
         self.path, self.query, self.body = parsed.path, parse_qs(parsed.query), body
         self.sess = sess
         self.user = sess["user"] if sess else None
-        self.ip = handler.client_address[0]
+        self.ip = real_ip(handler)
 
     def q1(self, k):
         return (self.query.get(k) or [""])[0]
@@ -71,6 +84,8 @@ ROUTES = {
     ("GET", "/api/watches/listening"): (api_watches_listening, "admin"),
     ("GET", "/api/metrics"): (api_metrics, "user"),
     ("GET", "/api/users"): (api_users, "admin"),
+    ("GET", "/api/sessions"): (api_sessions, "admin"),
+    ("POST", "/api/sessions/end"): (api_session_end, "admin"),
     ("POST", "/api/users/create"): (api_user_create, "admin"),
     ("POST", "/api/users/password"): (api_user_password, "admin"),
     ("POST", "/api/users/sudo"): (api_user_sudo, "admin"),
@@ -100,6 +115,7 @@ ROUTES = {
     ("POST", "/api/selfupdate/install"): (api_selfupdate_install, "admin"),
     ("POST", "/api/selfupdate/rollback"): (api_selfupdate_rollback, "admin"),
     ("GET", "/api/net"): (api_net, "admin"),
+    ("GET", "/api/net/ports"): (api_net_ports, "admin"),
     ("POST", "/api/net/check"): (api_net_check, "admin"),
     ("POST", "/api/net/tool"): (api_net_tool, "admin"),
     ("POST", "/api/net/hostname"): (api_net_hostname, "admin"),
@@ -263,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "Ungültige Anfrage."})
 
-            ip = self.client_address[0]
+            ip = real_ip(self)
             if method == "POST" and u.path == "/api/login":
                 wait, mark = login_reserve(ip)
                 if wait:
