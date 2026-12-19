@@ -114,7 +114,7 @@ def api_nas_user_create(req):
         if not shutil.which("smbpasswd"):
             raise ApiError("Samba ist noch nicht installiert.")
         run(["groupadd", "-f", NAS_GROUP], timeout=20)
-        need(["useradd", "-M", "-N", "-g", NAS_GROUP, "-s", shutil.which("nologin") or "/usr/sbin/nologin", "-c", "NAS-Benutzer (ServerPanel)", name], timeout=30)
+        need(["useradd", "-M", "-N", "-u", str(nas_next_uid()), "-g", NAS_GROUP, "-s", shutil.which("nologin") or "/usr/sbin/nologin", "-c", "NAS-Benutzer (ServerPanel)", name], timeout=30)
         rc, out, err = run(["smbpasswd", "-a", "-s", name], pw + "\n" + pw + "\n", timeout=30)
         if rc != 0:
             run(["userdel", name], timeout=30)
@@ -156,6 +156,8 @@ def api_nas_user_delete(req):
             for s in cfg["shares"]:
                 s["rw"] = [u for u in s["rw"] if u != name]
                 s["ro"] = [u for u in s["ro"] if u != name]
+            gone = [s["name"] for s in cfg["shares"] if not s["rw"] and not s["ro"]]
+            cfg["shares"] = [s for s in cfg["shares"] if s["rw"] or s["ro"]]      # eine Freigabe ohne einen einzigen Benutzer wäre nutzlos und nicht mehr speicherbar
             save_config()
         run(["smbpasswd", "-x", name], timeout=30)
         run(["userdel", name], timeout=30)
@@ -163,7 +165,7 @@ def api_nas_user_delete(req):
             nas_write_samba()
         except ApiError:
             pass
-    audit(req.user, f"NAS-Benutzer {name} gelöscht (sein privater Ordner mit den Dateien bleibt liegen: {NAS_MP}/privat/{name})")
+    audit(req.user, f"NAS-Benutzer {name} gelöscht (sein privater Ordner mit den Dateien bleibt liegen: {NAS_MP}/privat/{name})" + (f"; Freigaben ohne Benutzer entfernt (Dateien bleiben): {', '.join(gone)}" if gone else ""))
     return {"ok": True}
 
 
@@ -194,6 +196,8 @@ def api_nas_share_save(req):
         if os.path.lexists(path):
             if os.path.islink(path) or not os.path.isdir(path):
                 raise ApiError("Unter diesem Namen liegt schon etwas anderes auf dem NAS.")
+            if new and os.listdir(path) and not b.get("adopt"):
+                raise ApiError(f"Den Ordner „{name}“ gibt es auf dem NAS schon und er ist nicht leer. Als Freigabe bekommt er neue Zugriffsrechte (nur NAS-Benutzer). Möchtest du ihn trotzdem freigeben?", 409)
         else:
             os.mkdir(path)
         try:

@@ -346,7 +346,8 @@ def spin_get(dev, default=0):
     """Ruhemodus-Einstellung dieser Platte in Minuten (-1 = Smart, 0 = aus). Gemerkt wird sie unter der stabilen Kennung."""
     sp = CFG.get("spindown", {})
     k = "id:" + disk_key(dev)
-    return int(sp[k]) if k in sp else int(sp.get(dev, default))
+    v = sp[k] if k in sp else sp.get(dev, default)
+    return int(v) if v is not None else None
 
 
 def spin_set(dev, m):
