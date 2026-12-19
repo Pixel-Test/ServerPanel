@@ -6,7 +6,19 @@
 
 Backup · Festplatten · NAS · Spiele-Server · Webseiten · Strom & Lüfter · Benutzer · Dienste
 
-![Übersicht](screenshots/01-uebersicht.jpg)
+<img src="screenshots/uebersicht-dunkel.jpg" alt="ServerPanel Übersicht (dunkel)" width="900">
+
+<sub>Dunkel oder hell, am PC oder am Handy: die Oberfläche passt sich an.</sub>
+
+</div>
+
+### Schnellstart
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
+```
+
+Danach im Browser `http://<IP-DEINES-SERVERS>:8080` öffnen und mit dem Linux-Benutzer anmelden. Details und Sicherheitshinweise zum Befehl stehen [weiter unten](#installieren).
 
 </div>
 
@@ -34,26 +46,38 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 | **Netzwerk** | Karten und IP-Adresse, Firewall, Verbindung prüfen, Wake-on-LAN, Ping- und DNS-Werkzeuge. |
 | **Dienste** | Programme starten, stoppen, Autostart schalten, Protokolle lesen. |
 | **Benutzer & Dateien** | Benutzer und Gruppen verwalten, Dateirechte per Klick ändern. |
+| **Fernzugriff** | Sicherer Zugriff von unterwegs über ein VPN (NetBird), ohne Ports im Router freizugeben. |
 | **Server** | Neustart und Herunterfahren, Lüftersteuerung, Strom- und Öko-Modus, Updates, Einstellungen sichern, Meldungen aufs Handy per Telegram. |
 
 ## Bilder
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/02-backup.jpg" alt="Backup"><br><sub>Backup einrichten</sub></td>
-<td width="50%"><img src="screenshots/03-festplatten.jpg" alt="Festplatten"><br><sub>Festplatten-Gesundheit</sub></td>
+<td width="50%"><img src="screenshots/backup.jpg" alt="Backup"><br><sub><b>Backup:</b> Zeitplan, Wiederherstellen, ganzer Server</sub></td>
+<td width="50%"><img src="screenshots/festplatten.jpg" alt="Festplatten"><br><sub><b>Festplatten:</b> Gesundheit verständlich erklärt</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/08-nas.jpg" alt="NAS"><br><sub>NAS mit Anschlüssen und Speicher</sub></td>
-<td width="50%"><img src="screenshots/07-spiele.jpg" alt="Spiele"><br><sub>Minecraft-Server mit Konsole</sub></td>
+<td width="50%"><img src="screenshots/dienste.jpg" alt="Dienste"><br><sub><b>Dienste:</b> starten, stoppen, Autostart</sub></td>
+<td width="50%"><img src="screenshots/netzwerk.jpg" alt="Netzwerk"><br><sub><b>Netzwerk:</b> IP-Adresse, Firewall, Werkzeuge</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/05-webseiten.jpg" alt="Webseiten"><br><sub>Webseiten und Tunnel</sub></td>
-<td width="50%"><img src="screenshots/04-dienste.jpg" alt="Dienste"><br><sub>Dienste und Autostart</sub></td>
+<td width="50%"><img src="screenshots/spiele.jpg" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Konsole</sub></td>
+<td width="50%"><img src="screenshots/uebersicht-hell.jpg" alt="Übersicht hell"><br><sub><b>Hell:</b> dieselbe Übersicht im hellen Design</sub></td>
 </tr>
 </table>
 
-<sub>Die Bilder stammen von einem Testserver mit Beispieldaten.</sub>
+### Auch am Handy
+
+<table>
+<tr>
+<td width="25%"><img src="screenshots/handy-uebersicht.jpg" alt="Handy Übersicht"></td>
+<td width="25%"><img src="screenshots/handy-backup.jpg" alt="Handy Backup"></td>
+<td width="25%"><img src="screenshots/handy-festplatten.jpg" alt="Handy Festplatten"></td>
+<td width="25%"><img src="screenshots/handy-hell.jpg" alt="Handy hell"></td>
+</tr>
+</table>
+
+<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. Das Panel wurde noch nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
 
 ## Installieren
 
@@ -112,7 +136,8 @@ Du meldest dich mit **Benutzername und Passwort eines normalen Linux-Benutzers**
 ## Sicherheit
 
 - Das Panel ist für dein **Heimnetz** gedacht. Gib den Port im Router **nicht** ins Internet frei.
-- Wenn du von unterwegs zugreifen willst, nimm ein VPN oder einen Tunnel.
+- Wenn du von unterwegs zugreifen willst, nimm ein VPN oder einen Tunnel (im Panel unter **Fernzugriff**).
+- Neue Versionen werden vor der Installation per SHA-256-Prüfsumme kontrolliert.
 - Es meldet nur Benutzer an, die auf dem Server existieren. Administratoren dürfen alles, normale Benutzer weniger.
 - Das Projekt wurde sorgfältig getestet, aber nicht von Dritten geprüft. Mach vor größeren Eingriffen (Klonen, Formatieren) ein Backup.
 
