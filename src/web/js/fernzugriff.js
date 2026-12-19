@@ -8,7 +8,7 @@ function ViewRemote(root) {
     const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
     const d = dialog('Anleitung: Fernzugriff einrichten', h('div', { class: 'stack' },
       h('ol', { style: 'padding-left:20px;margin:0' },
-        li(h('b', null, 'Setup-Key holen: '), 'Auf app.netbird.io anmelden (Google oder GitHub). Links „Setup Keys“ → „Create Setup Key“, Typ „One-off“ mit kurzer Ablaufzeit. Oder im Assistenten „Install with a setup key“ wählen und nur den Key nach --setup-key kopieren. Den Rest des Befehls brauchst du nicht.'),
+        li(h('b', null, 'Setup-Key holen: '), 'Auf app.netbird.io anmelden (Google oder GitHub), „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht ein Befehl: netbird up --setup-key XXXX… Kopiere nur den Key nach --setup-key. Den Rest des Befehls brauchst du nicht.'),
         li(h('b', null, 'Hier im Panel: '), '„Installieren“, den Key einfügen, „Verbinden“. Danach erscheint eine Adresse wie 100.x.x.x.'),
         li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
         li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
