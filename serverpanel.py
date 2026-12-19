@@ -2826,7 +2826,29 @@ EN = {
     "NetBird ließ sich nicht starten: {}": "NetBird could not be started: {}",
     "NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.": "NetBird app from the store, log in with the same account and switch it on.",
     "NetBird-Programm": "NetBird program",
-    "NetBird-SSH": "NetBird SSH",
+    "öffnen. Für die Konsole am Computer: ssh BENUTZER@100.x.x.x (Windows 10/11, Mac, Linux haben das eingebaut), am Handy eine SSH-App (zum Beispiel Termius) mit derselben Adresse und deinem Linux-Benutzer samt Passwort.": "open. For the console on a computer: ssh USER@100.x.x.x (built into Windows 10/11, Mac and Linux), on a phone an SSH app (for example Termius) with the same address and your Linux user with password.",
+    "Geht SSH nicht?": "SSH not working?",
+    "Prüfe: (1) Dein Gerät ist in der NetBird-App verbunden. (2) In der NetBird-Verwaltung (app.netbird.io, Access Control) gibt es eine Regel von deinem Gerät zum Server mit Protokoll „All“ oder „TCP 22“. Ist dort schon eine Regel „Default“, passt es. (3) Hier steht „Auf dem Server läuft SSH“. (4) Ist die Panel-Firewall an, ist 100.64.0.0/10 erlaubt. Den „NetBird-SSH“-Schalter unter „Erweitert“ brauchst du dafür nicht.": "Check: (1) Your device is connected in the NetBird app. (2) In the NetBird dashboard (app.netbird.io, Access Control) there is a rule from your device to the server with protocol “All” or “TCP 22”. If a “Default” rule already exists, that fits. (3) Here it says “SSH is running on the server”. (4) If the panel firewall is on, 100.64.0.0/10 is allowed. You do not need the “NetBird SSH” switch under “Advanced” for this.",
+    "(BENUTZER = dein Linux-Benutzer auf dem Server)": "(USER = your Linux user on the server)",
+    "An und aktiv. Geräte, die deine NetBird-Regel „NetBird SSH“ erlaubt, kommen auf Port 22 mit ihrem NetBird-Login hinein.": "On and active. Devices that your NetBird rule “NetBird SSH” allows get in on port 22 with their NetBird login.",
+    "Erlaubt, aber noch nicht aktiv: NetBird startet ihn erst, wenn in der NetBird-Verwaltung eine Zugriffsregel mit Protokoll „NetBird SSH“ auf diesen Server zeigt.": "Allowed, but not active yet: NetBird only starts it once an access rule with protocol “NetBird SSH” points to this server in the NetBird dashboard.",
+    "Aus. Das ist normal und für die Konsole nicht nötig: oben der Befehl mit dem normalen SSH des Servers reicht.": "Off. This is normal and not needed for the console: the command above with the server's normal SSH is enough.",
+    "Der Server nimmt Port 22 im NetBird-Netz dann selbst an, sobald eine NetBird-Regel mit „NetBird SSH“ besteht. Dann gilt NetBird-Login statt Linux-Passwort. Meist brauchst du das nicht.": "The server then accepts port 22 in the NetBird network itself once a NetBird rule with “NetBird SSH” exists. Then the NetBird sign-in applies instead of the Linux password. You usually do not need this.",
+    "Neu bei NetBird? Was ist das?": "New to NetBird? What is it?",
+    "NetBird baut ein privates, verschlüsseltes Netz nur zwischen deinen eigenen Geräten (Server, Handy, Computer). Jedes Gerät, das du mit demselben NetBird-Konto verbindest, erreicht den Server direkt, meist ohne Umweg über fremde Server (WireGuard, Peer-to-Peer). Im Router musst du keinen Port öffnen.": "NetBird builds a private, encrypted network only between your own devices (server, phone, computer). Every device you connect to the same NetBird account reaches the server directly, usually without a detour via third-party servers (WireGuard, peer-to-peer). You do not need to open any port in the router.",
+    "Wichtig: NetBird muss auf dem Gerät eingeschaltet sein, mit dem du zugreifst. Ist es aus, kommt niemand an den Server. Das ist gewollt und macht es sicherer.": "Important: NetBird must be switched on on the device you access from. If it is off, nobody can reach the server. That is intended and makes it safer.",
+    "Im Browser deines Geräts http://100.x.x.x:": "In your device's browser open http://100.x.x.x:",
+    "öffnen. Die echte Adresse steht hier unter „Von unterwegs zugreifen“.": ". The real address is shown here under “Access on the go”.",
+    "Konsole (SSH) Schritt für Schritt": "Console (SSH) step by step",
+    "Auf dem Gerät, mit dem du zugreifst, muss NetBird verbunden sein (App öffnen, Schalter an).": "On the device you access from, NetBird must be connected (open the app, switch it on).",
+    "Terminal öffnen (Windows: „Terminal“ oder „PowerShell“, Mac und Linux: „Terminal“). Den Befehl ssh BENUTZER@100.x.x.x eingeben. Der Befehl steht fertig hier unter „Konsole (SSH)“ mit Kopieren-Knopf. BENUTZER ist dein Benutzername auf dem Server, derselbe wie beim Anmelden im Panel.": "Open a terminal (Windows: “Terminal” or “PowerShell”, Mac and Linux: “Terminal”). Type the command ssh USER@100.x.x.x. The ready-made command is shown here under “Console (SSH)” with a copy button. USER is your user name on the server, the same as when you log in to the panel.",
+    "Eine SSH-App installieren (zum Beispiel Termius). Neuen Eintrag anlegen: Adresse = 100.x.x.x, Benutzer = dein Benutzername, Passwort = dein Passwort auf dem Server.": "Install an SSH app (for example Termius). Create a new entry: address = 100.x.x.x, user = your user name, password = your password on the server.",
+    "Die Frage nach dem Fingerabdruck („Are you sure you want to continue connecting?“) mit yes bestätigen. Dann das Passwort eingeben. Beim Tippen erscheint nichts, das ist normal.": "Confirm the fingerprint question (“Are you sure you want to continue connecting?”) with yes. Then enter the password. Nothing appears while you type, that is normal.",
+    "Steht hier „Auf dem Server läuft kein SSH-Dienst“? Dann auf dem Server sudo apt install openssh-server ausführen.": "Does it say “SSH is not running on the server” here? Then run sudo apt install openssh-server on the server.",
+    "In der NetBird-Verwaltung (app.netbird.io, Access Control) muss es eine Regel von deinem Gerät zum Server geben, mit Protokoll „All“ oder „TCP 22“. Die Regel „Default“ passt schon.": "In the NetBird dashboard (app.netbird.io, Access Control) there must be a rule from your device to the server with protocol “All” or “TCP 22”. The “Default” rule already fits.",
+    "Ist die Firewall des Panels an, muss das Netz 100.64.0.0/10 erlaubt sein (siehe unten).": "If the panel firewall is on, the network 100.64.0.0/10 must be allowed (see below).",
+    "Das Panel hält den NetBird-eigenen SSH-Server absichtlich aus. Es gilt das normale SSH mit Linux-Passwort, das ist einfacher und sicherer zu verstehen.": "The panel deliberately keeps NetBird's own SSH server off. The normal SSH with the Linux password applies, which is simpler and easier to understand.",
+    "(BENUTZER = dein Linux-Benutzer auf dem Server). Schritt für Schritt: Knopf „!“ oben.": " (USER = your Linux user on the server). Step by step: “!” button at the top.",
     "NetBird-SSH erlauben?": "Allow NetBird SSH?",
     "NetBird-eigener SSH-Zugang": "NetBird's own SSH access",
     "Nether erlauben": "Allow Nether",
@@ -4911,6 +4933,26 @@ EN = {
     "🟠 Festplatte {} ist zu {} % voll.": "🟠 Disk {} is {} % full.",
     "🟢 Netzwerkkabel an {} ist wieder verbunden.": "🟢 Network cable on {} is connected again.",
     "🟢 „{}“ ist wieder online (war ca. {} Min offline).": "🟢 \"{}\" is online again (was offline for about {} min).",
+    "Von überall:": "Everywhere:",
+    "Du musst nicht im selben WLAN oder Heimnetz sein. Es klappt auch unterwegs über Mobilfunk, solange NetBird auf deinem Gerät verbunden ist (mit demselben NetBird-Konto wie der Server).": "You do not need to be on the same Wi-Fi or home network. It also works on the go over mobile data, as long as NetBird is connected on your device (with the same NetBird account as the server).",
+    "Die NetBird-Adresse (100.x.x.x) bleibt dem Server fest zugeordnet, auch nach Neustart oder wenn sich deine Internetadresse zu Hause ändert. Sie ändert sich nur, wenn du den Server aus NetBird entfernst und neu einbindest.": "The NetBird address (100.x.x.x) stays assigned to the server, even after a restart or when your home internet address changes. It only changes if you remove the server from NetBird and add it again.",
+    "Statt der Adresse geht auch der Name": "Instead of the address you can also use the name",
+    "Er kopiert nur den fertigen Befehl oder die Adresse in die Zwischenablage. Du fügst ihn auf deinem Gerät ins Terminal, in die SSH-App oder in die Adresszeile des Browsers ein. Das Panel verbindet sich dabei nicht selbst.": "It only copies the ready-made command or address to the clipboard. You paste it on your own device into the terminal, the SSH app or the browser's address bar. The panel does not connect by itself.",
+    "Name statt Zahlen:": "Name instead of numbers:",
+    "Feste Adresse:": "Fixed address:",
+    "Kopieren-Knopf:": "Copy button:",
+    ", zum Beispiel http://": ", for example http://",
+    ". Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.": ". The name only works when NetBird is connected on the device.",
+    "Panel benutzen:": "Use the panel:",
+    "NetBird an:": "NetBird on:",
+    "Am Computer:": "On a computer:",
+    "Am Handy:": "On a phone:",
+    "Erstes Mal:": "First time:",
+    "Im Browser deines Geräts http://{} öffnen. Die echte Adresse steht hier unter „Von unterwegs zugreifen“.": "In your device's browser open http://{}. The real address is shown here under “Access on the go”.",
+    "Statt der Adresse geht auch der Name {}, zum Beispiel http://{}. Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.": "Instead of the address you can also use the name {}, for example http://{}. The name only works when NetBird is connected on the device.",
+    "Es ist kein klassisches VPN, über das dein ganzer Internetverkehr läuft: Nur der Weg zu deinen eigenen Geräten geht darüber. Das Verschlüsseln übernehmen deine Geräte selbst. Preise und Bedingungen stehen bei NetBird.": "It is not a classic VPN that carries all of your internet traffic: only the path to your own devices goes through it. Your devices do the encryption themselves. Prices and terms are listed by NetBird.",
+    "Offizielle Anleitung von NetBird (englisch)": "Official NetBird guide (English)",
+    "mit allen Einzelheiten.": " with all the details.",
 }
 # Datei: py/sprache.py
 # Sprache des ServerPanels (Deutsch / Englisch): Deutsch ist die Quellsprache im Programm, Englisch kommt aus der Tabelle EN
@@ -9082,14 +9124,9 @@ NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
 
 
-def nb_ssh_pref():
-    """Gewünschter Zustand des NetBird-SSH-Zugangs. Standard: an."""
-    with cfg_lock:
-        return (CFG.get("netbird") or {}).get("ssh") is not False
-
-
 def nb_ssh_flag():
-    return "--allow-server-ssh=" + ("true" if nb_ssh_pref() else "false")
+    """Der NetBird-eigene SSH-Server bleibt immer aus: Für die Konsole gilt das normale SSH des Systems (Port 22 im NetBird-Netz)."""
+    return "--allow-server-ssh=false"
 
 
 def nb_bin():
@@ -9111,7 +9148,6 @@ def nb_status():
     det = peers.get("details") or []
     return {"daemon": True, "ip": str(d.get("netbirdIp") or "").split("/")[0], "fqdn": str(d.get("fqdn") or ""), "mgm": bool((d.get("management") or {}).get("connected")),
             "mgm_url": str((d.get("management") or {}).get("url") or ""), "peers_total": int(peers.get("total") or 0), "peers_up": int(peers.get("connected") or 0),
-            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else None,
             "peers": [{"name": str(p.get("fqdn") or p.get("ip") or "")[:80], "ip": str(p.get("netbirdIp") or ""), "status": str(p.get("status") or "")[:20]} for p in det[:50]]}
 
 
@@ -9206,8 +9242,6 @@ def nb_login_view():
 
 def api_nb(req):
     st = nb_status()
-    if st and st.get("daemon") and st.get("ssh") is None:             # ältere NetBird-Versionen melden den SSH-Zustand nicht: dann gilt die Einstellung des Panels
-        st["ssh"] = nb_ssh_pref()
     return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
 
 
@@ -9299,29 +9333,6 @@ def api_nb_down(req):
         raise ApiError("NetBird ist nicht installiert.")
     need([b, "down"], timeout=40)
     audit(req.user, "Fernzugriff: NetBird getrennt")
-    return {"ok": True}
-
-
-def api_nb_ssh(req):
-    """NetBird-SSH ein- oder ausschalten. Die Wahl wird gemerkt und gilt auch bei jedem neuen Verbinden."""
-    b = nb_bin()
-    if not b:
-        raise ApiError("NetBird ist nicht installiert.")
-    on = bool((req.body or {}).get("on"))
-    with cfg_lock:
-        c = dict(CFG.get("netbird") or {})
-        c["ssh"] = on
-        CFG["netbird"] = c
-        save_config()
-    flag = "--allow-server-ssh=" + ("true" if on else "false")
-    rc, out, err = run([b, "up", flag], timeout=60)
-    st = nb_status() or {}
-    if (rc != 0 or (st.get("ssh") is not None and st["ssh"] != on)) and st.get("daemon"):
-        rc, out, err = run([b, "down"], timeout=40)                      # Einstellung greift erst nach neuem Start der Verbindung (gespeicherte Anmeldung, kein neuer Key nötig)
-        rc, out, err = run([b, "up", flag], timeout=90)
-    if rc != 0:
-        raise ApiError("Das Umschalten hat nicht geklappt: " + ((err or out).strip().splitlines() or ["unbekannter Fehler"])[-1][:160])
-    audit(req.user, "Fernzugriff: NetBird-SSH " + ("erlaubt" if on else "abgeschaltet"))
     return {"ok": True}
 
 
@@ -21630,7 +21641,6 @@ ROUTES = {
     ("POST", "/api/nb/login"): (api_nb_login, "admin"),
     ("POST", "/api/nb/login/cancel"): (api_nb_login_cancel, "admin"),
     ("POST", "/api/nb/down"): (api_nb_down, "admin"),
-    ("POST", "/api/nb/ssh"): (api_nb_ssh, "admin"),
     ("POST", "/api/nb/remove"): (api_nb_remove, "admin"),
     ("POST", "/api/net/check"): (api_net_check, "admin"),
     ("POST", "/api/net/tool"): (api_net_tool, "admin"),
@@ -25330,7 +25340,26 @@ function ViewRemote(root) {
         li(h('b', null, 'Anmelden: '), 'Hier im Panel „NetBird installieren“, dann „Mit NetBird-Konto anmelden“. Es erscheint ein Link. Öffne ihn, melde dich bei NetBird an (Google, GitHub …) und bestätige das Gerät. Danach erscheint hier eine Adresse wie 100.x.x.x. Einen Key brauchst du dafür nicht.'),
         li(h('b', null, 'Alternativ mit Setup-Key: '), 'Auf app.netbird.io „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht netbird up --setup-key XXXX… Kopiere nur den Key. Im Panel unter „Manuell mit Setup-Key“ einfügen.'),
         li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
-        li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
+        li(h('b', null, 'Panel benutzen: '), 'Im Browser deines Geräts http://100.x.x.x:' + port + ' öffnen. Die echte Adresse steht hier unter „Von unterwegs zugreifen“.')),
+      h('div', null, h('a', { href: 'https://docs.netbird.io/get-started', target: '_blank', rel: 'noopener noreferrer' }, 'Offizielle Anleitung von NetBird (englisch)'), ' mit allen Einzelheiten.'),
+      h('b', null, 'Gut zu wissen'),
+      h('ul', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, 'Von überall: '), 'Du musst nicht im selben WLAN oder Heimnetz sein. Es klappt auch unterwegs über Mobilfunk, solange NetBird auf deinem Gerät verbunden ist (mit demselben NetBird-Konto wie der Server).'),
+        li(h('b', null, 'Feste Adresse: '), 'Die NetBird-Adresse (100.x.x.x) bleibt dem Server fest zugeordnet, auch nach Neustart oder wenn sich deine Internetadresse zu Hause ändert. Sie ändert sich nur, wenn du den Server aus NetBird entfernst und neu einbindest.'),
+        li(h('b', null, 'Name statt Zahlen: '), 'Statt der Adresse geht auch der Name ' + ((D && D.st && D.st.fqdn) || 'MEINSERVER.netbird.cloud') + ', zum Beispiel http://' + ((D && D.st && D.st.fqdn) || 'MEINSERVER.netbird.cloud') + ':' + port + '. Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.'),
+        li(h('b', null, 'Kopieren-Knopf: '), 'Er kopiert nur den fertigen Befehl oder die Adresse in die Zwischenablage. Du fügst ihn auf deinem Gerät ins Terminal, in die SSH-App oder in die Adresszeile des Browsers ein. Das Panel verbindet sich dabei nicht selbst.')),
+      h('b', null, 'Konsole (SSH) Schritt für Schritt'),
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, 'NetBird an: '), 'Auf dem Gerät, mit dem du zugreifst, muss NetBird verbunden sein (App öffnen, Schalter an).'),
+        li(h('b', null, 'Am Computer: '), 'Terminal öffnen (Windows: „Terminal“ oder „PowerShell“, Mac und Linux: „Terminal“). Den Befehl ssh BENUTZER@100.x.x.x eingeben. Der Befehl steht fertig hier unter „Konsole (SSH)“ mit Kopieren-Knopf. BENUTZER ist dein Benutzername auf dem Server, derselbe wie beim Anmelden im Panel.'),
+        li(h('b', null, 'Am Handy: '), 'Eine SSH-App installieren (zum Beispiel Termius). Neuen Eintrag anlegen: Adresse = 100.x.x.x, Benutzer = dein Benutzername, Passwort = dein Passwort auf dem Server.'),
+        li(h('b', null, 'Erstes Mal: '), 'Die Frage nach dem Fingerabdruck („Are you sure you want to continue connecting?“) mit yes bestätigen. Dann das Passwort eingeben. Beim Tippen erscheint nichts, das ist normal.')),
+      h('b', null, 'Geht SSH nicht?'),
+      h('ul', { style: 'padding-left:20px;margin:0' },
+        li('Steht hier „Auf dem Server läuft kein SSH-Dienst“? Dann auf dem Server sudo apt install openssh-server ausführen.'),
+        li('In der NetBird-Verwaltung (app.netbird.io, Access Control) muss es eine Regel von deinem Gerät zum Server geben, mit Protokoll „All“ oder „TCP 22“. Die Regel „Default“ passt schon.'),
+        li('Ist die Firewall des Panels an, muss das Netz 100.64.0.0/10 erlaubt sein (siehe unten).'),
+        li('Das Panel hält den NetBird-eigenen SSH-Server absichtlich aus. Es gilt das normale SSH mit Linux-Passwort, das ist einfacher und sicherer zu verstehen.')),
       h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile Links und Setup-Keys mit niemandem.')),
       [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
   }
@@ -25363,6 +25392,7 @@ function ViewRemote(root) {
   function render() {
     if (!D) return;
     const st = D.st, nodes = [];
+    nodes.push(h('details', { class: 'gmgroup' }, h('summary', { class: 'gh', style: 'cursor:pointer' }, 'Neu bei NetBird? Was ist das?'), h('div', { class: 'stack', style: 'padding:4px 18px 16px' }, h('div', null, 'NetBird baut ein privates, verschlüsseltes Netz nur zwischen deinen eigenen Geräten (Server, Handy, Computer). Jedes Gerät, das du mit demselben NetBird-Konto verbindest, erreicht den Server direkt, meist ohne Umweg über fremde Server (WireGuard, Peer-to-Peer). Im Router musst du keinen Port öffnen.'), h('div', null, 'Es ist kein klassisches VPN, über das dein ganzer Internetverkehr läuft: Nur der Weg zu deinen eigenen Geräten geht darüber. Das Verschlüsseln übernehmen deine Geräte selbst. Preise und Bedingungen stehen bei NetBird.'), h('div', null, 'Wichtig: NetBird muss auf dem Gerät eingeschaltet sein, mit dem du zugreifst. Ist es aus, kommt niemand an den Server. Das ist gewollt und macht es sicherer.'), h('div', null, h('a', { href: 'https://docs.netbird.io/get-started', target: '_blank', rel: 'noopener noreferrer' }, 'Offizielle Anleitung von NetBird (englisch)')))));
     nodes.push(h('div', { class: 'notice' }, h('b', null, 'Sicherheit: '), 'Es gibt nur den Weg über das verschlüsselte NetBird-Netz. Öffne weder das Panel noch SSH zusätzlich im Router. Lege in NetBird fest (Zugriffsregeln), welche Geräte den Server erreichen dürfen, und benutze Setup-Keys nur einmal.'));
     if (!D.installed) {
       nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, '1. NetBird installieren'), row('NetBird-Programm', 'Lädt das offizielle Programm von GitHub (netbirdio/netbird), prüft die Prüfsumme und richtet den Dienst ein. Der Dienst läuft als Administrator, das braucht NetBird für die Netzwerkkarte.',
@@ -25386,8 +25416,7 @@ function ViewRemote(root) {
         const url = proto + '://' + st.ip + ':' + D.port, ssh = 'ssh BENUTZER@' + st.ip;
         nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Von unterwegs zugreifen'),
           row('Panel', 'Öffne das Panel im Browser, wenn dein Gerät im selben NetBird-Netz ist: ' + url + (D.tls ? '' : ' (der Weg ist durch NetBird verschlüsselt)'), h('div', { class: 'row', style: 'gap:8px' }, h('a', { class: 'btn grey sm', href: url, target: '_blank', rel: 'noopener' }, 'Öffnen'), copyBtn(url))),
-          row('Konsole (SSH)', D.sshd ? 'Auf dem Server läuft SSH. Verbinde dich von einem Gerät im NetBird-Netz: ' + ssh : 'Auf dem Server läuft kein SSH-Dienst (ssh). Installiere „openssh-server“, dann geht die Konsole über ' + ssh + '.', D.sshd ? copyBtn(ssh) : null),
-          row('NetBird-eigener SSH-Zugang', 'Standardmäßig an: Geräte im NetBird-Netz, die deine NetBird-Regeln erlauben, bekommen eine Konsole auf dem Server. Schalte ihn aus, wenn du ihn nicht brauchst (SSH des Systems reicht).', rocker(!!st.ssh, async on => { if (on && !await confirmBox('NetBird-SSH erlauben?', 'Geräte im NetBird-Netz, die laut deinen NetBird-Regeln dürfen, bekommen dann eine Konsole auf dem Server. Prüfe vorher dort die Zugriffsregeln.', 'Erlauben')) { sig = ''; load(); return; } try { toast('Wird umgestellt …', 'info'); await api('/api/nb/ssh', { on }); toast(on ? 'Erlaubt.' : 'Aus.', 'ok'); } catch (e) { fail(e); } sig = ''; load(); }, 'NetBird-SSH'))));
+          row('Konsole (SSH)', D.sshd ? 'Auf dem Server läuft SSH. Verbinde dich von einem Gerät im NetBird-Netz: ' + ssh + ' (BENUTZER = dein Linux-Benutzer auf dem Server). Schritt für Schritt: Knopf „!“ oben.' : 'Auf dem Server läuft kein SSH-Dienst (ssh). Installiere „openssh-server“, dann geht die Konsole über ' + ssh + '.', D.sshd ? copyBtn(ssh) : null)));
         if (D.fw) nodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Die Firewall des Panels ist an. '), 'Sie lässt Verbindungen über die NetBird-Karte „wt0“ nur durch, wenn eine passende Regel besteht (Adressen 100.64.0.0/10 als „bestimmte Adresse“). Sonst kommst du von außen nicht drauf. Prüfe das im Bereich Netzwerk.'));
         if (st.peers && st.peers.length) nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Geräte im Netz'), ...st.peers.map(p => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, p.name || p.ip), h('div', { class: 'hint' }, p.ip)), h('div', { class: 'ct' }, h('span', { class: 'chip ' + (p.status === 'Connected' ? 'ok' : '') }, p.status === 'Connected' ? 'online' : p.status || '–'))))));
       }

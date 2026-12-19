@@ -130,7 +130,6 @@ ROUTES = {
     ("POST", "/api/nb/login"): (api_nb_login, "admin"),
     ("POST", "/api/nb/login/cancel"): (api_nb_login_cancel, "admin"),
     ("POST", "/api/nb/down"): (api_nb_down, "admin"),
-    ("POST", "/api/nb/ssh"): (api_nb_ssh, "admin"),
     ("POST", "/api/nb/remove"): (api_nb_remove, "admin"),
     ("POST", "/api/net/check"): (api_net_check, "admin"),
     ("POST", "/api/net/tool"): (api_net_tool, "admin"),
