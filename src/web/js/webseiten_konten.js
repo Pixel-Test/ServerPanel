@@ -99,7 +99,7 @@ function kontoRow(D, k, cb) {                                    // eine Zeile j
   const stateTxt = t ? (!k.prog ? 'Programm fehlt' : k.active ? 'läuft' : 'läuft nicht') : (k.err ? 'Fehler beim Abgleich' : k.hosts.length ? 'verbunden' : 'noch keine Adresse');
   const lbl = h('div', { class: 'lb' }, h('div', { class: 'row wrap', style: 'gap:8px;align-items:center' }, lamp(bad || !k.prog ? 'warn' : k.hosts.length ? 'ok' : 'info'), h('b', null, k.label), h('span', { class: 'chip' }, k.name), h('span', { class: 'chip ' + (bad ? 'warn' : 'ok') }, stateTxt)),
     k.hosts.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...k.hosts.map(x => h('a', { class: 'chip ' + (bad ? 'warn' : 'ok'), href: (t ? 'https://' : 'http://') + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  →  ' + x.name))) : null,
-    !t && k.ip ? h('div', { class: 'hint', style: 'margin-top:6px' }, 'Zeigt auf ' + k.ip + (k.at ? ', zuletzt abgeglichen ' + new Date(k.at * 1000).toLocaleString('de-DE') : '') + '.') : null,
+    !t && k.ip ? h('div', { class: 'hint', style: 'margin-top:6px' }, 'Zeigt auf ' + k.ip + (k.at ? ', zuletzt abgeglichen ' + new Date(k.at * 1000).toLocaleString(LOC()) : '') + '.') : null,
     k.err ? h('div', { class: 'hint', style: 'margin-top:6px;color:var(--bad,#c0392b)' }, k.err) : null);
   const acts = [];
   if (k.prov === 'cloudflare') acts.push(h('button', { class: k.hosts.length ? 'btn grey sm' : 'btn go sm', disabled: !D.sites.length || !D.tunnel.installed, onclick: () => cfConnect(D.sites, null, cb, D.tunnel.konten.filter(x => x.prov === 'cloudflare'), k.id) }, 'Adresse hinzufügen …'));

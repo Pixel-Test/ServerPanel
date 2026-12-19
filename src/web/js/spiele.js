@@ -70,7 +70,7 @@ async function gmDownloadZip(id) {
     const a = h('a', { href: '/api/games/zip?t=' + encodeURIComponent(r.token), download: '' }); document.body.append(a); a.click(); a.remove();
   } catch (e) { fail(e); }
 }
-const gmStamp = () => new Date().toLocaleTimeString('de-DE');
+const gmStamp = () => new Date().toLocaleTimeString(LOC());
 function gmEulaBox() {
   return new Promise(res => {
     let yes = false;
@@ -767,7 +767,7 @@ function tFiles(root, get) {
   const fin = h('input', { type: 'file', multiple: true, style: 'display:none', onchange: () => { upload([...fin.files]); fin.value = ''; } });
   const search = h('input', { type: 'search', placeholder: 'In diesem Ordner suchen …', 'aria-label': 'Suchen', oninput: e => { q = e.target.value.toLowerCase(); draw(); } });
   const join = n => (cwd ? cwd + '/' : '') + n;
-  const when = t => new Date(t * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+  const when = t => new Date(t * 1000).toLocaleString(LOC(), { dateStyle: 'short', timeStyle: 'short' });
   const TEXT = /\.(txt|yml|yaml|json|properties|toml|conf|cfg|ini|log|md|sh|xml|csv|mcmeta|lang|cfg|secret|env|html|js|py|bat|list)$/i;
   const fs = async (op, extra) => api('/api/games/fs', Object.assign({ id, op }, extra || {}));
   async function load(path) {
@@ -881,7 +881,7 @@ function tBackups(root, get) {
         d.worlds.length ? h('div', { class: 'row wrap', style: 'gap:6px' }, ...d.worlds.map(w => h('span', { class: 'chip' }, w.name + ' ' + fmtB(w.mb * 1048576)))) : null,
         h('div', { class: 'hint' }, 'Gesichert werden nur die Minecraft-Welten, so wie ein Backup-Plugin es täte. Plugins, Einstellungen und der Rest stehen im zentralen Server-Backup. Einstellbar im Tab „Server“. Liegen in ' + d.dir + ' (nur für root lesbar) · frei: ' + nf(d.free_gb, 0) + ' GB. Läuft der Server, wird er kurz angehalten (Speichern aus/an), damit die Welt stimmt.'),
         d.items.length ? h('div', { class: 'stack gmbks', style: 'gap:8px' }, ...d.items.map((b, i) => h('div', { class: 'gmbk', style: '--i:' + i },
-          h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'row wrap', style: 'gap:8px' }, h('b', null, b.t ? new Date(b.t * 1000).toLocaleString('de-DE') : b.file), lblChip(b.label)),
+          h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'row wrap', style: 'gap:8px' }, h('b', null, b.t ? new Date(b.t * 1000).toLocaleString(LOC()) : b.file), lblChip(b.label)),
             h('div', { class: 'row', style: 'gap:10px;margin-top:6px' }, h('div', { class: 'gmbar', style: 'flex:1;max-width:260px;margin:0' }, h('i', { style: 'width:' + Math.max(3, b.size / mx * 100) + '%;background:var(--info)' })), h('span', { class: 'hint' }, fmtB(b.size)))),
           h('button', { class: 'btn grey sm', onclick: async () => { if (await confirmBox('Sicherung zurückspielen?', 'Der Server wird gestoppt. Vorher wird der jetzige Stand automatisch gesichert.', 'Zurückspielen', 'blue')) load({ op: 'restore', file: b.file }); } }, 'Zurückspielen'),
           h('button', { class: 'btn lnk', onclick: async () => { if (await confirmBox('Sicherung löschen?', b.file, 'Löschen')) load({ op: 'delete', file: b.file }); } }, 'Löschen')))) : gmEmpty('backup', 'Noch keine Sicherung', 'Drücke „Welten jetzt sichern“ oder stelle im Tab „Server“ die automatische Sicherung ein. Gesichert werden nur die Minecraft-Welten.'));
@@ -1148,7 +1148,7 @@ function ViewWebSite(root, sid) {
   root.append(h('a', { class: 'btn lnk', href: '#/web', style: 'align-self:flex-start' }, '← Alle Webseiten'), box);
   let D = null, S1 = null, edit = null, base = '', cwd = '', files = null, stats = null, range = '24', shown = {}, sig = '', tab = 'over';
   const key = () => JSON.stringify(edit), dirty = () => S1 && key() !== base;
-  const date = t => new Date(t * 1000).toLocaleDateString('de-DE');
+  const date = t => new Date(t * 1000).toLocaleDateString(LOC());
   const sumTxt = t => h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, t);
   async function load(force) {
     try { D = await api('/api/web'); } catch (e) { if (!D) fail(e); return; }
@@ -1302,7 +1302,7 @@ function ViewWebSite(root, sid) {
     const tile = (k, label, val, tone) => h('div', { class: 'webtile' }, h('div', { class: 'hint' }, label), h('b', { class: 'webk', style: tone ? 'color:var(--' + tone + ')' : '', 'data-k': k, 'data-to': val }, nf(val, 0)));
     const tiles = h('div', { class: 'webtiles' }, tile('today', 'Aufrufe heute', st.today), tile('vis', 'Besucher heute', st.visitors), tile('err', 'Fehler heute', st.errors, st.errors ? 'warn' : ''), tile('tot', 'Aufrufe in 14 Tagen', st.total));
     const arr = range === '24' ? st.hours : st.days, mx = Math.max(1, ...arr);
-    const lab = (i) => { if (range === '24') return i === 23 ? 'jetzt' : (23 - i) % 6 === 0 ? 'vor ' + (23 - i) + ' h' : ''; const d = new Date(Date.now() - (13 - i) * 864e5); return i === 13 ? 'heute' : (i % 2 === 1 ? '' : d.toLocaleDateString('de-DE', { weekday: 'short' })); };
+    const lab = (i) => { if (range === '24') return i === 23 ? 'jetzt' : (23 - i) % 6 === 0 ? 'vor ' + (23 - i) + ' h' : ''; const d = new Date(Date.now() - (13 - i) * 864e5); return i === 13 ? 'heute' : (i % 2 === 1 ? '' : d.toLocaleDateString(LOC(), { weekday: 'short' })); };
     const bars = h('div', { class: 'webbars' }, ...arr.map((n, i) => h('i', { title: (range === '24' ? (i === 23 ? 'diese Stunde' : 'vor ' + (23 - i) + ' Stunden') : (i === 13 ? 'heute' : 'vor ' + (13 - i) + ' Tagen')) + ': ' + n + ' Aufrufe', style: 'height:0', 'data-h': Math.round(n / mx * 100) })));
     const labs = h('div', { class: 'weblabs' }, ...arr.map((n, i) => h('span', null, lab(i))));
     const cmax = Math.max(1, ...st.countries.map(c => c.hits)), top = st.countries.slice(0, 8), pmax = Math.max(1, ...st.paths.map(p => p.hits));
@@ -1401,6 +1401,7 @@ window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view && S.view.interval) S.view.poll(); });
 
 async function boot() {
+  await initLang();
   try { const me = await api('/api/me'); if (me.user) { if (window.__ver && me.version && window.__ver !== me.version) { location.reload(); return; } window.__ver = me.version; S.me = me; showApp(); } else showLogin(); }
   catch (e) { if (!S.me) showLogin(); }
 }

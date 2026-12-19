@@ -36,6 +36,7 @@ def api_me(req):
 # (Methode, Pfad): (Funktion, Berechtigung)   user = jeder Angemeldete, admin = nur Administratoren
 ROUTES = {
     ("GET", "/api/me"): (api_me, "user"),
+    ("POST", "/api/sprache"): (api_sprache_set, "admin"),
     ("POST", "/api/ping/set"): (api_ping_set, "admin"),
     ("GET", "/api/nas"): (api_nas, "admin"),
     ("POST", "/api/nas/install"): (api_nas_install, "admin"),
@@ -255,6 +256,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _json(self, code, obj, extra=None):
+        if isinstance(obj, dict) and isinstance(obj.get("error"), str):          # Fehlertexte kommen auf Deutsch aus dem Programm und werden hier in die gewählte Sprache gebracht
+            obj = {**obj, "error": tr(obj["error"])}
         self._send(code, json.dumps(obj, default=str), extra=extra)
 
     def _session(self):
@@ -267,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method == "GET" and u.path == "/":
                 return self._send(200, PAGE, "text/html")
+            if method == "GET" and u.path == "/api/sprache":
+                return self._json(200, api_sprache(u))
             if method == "GET" and u.path == "/favicon.ico":
                 return self._send(204, b"")
             if method == "GET" and u.path == "/api/games/zip":
@@ -398,7 +403,7 @@ def serve():
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)   # die Begrüßung läuft im eigenen Faden: ein stummer Besucher hält sonst alle auf
         TLS_ON = True
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
-    print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
+    print(tr(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}"), flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()
     threading.Thread(target=wk_dns_loop, daemon=True).start()
     try:

@@ -18,7 +18,7 @@ function showLogin(msg) {
   app.replaceChildren(h('div', { class: 'login' },
     h('div', { class: 'art' }, h('div', { class: 'brand', style: 'padding:0' }, h('span', { class: 'logo' }, h('i'), h('i'), h('i')), h('b', { style: 'font-size:22px' }, 'ServerPanel')),
       h('div', null, h('h1', null, 'Dein Server.', h('br'), 'Ein Bildschirm.'), h('div', { class: 'sp' }), h('p', null, 'Auslastung, Strom, Festplatten, Backup, Dienste und Benutzer an einem Ort.')), lamps),
-    h('div', { class: 'form' }, form)));
+    h('div', { class: 'form' }, form, h('div', { class: 'row', style: 'margin-top:18px;justify-content:center' }, langSwitch(l => setLang(l, true))))));
   user.focus();
 }
 

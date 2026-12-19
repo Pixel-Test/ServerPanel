@@ -109,7 +109,7 @@ async function api(path, body) {
 }
 
 /* ---------- Formate ---------- */
-const nf = (v, d = 1) => v.toLocaleString('de-DE', { maximumFractionDigits: d, minimumFractionDigits: 0 });
+const nf = (v, d = 1) => v.toLocaleString(LOC(), { maximumFractionDigits: d, minimumFractionDigits: 0 });
 function fmtB(n) {
   if (n == null) return '–';
   const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0;
@@ -124,9 +124,9 @@ function fmtDur(s) {
   return m + ' Min';
 }
 function fmtDate(ts) {
-  return new Date(ts * 1000).toLocaleString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr';
+  return new Date(ts * 1000).toLocaleString(LOC(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + (I18N.lang === 'en' ? '' : ' Uhr');
 }
-function fmtShort(ts) { return new Date(ts * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+function fmtShort(ts) { return new Date(ts * 1000).toLocaleString(LOC(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
 function ago(ts) {
   const s = Math.max(0, Date.now() / 1000 - ts);
   if (s < 90) return 'gerade eben';

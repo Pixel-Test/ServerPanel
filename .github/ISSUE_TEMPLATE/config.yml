@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Sicherheitslücke melden
+  - name: Sicherheitslücke melden / Report a vulnerability
     url: https://github.com/Pixel-Test/ServerPanel/security/advisories/new
-    about: Bitte Sicherheitslücken nicht öffentlich melden, sondern hier vertraulich.
+    about: Bitte Sicherheitslücken nicht öffentlich melden, sondern hier vertraulich. / Please do not report vulnerabilities publicly, use this private form.

@@ -3,6 +3,7 @@
 
 # ---------------------------------------------------------------- Einstellungen
 DEFAULTS = {
+    "lang": "de",                    # Sprache des Servers (Telegram, Installer) und Vorgabe der Oberfläche: de oder en
     "full_system": True,
     "compression": "none",
     "spindown": {},                  # Festplatte -> Minuten bis zum Ruhemodus (0 = aus)

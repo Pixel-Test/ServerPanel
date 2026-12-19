@@ -3,7 +3,7 @@
 
 # ================================================================ BEFEHLE per Telegram
 CMD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-CMD_RESERVED = {"start", "hilfe", "help", "status", "backup", "ja", "nein", "stop"}
+CMD_RESERVED = {"start", "hilfe", "help", "status", "backup", "ja", "nein", "yes", "no", "stop"}
 CMD_MAX = 30
 CMD_TIMEOUT = int(os.environ.get("SERVERPANEL_CMD_TIMEOUT", "120"))
 tg_pending = {}                       # chat -> (befehlsname, gültig bis)
@@ -118,9 +118,9 @@ def bot_status_text():
 
 def bot_help_text():
     cs = cmd_list()
-    t = "Befehle:\n/status – Zustand des Servers\n/backup – Backup jetzt starten"
+    t = tr("Befehle:") + "\n/status – " + tr("Zustand des Servers") + "\n/backup – " + tr("Backup jetzt starten")
     for c in cs:
-        t += f"\n/{c['name']} – {c['desc']}" + (" (fragt nach)" if c["confirm"] else "")
+        t += f"\n/{c['name']} – {c['desc']}" + (" " + tr("(fragt nach)") if c["confirm"] else "")
     return t
 
 
@@ -138,7 +138,7 @@ def bot_handle(text, chat_id, user="Telegram"):
         return bot_help_text()
     if word == "status":
         return bot_status_text()
-    if word == "nein":
+    if word in ("nein", "no"):
         tg_pending.pop(chat_id, None)
         return "Abgebrochen."
     if word == "backup":
@@ -147,7 +147,7 @@ def bot_handle(text, chat_id, user="Telegram"):
             return "▶️ Backup gestartet. Ich melde mich, wenn es fertig ist."
         except ApiError as e:
             return "❌ " + str(e)
-    if word == "ja":
+    if word in ("ja", "yes"):
         p = tg_pending.pop(chat_id, None)
         if not p or p[1] < now:
             return "Es wartet nichts auf Bestätigung."
@@ -220,7 +220,7 @@ def api_notify_commands(req):
     tg_save(commands=clean, cmds_enabled=enabled)
     audit(req.user, f"Telegram-Befehle geändert ({len(clean)} Befehle, {'erlaubt' if enabled else 'gesperrt'})")
     if c["token"]:                                      # Befehlsmenü in Telegram aktualisieren (nicht wichtig, wenn es scheitert)
-        menu = [{"command": "status", "description": "Zustand des Servers"}, {"command": "backup", "description": "Backup jetzt starten"}, {"command": "hilfe", "description": "Alle Befehle"}] + [{"command": x["name"], "description": x["desc"]} for x in clean]
+        menu = [{"command": "status", "description": tr("Zustand des Servers")}, {"command": "backup", "description": tr("Backup jetzt starten")}, {"command": "help" if lang() == "en" else "hilfe", "description": tr("Alle Befehle")}] + [{"command": x["name"], "description": x["desc"]} for x in clean]
         threading.Thread(target=lambda: tg_call(c["token"], "setMyCommands", {"commands": menu if enabled else []}), daemon=True).start()
     return {"ok": True, "count": len(clean)}
 
