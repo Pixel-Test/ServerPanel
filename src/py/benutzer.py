@@ -27,7 +27,7 @@ def _human_users(all_=False):
 def api_users(req):
     gl = [{"name": g.gr_name, "gid": g.gr_gid, "members": list(g.gr_mem), "system": g.gr_gid < 1000 and g.gr_gid != 0}
           for g in sorted(grp.getgrall(), key=lambda x: x.gr_gid)]
-    return {"users": _human_users(req.q1("all") == "1"), "groups": gl, "me": req.user,
+    return {"users": _human_users(req.q1("all") == "1"), "groups": gl, "me": req.user, "panel": panel_access_cfg(),
             "shells": [s for s in _read("/etc/shells").split() if s.startswith("/") and "nologin" not in s]}
 
 

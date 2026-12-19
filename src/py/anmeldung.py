@@ -145,6 +145,9 @@ def login_check(name, password):
         return False, f"Das Konto hat keine Anmelde-Shell ({pw.pw_shell})."
     if pw.pw_uid != 0 and pw.pw_uid < 1000:
         return False, "Das ist ein Systemkonto (Benutzernummer unter 1000)."
+    why = panel_denied(name)
+    if why:
+        return False, why
     sh = read_shadow().get(name)
     if not sh:
         return (True, "") if _pam_auth(name, password) else (False, "Kein Passwort-Eintrag in /etc/shadow, und das System (PAM) lehnt die Anmeldung ab.")
@@ -241,7 +244,7 @@ def get_session(tok):
         s = SESSIONS.get(tok)
         if not s:
             return None
-        if s["exp"] < time.time() or s.get("mark", "") != account_mark(s["user"]):
+        if s["exp"] < time.time() or s.get("mark", "") != account_mark(s["user"]) or panel_denied(s["user"]):
             SESSIONS.pop(tok, None)
             return None
         s["exp"] = time.time() + SESSION_SECONDS

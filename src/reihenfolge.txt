@@ -10,6 +10,7 @@ py/messwerte.py
 py/strom.py
 py/stromverlauf.py
 py/benutzer.py
+py/benutzer_sicherheit.py
 py/dateirechte.py
 py/dienste.py
 py/luefter.py

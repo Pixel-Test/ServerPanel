@@ -55,7 +55,7 @@ body{transition:background-color .35s}
 .btn:not(:disabled):active{transform:translateY(0) scale(.97)}
 .btn.go:not(:disabled):hover,.btn.blue:not(:disabled):hover,.btn.stop:not(:disabled):hover{filter:brightness(1.08);box-shadow:0 8px 20px -10px currentColor}
 .btn:disabled{transition:opacity .25s}
-input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{transition:border-color .2s,box-shadow .25s,background .2s}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{transition:border-color .2s,box-shadow .25s,background .2s}
 input:focus,select:focus,textarea:focus{box-shadow:0 0 0 4px color-mix(in srgb,var(--info) 22%,transparent)}
 .rocker i{transition:left .22s cubic-bezier(.3,1.4,.4,1)}
 

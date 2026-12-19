@@ -110,7 +110,7 @@
 /* Formulare */
 .field{display:flex;flex-direction:column;gap:6px}
 .field>span{font-weight:600;font-size:14.5px;color:var(--ink2)}
-input[type=text],input[type=password],input[type=time],input[type=number],input[type=search],select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line)}
+input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],input[type=search],select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line)}
 input[type=checkbox],input[type=radio]{accent-color:var(--info);flex:none}
 label.ck{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 .opt{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:2px solid var(--line);cursor:pointer;background:var(--panel)}

@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110188                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110189                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -293,6 +293,9 @@ def login_check(name, password):
         return False, f"Das Konto hat keine Anmelde-Shell ({pw.pw_shell})."
     if pw.pw_uid != 0 and pw.pw_uid < 1000:
         return False, "Das ist ein Systemkonto (Benutzernummer unter 1000)."
+    why = panel_denied(name)
+    if why:
+        return False, why
     sh = read_shadow().get(name)
     if not sh:
         return (True, "") if _pam_auth(name, password) else (False, "Kein Passwort-Eintrag in /etc/shadow, und das System (PAM) lehnt die Anmeldung ab.")
@@ -389,7 +392,7 @@ def get_session(tok):
         s = SESSIONS.get(tok)
         if not s:
             return None
-        if s["exp"] < time.time() or s.get("mark", "") != account_mark(s["user"]):
+        if s["exp"] < time.time() or s.get("mark", "") != account_mark(s["user"]) or panel_denied(s["user"]):
             SESSIONS.pop(tok, None)
             return None
         s["exp"] = time.time() + SESSION_SECONDS
@@ -1585,7 +1588,7 @@ def _human_users(all_=False):
 def api_users(req):
     gl = [{"name": g.gr_name, "gid": g.gr_gid, "members": list(g.gr_mem), "system": g.gr_gid < 1000 and g.gr_gid != 0}
           for g in sorted(grp.getgrall(), key=lambda x: x.gr_gid)]
-    return {"users": _human_users(req.q1("all") == "1"), "groups": gl, "me": req.user,
+    return {"users": _human_users(req.q1("all") == "1"), "groups": gl, "me": req.user, "panel": panel_access_cfg(),
             "shells": [s for s in _read("/etc/shells").split() if s.startswith("/") and "nologin" not in s]}
 
 
@@ -1768,6 +1771,251 @@ def api_group_delete(req):
     return {"ok": True}
 
 
+# Datei: py/benutzer_sicherheit.py
+# Benutzer, Sicherheit: Passwort-Ablauf, Konto-Ablauf, letzte Anmeldung, SSH-Schlüssel, Zugang zum ServerPanel, Gruppenmitglieder.
+
+SSH_KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) ([A-Za-z0-9+/]{20,3000}={0,2})(?: ([^\x00-\x1f]{0,80}))?$")
+
+
+def panel_access_cfg():
+    with cfg_lock:
+        c = dict(CFG.get("panel_access") or {})
+    return {"admins_only": bool(c.get("admins_only")), "deny": sorted({str(x) for x in (c.get("deny") or [])})}
+
+
+def panel_access_save(**kw):
+    with cfg_lock:
+        c = dict(CFG.get("panel_access") or {})
+        c.update(kw)
+        CFG["panel_access"] = c
+        save_config()
+
+
+def panel_denied(name):
+    """Warum darf dieser Benutzer das ServerPanel nicht benutzen? -> Text oder ""."""
+    c = panel_access_cfg()
+    if name in c["deny"]:
+        return "Dieser Benutzer darf das ServerPanel nicht benutzen (vom Administrator gesperrt)."
+    if c["admins_only"] and not is_admin(name):
+        return "Im ServerPanel dürfen sich nur Administratoren anmelden."
+    return ""
+
+
+def ssh_fp(blob_b64):
+    try:
+        raw = base64.b64decode(blob_b64, validate=True)
+    except ValueError:
+        return ""
+    return "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+
+
+def ssh_parse(lines):
+    keys = []
+    for ln in lines:
+        m = SSH_KEY_RE.match(ln.strip())
+        if m:
+            keys.append({"type": m.group(1).replace("ssh-", "").replace("ecdsa-sha2-", "ecdsa-"), "fp": ssh_fp(m.group(2)), "comment": m.group(3) or "", "line": ln.strip()})
+    return keys
+
+
+def _ssh_open(u, create):
+    """Öffnet ~/.ssh ohne Verknüpfungen zu folgen (der Benutzer darf dem Panel, das als root läuft, keinen fremden Ordner unterschieben)."""
+    home = os.path.realpath(u.pw_dir)
+    if not u.pw_dir.startswith("/") or home in ("/", "") or not os.path.isdir(home):
+        raise ApiError("Der Benutzer hat keinen Home-Ordner.")
+    hfd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            return os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
+        except FileNotFoundError:
+            if not create:
+                return None
+            os.mkdir(".ssh", 0o700, dir_fd=hfd)
+            sfd = os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
+            os.fchown(sfd, u.pw_uid, u.pw_gid)
+            return sfd
+        except OSError:
+            raise ApiError("Der Ordner .ssh ist eine Verknüpfung oder nicht lesbar. Das wird aus Sicherheitsgründen nicht angefasst.")
+    finally:
+        os.close(hfd)
+
+
+def _ssh_read(sfd):
+    try:
+        fd = os.open("authorized_keys", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=sfd)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise ApiError("Die Datei authorized_keys ist eine Verknüpfung. Das wird aus Sicherheitsgründen nicht angefasst.")
+    with os.fdopen(fd, "r", errors="replace") as f:
+        return [ln.rstrip("\n") for ln in f.read(200000).splitlines()]
+
+
+def _ssh_write(u, sfd, lines):
+    tmp = "authorized_keys.sp-neu"
+    try:
+        os.unlink(tmp, dir_fd=sfd)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=sfd)
+    with os.fdopen(fd, "w") as f:
+        os.fchown(f.fileno(), u.pw_uid, u.pw_gid)
+        f.write("".join(x + "\n" for x in lines))
+    os.rename(tmp, "authorized_keys", src_dir_fd=sfd, dst_dir_fd=sfd)
+
+
+def _last_login(name):
+    rc, out, _ = run(["lastlog", "-u", name], timeout=10)
+    rows = [x for x in (out or "").splitlines()[1:] if x.strip()]
+    if rc != 0 or not rows or "Never logged in" in rows[0] or "Nie" in rows[0][-12:]:
+        return ""
+    return " ".join(rows[0].split()[1:])[:80]
+
+
+def api_user_sec(req):
+    name = req.q1("name")
+    u = _get_user(name)
+    sh = read_shadow().get(name) or []
+    day = int(time.time() // 86400)
+    chg = int(sh[2]) if len(sh) > 2 and sh[2].isdigit() else None
+    mx = int(sh[4]) if len(sh) > 4 and sh[4].isdigit() and int(sh[4]) < 99999 else 0
+    exp = ""
+    if len(sh) > 7 and sh[7].lstrip("-").isdigit() and int(sh[7]) >= 0:
+        exp = time.strftime("%Y-%m-%d", time.gmtime(int(sh[7]) * 86400))
+    keys, ssh_err = [], ""
+    try:
+        sfd = _ssh_open(u, False)
+        if sfd is not None:
+            try:
+                keys = [{k: v for k, v in x.items() if k != "line"} for x in ssh_parse(_ssh_read(sfd))]
+            finally:
+                os.close(sfd)
+    except ApiError as e:
+        ssh_err = e.msg
+    return {"name": name, "pw_age": (day - chg) if chg is not None else None, "pw_max": mx, "expire": exp, "last": _last_login(name), "keys": keys, "keys_err": ssh_err,
+            "panel_ok": not panel_denied(name), "sshd_pw": None}
+
+
+def api_user_policy(req):
+    name = str(req.body.get("name") or "")
+    u = _get_user(name)
+    if u.pw_uid == 0 or name == req.user:
+        raise ApiError("Für root und für dich selbst lässt sich das hier nicht ändern (sonst sperrst du dich aus).")
+    mx = req.body.get("max_days", 0)
+    exp = str(req.body.get("expire") or "")
+    if not isinstance(mx, int) or isinstance(mx, bool) or not 0 <= mx <= 3650:
+        raise ApiError("Das Passwort-Alter muss zwischen 0 (nie) und 3650 Tagen liegen.")
+    if exp and not re.fullmatch(r"\d{4}-\d\d-\d\d", exp):
+        raise ApiError("Das Datum muss so aussehen: 2027-01-31.")
+    if exp:
+        try:
+            if time.mktime(time.strptime(exp, "%Y-%m-%d")) < time.time() - 86400:
+                raise ApiError("Das Datum liegt in der Vergangenheit.")
+        except ValueError:
+            raise ApiError("Das ist kein gültiges Datum.")
+    if "sudo" in user_groups(name) and exp and _admin_count(excluding=name) < 1:
+        raise ApiError("Es muss mindestens ein Administrator ohne Ablaufdatum übrig bleiben.")
+    need(["chage", "-M", str(mx or 99999), "-E", exp or "-1", name])
+    audit(req.user, f"Benutzer {name}: Passwort-Alter {mx or 'unbegrenzt'}, Konto läuft ab: {exp or 'nie'}")
+    return {"ok": True}
+
+
+def api_user_key_add(req):
+    name = str(req.body.get("name") or "")
+    u = _get_user(name)
+    if u.pw_uid < 1000 and u.pw_uid != 0:
+        raise ApiError("Für Systembenutzer gibt es hier keine Schlüssel.")
+    key = " ".join(str(req.body.get("key") or "").split())
+    m = SSH_KEY_RE.match(key)
+    if not m:
+        raise ApiError("Das sieht nicht nach einem öffentlichen SSH-Schlüssel aus. Er beginnt mit ssh-ed25519 oder ssh-rsa und steht in der Datei .pub (nie den privaten Schlüssel einfügen).")
+    try:
+        blob = base64.b64decode(m.group(2), validate=True)
+        tlen = int.from_bytes(blob[:4], "big")
+        if blob[4:4 + tlen].decode("ascii") != m.group(1):
+            raise ValueError
+    except ValueError:
+        raise ApiError("Der Schlüssel ist beschädigt (Text abgeschnitten?).")
+    sfd = _ssh_open(u, True)
+    try:
+        lines = _ssh_read(sfd)
+        fp = ssh_fp(m.group(2))
+        if any(k["fp"] == fp for k in ssh_parse(lines)):
+            raise ApiError("Dieser Schlüssel ist schon eingetragen.")
+        if len(lines) >= 100:
+            raise ApiError("Es sind höchstens 100 Schlüssel möglich.")
+        _ssh_write(u, sfd, lines + [key])
+    finally:
+        os.close(sfd)
+    audit(req.user, f"SSH-Schlüssel für {name} hinzugefügt ({fp})")
+    return {"ok": True}
+
+
+def api_user_key_del(req):
+    name, fp = str(req.body.get("name") or ""), str(req.body.get("fp") or "")
+    u = _get_user(name)
+    sfd = _ssh_open(u, False)
+    if sfd is None:
+        raise ApiError("Es gibt keine Schlüssel.")
+    try:
+        lines = _ssh_read(sfd)
+        keep = [ln for ln in lines if not any(k["fp"] == fp and k["line"] == ln.strip() for k in ssh_parse([ln]))]
+        if len(keep) == len(lines):
+            raise ApiError("Diesen Schlüssel gibt es nicht mehr.")
+        _ssh_write(u, sfd, keep)
+    finally:
+        os.close(sfd)
+    audit(req.user, f"SSH-Schlüssel von {name} entfernt ({fp})")
+    return {"ok": True}
+
+
+def api_user_panel(req):
+    """Darf dieser Benutzer das ServerPanel benutzen? (Das Linux-Konto bleibt unberührt.)"""
+    name, allow = str(req.body.get("name") or ""), bool(req.body.get("allow"))
+    _get_user(name)
+    if not allow and name == req.user:
+        raise ApiError("Du kannst dir den Zugang nicht selbst wegnehmen.")
+    deny = set(panel_access_cfg()["deny"])
+    deny.discard(name) if allow else deny.add(name)
+    panel_access_save(deny=sorted(deny))
+    if not allow:
+        with _sess_lock:
+            for t in [t for t, v in SESSIONS.items() if v["user"] == name]:
+                SESSIONS.pop(t, None)
+    audit(req.user, f"Benutzer {name}: Zugang zum ServerPanel {'erlaubt' if allow else 'gesperrt'}")
+    return {"ok": True}
+
+
+def api_panel_admins_only(req):
+    on = bool(req.body.get("on"))
+    panel_access_save(admins_only=on)
+    if on:
+        with _sess_lock:
+            for t in [t for t, v in SESSIONS.items() if not v.get("admin")]:
+                SESSIONS.pop(t, None)
+    audit(req.user, "ServerPanel: " + ("nur noch Administratoren dürfen sich anmelden" if on else "alle Benutzer dürfen sich anmelden"))
+    return {"ok": True}
+
+
+def api_group_members(req):
+    name = str(req.body.get("name") or "")
+    mem = req.body.get("members", [])
+    try:
+        g = grp.getgrnam(name)
+    except KeyError:
+        raise ApiError("Diese Gruppe gibt es nicht.", 404)
+    if g.gr_gid < 1000:
+        raise ApiError("Bei Systemgruppen ändert man die Mitglieder in der Benutzer-Ansicht.")
+    if not isinstance(mem, list) or len(mem) > 200:
+        raise ApiError("Ungültige Mitgliederliste.")
+    users = {p.pw_name for p in pwd.getpwall()}
+    mem = sorted({str(x) for x in mem})
+    for m in mem:
+        if m not in users:
+            raise ApiError(f"Den Benutzer {m} gibt es nicht.")
+    need(["gpasswd", "-M", ",".join(mem), name])
+    audit(req.user, f"Gruppe {name}: Mitglieder {', '.join(mem) or '(keine)'}")
+    return {"ok": True}
 # Datei: py/dateirechte.py
 # Dateien und Rechte: Ordner durchsehen, Besitzer, Gruppe und Zugriffsrechte ändern.
 
@@ -15763,6 +16011,13 @@ ROUTES = {
     ("GET", "/api/watches/listening"): (api_watches_listening, "admin"),
     ("GET", "/api/metrics"): (api_metrics, "user"),
     ("GET", "/api/users"): (api_users, "admin"),
+    ("GET", "/api/users/sec"): (api_user_sec, "admin"),
+    ("POST", "/api/users/policy"): (api_user_policy, "admin"),
+    ("POST", "/api/users/key/add"): (api_user_key_add, "admin"),
+    ("POST", "/api/users/key/del"): (api_user_key_del, "admin"),
+    ("POST", "/api/users/panel"): (api_user_panel, "admin"),
+    ("POST", "/api/panel/adminsonly"): (api_panel_admins_only, "admin"),
+    ("POST", "/api/groups/members"): (api_group_members, "admin"),
     ("GET", "/api/sessions"): (api_sessions, "admin"),
     ("POST", "/api/sessions/end"): (api_session_end, "admin"),
     ("POST", "/api/users/create"): (api_user_create, "admin"),
@@ -16435,7 +16690,7 @@ a{color:var(--info)}
 /* Formulare */
 .field{display:flex;flex-direction:column;gap:6px}
 .field>span{font-weight:600;font-size:14.5px;color:var(--ink2)}
-input[type=text],input[type=password],input[type=time],input[type=number],input[type=search],select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line)}
+input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],input[type=search],select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line)}
 input[type=checkbox],input[type=radio]{accent-color:var(--info);flex:none}
 label.ck{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 .opt{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:2px solid var(--line);cursor:pointer;background:var(--panel)}
@@ -16781,7 +17036,7 @@ h1,h2,h3{font-family:var(--font)}
 .rocker[aria-checked=true] i{left:25px;background:#fff;border:0}
 
 /* Formulare */
-input[type=text],input[type=password],input[type=time],input[type=number],input[type=search],select,textarea{box-shadow:none;background:var(--panel)}
+input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],input[type=search],select,textarea{box-shadow:none;background:var(--panel)}
 input[type=text]:hover,input[type=password]:hover,input[type=number]:hover,select:hover,textarea:hover{border-color:color-mix(in srgb,var(--ink3) 60%,var(--line))}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 4px var(--ring)}
 input[type=checkbox],input[type=radio]{width:19px;height:19px}
@@ -16907,7 +17162,7 @@ body{transition:background-color .35s}
 .btn:not(:disabled):active{transform:translateY(0) scale(.97)}
 .btn.go:not(:disabled):hover,.btn.blue:not(:disabled):hover,.btn.stop:not(:disabled):hover{filter:brightness(1.08);box-shadow:0 8px 20px -10px currentColor}
 .btn:disabled{transition:opacity .25s}
-input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{transition:border-color .2s,box-shadow .25s,background .2s}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{transition:border-color .2s,box-shadow .25s,background .2s}
 input:focus,select:focus,textarea:focus{box-shadow:0 0 0 4px color-mix(in srgb,var(--info) 22%,transparent)}
 .rocker i{transition:left .22s cubic-bezier(.3,1.4,.4,1)}
 
@@ -17019,7 +17274,7 @@ body{background:radial-gradient(760px 520px at 8% -8%,color-mix(in srgb,var(--br
 .tab{border-radius:99px;padding:9px 18px}
 .tabs{flex-wrap:wrap;overflow:visible;border-radius:25px}
 .tab.on{background:var(--panel);box-shadow:var(--sh1),0 0 0 1px var(--edge)}
-input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
 .notice{border-radius:16px;border-left-width:1px}
 .notice.bad{border-left-color:color-mix(in srgb,var(--bad) 50%,transparent)}.notice.warn{border-left-color:color-mix(in srgb,var(--warn) 55%,transparent)}.notice.ok{border-left-color:color-mix(in srgb,var(--ok) 50%,transparent)}.notice.info{border-left-color:color-mix(in srgb,var(--info) 50%,transparent)}
 .led i{border-radius:99px}
@@ -17105,7 +17360,7 @@ dialog{background:var(--panel);border-color:var(--edge)}
   .sfold>summary .pt{flex:1 1 0;min-width:0}
   .sfold>summary::after{order:1}
   .sfold>summary .fsum{order:2;flex:0 0 100%;margin:0;text-align:left}
-  input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{font-size:16px}
+  input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{font-size:16px}
   dialog{width:100%;max-width:100%;margin:auto 0 0;border-radius:24px 24px 0 0;max-height:92vh;max-height:92dvh}
   dialog .db{padding:16px;max-height:calc(92vh - 150px);max-height:calc(92dvh - 150px)}
   dialog .dh{padding:15px 16px}
@@ -18305,15 +18560,16 @@ function ViewBackup(root) {
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
   let data = null, showSys = false;
-  const sessBox = h('div', { class: 'stack', style: 'gap:8px' }), body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
+  const adminsR = rocker(false, async on => { await api('/api/panel/adminsonly', { on }); toast(on ? 'Nur noch Administratoren.' : 'Alle Benutzer dürfen sich anmelden.', 'ok'); load(); }, 'Nur Administratoren'), sessBox = h('div', { class: 'stack', style: 'gap:8px' }), body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
   root.append(head('Benutzer', 'Wer darf sich anmelden und was darf er? Administratoren dürfen alles auf dem Server verwalten.', h('button', { class: 'btn blue', onclick: newUser }, icon('plus'), 'Neuer Benutzer')),
     h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Benutzer', h('span', { class: 'r' }, sysBtn)),
       h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Rolle'), h('th', { class: 'hide-s' }, 'Gruppen'), h('th', null, 'Anmeldung'))), body)),
-    h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Angemeldet im Panel'), h('p', { class: 'hint', style: 'margin-bottom:8px' }, 'Wer gerade eingeloggt ist. Fremde Anmeldungen kannst du beenden, wenn dir eine verdächtig vorkommt (danach das Passwort ändern).'), sessBox),
+    h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Angemeldet im Panel'), h('p', { class: 'hint', style: 'margin-bottom:8px' }, 'Wer gerade eingeloggt ist. Fremde Anmeldungen kannst du beenden, wenn dir eine verdächtig vorkommt (danach das Passwort ändern).'), sessBox, h('div', { class: 'row', style: 'margin-top:12px' }, adminsR, h('div', null, h('div', { class: 'nm' }, 'Nur Administratoren dürfen sich im Panel anmelden'), h('div', { class: 'hint' }, 'Gilt für alle. Einzelnen Benutzern kannst du den Zugang auch in ihrem Fenster sperren.')))),
     h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Gruppen', h('span', { class: 'r' }, h('button', { class: 'btn grey sm', onclick: newGroup }, icon('plus'), 'Neue Gruppe'))), h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Mit Gruppen steuerst du, wer auf bestimmte Dateien oder Programme zugreifen darf.'), grpBox));
 
   async function load() {
     try { data = await api('/api/users' + (showSys ? '?all=1' : '')); } catch (e) { fail(e); return; }
+    adminsR.setOn((data.panel || {}).admins_only);
     sysBtn.textContent = showSys ? 'Systembenutzer ausblenden' : 'Systembenutzer anzeigen';
     body.replaceChildren(...data.users.map(u => h('tr', { class: 'click', tabindex: 0, onclick: () => editUser(u.name), onkeydown: e => { if (e.key === 'Enter') editUser(u.name); } },
       h('td', null, h('div', { class: 'row' }, h('span', { class: 'av' }, u.name[0].toUpperCase()), h('div', null, h('div', { class: 'nm' }, u.name + (u.name === data.me ? ' (du)' : '')), h('div', { class: 'hint' }, u.comment || u.home)))),
@@ -18326,7 +18582,13 @@ function ViewUsers(root) {
         x.me ? h('span', { class: 'chip ok' }, 'diese Sitzung') : h('button', { class: 'btn stop sm', onclick: guardClick(async () => { if (!await confirmBox('Anmeldung beenden?', x.user + ' von ' + x.ip + ' wird abgemeldet.')) return; try { await api('/api/sessions/end', { id: x.id }); toast('Anmeldung beendet.', 'ok'); load(); } catch (e) { fail(e); } }) }, 'Beenden'))));
     } catch (e) { /* Liste ist nur eine Zugabe */ }
     const gs = data.groups.filter(g => !g.system);
-    grpBox.replaceChildren(...(gs.length ? gs.map(g => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, g.name), h('div', { class: 'hint' }, g.members.length ? 'Mitglieder: ' + g.members.join(', ') : 'Noch keine Mitglieder')), h('button', { class: 'btn grey sm', 'aria-label': g.name + ' löschen', onclick: async () => { if (await confirmBox('Gruppe löschen?', 'Die Gruppe „' + g.name + '“ wird gelöscht. Dateien bleiben bestehen.', 'Löschen')) { try { await api('/api/groups/delete', { name: g.name }); toast('Gruppe gelöscht.'); load(); } catch (e) { fail(e); } } } }, icon('x')))) : [h('div', { class: 'hint' }, 'Es gibt noch keine eigenen Gruppen.')]));
+    grpBox.replaceChildren(...(gs.length ? gs.map(g => h('div', { class: 'li' }, h('div', { class: 'grow', style: g.gid >= 1000 ? 'cursor:pointer' : '', title: g.gid >= 1000 ? 'Mitglieder ändern' : '', onclick: () => { if (g.gid >= 1000) editGroup(g); } }, h('div', { class: 'nm' }, g.name), h('div', { class: 'hint' }, (g.members.length ? 'Mitglieder: ' + g.members.join(', ') : 'Noch keine Mitglieder') + (g.gid >= 1000 ? ' · tippen zum Ändern' : ''))), h('button', { class: 'btn grey sm', 'aria-label': g.name + ' löschen', onclick: async () => { if (await confirmBox('Gruppe löschen?', 'Die Gruppe „' + g.name + '“ wird gelöscht. Dateien bleiben bestehen.', 'Löschen')) { try { await api('/api/groups/delete', { name: g.name }); toast('Gruppe gelöscht.'); load(); } catch (e) { fail(e); } } } }, icon('x')))) : [h('div', { class: 'hint' }, 'Es gibt noch keine eigenen Gruppen.')]));
+  }
+  function editGroup(g) {
+    const people = data.users.filter(x => !x.system), chosen = new Set(g.members);
+    const chips = people.map(x => h('label', { class: 'chip', style: 'cursor:pointer' }, h('input', { type: 'checkbox', checked: chosen.has(x.name), onchange: e => { e.target.checked ? chosen.add(x.name) : chosen.delete(x.name); } }), ' ' + x.name));
+    const d = dialog('Gruppe ' + g.name, h('div', { class: 'stack' }, h('div', { class: 'hint' }, 'Wer gehört zu dieser Gruppe? Mitglieder bekommen die Rechte, die die Gruppe auf Dateien oder Programme hat.'), h('div', { class: 'chips' }, ...(chips.length ? chips : [h('span', { class: 'hint' }, 'Es gibt noch keine Benutzer.')]))),
+      [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn blue', onclick: async () => { try { await api('/api/groups/members', { name: g.name, members: [...chosen] }); toast('Gespeichert.', 'ok'); d.close(); load(); } catch (e) { fail(e); } } }, 'Speichern')]);
   }
   function newUser() {
     const name = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'zum Beispiel anna' }), pw = h('input', { type: 'password', autocomplete: 'new-password' }), com = h('input', { type: 'text', placeholder: 'zum Beispiel Anna Müller (freiwillig)' });
@@ -18360,12 +18622,38 @@ function ViewUsers(root) {
     }
     drawG();
     const delHome = h('input', { type: 'checkbox' });
+    const sec = (title, ...kids) => h('details', { class: 'fold' }, h('summary', null, title), h('div', { class: 'stack', style: 'gap:10px;padding:8px 0 4px' }, ...kids));
+    const secBox = h('div', { class: 'hint' }, 'Wird geladen …'), keyBox = h('div', { class: 'hint' }, 'Wird geladen …');
+    const lockedPol = self || u.uid === 0;
+    async function loadSec() {
+      let r; try { r = await api('/api/users/sec?name=' + encodeURIComponent(u.name)); } catch (e) { secBox.textContent = keyBox.textContent = e.message; return; }
+      const mx = h('select', { 'aria-label': 'Passwort läuft ab nach', disabled: lockedPol }, ...[[0, 'nie'], [30, '30 Tagen'], [60, '60 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, t]) => h('option', { value: v, selected: v === r.pw_max }, t)));
+      const ex = h('input', { type: 'date', value: r.expire || '', 'aria-label': 'Konto läuft ab am', disabled: lockedPol });
+      const panelR = rocker(r.panel_ok, async on => { await api('/api/users/panel', { name: u.name, allow: on }); toast(on ? 'Darf das Panel benutzen.' : 'Panel-Zugang gesperrt.', 'ok'); }, 'Zugang zum ServerPanel');
+      if (self) panelR.disabled = true;
+      secBox.className = 'stack'; secBox.style.gap = '10px';
+      secBox.replaceChildren(
+        h('div', { class: 'hint' }, (r.pw_age == null ? 'Passwort-Alter unbekannt' : 'Passwort zuletzt geändert vor ' + r.pw_age + ' Tagen') + ' · ' + (r.last ? 'zuletzt am Server angemeldet: ' + r.last : 'noch nie am Server angemeldet')),
+        h('div', { class: 'row' }, panelR, h('div', null, h('div', { class: 'nm' }, 'Darf das ServerPanel benutzen'), h('div', { class: 'hint' }, 'Aus: Das Linux-Konto bleibt, nur die Anmeldung hier im Panel ist gesperrt.'))),
+        h('label', { class: 'field' }, h('span', null, 'Passwort muss neu gesetzt werden nach'), mx), h('label', { class: 'field' }, h('span', null, 'Konto läuft ab am (leer = nie)'), ex),
+        lockedPol ? h('div', { class: 'hint' }, 'Für root und dich selbst ist das gesperrt, damit du dich nicht aussperrst.') : h('div', null, h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { await api('/api/users/policy', { name: u.name, max_days: +mx.value, expire: ex.value }); toast('Gespeichert.', 'ok'); } catch (e) { fail(e); } }) }, 'Speichern')));
+      const area = h('textarea', { rows: 3, spellcheck: 'false', placeholder: 'ssh-ed25519 AAAA… mein-laptop', 'aria-label': 'Öffentlicher SSH-Schlüssel', style: 'font-family:var(--mono,monospace)' });
+      keyBox.className = 'stack'; keyBox.style.gap = '10px';
+      keyBox.replaceChildren(
+        h('div', { class: 'hint' }, 'Mit einem Schlüssel meldet sich ein Gerät per SSH ohne Passwort an. Füge nur den öffentlichen Teil ein (Datei mit .pub, beginnt mit ssh-ed25519 oder ssh-rsa), niemals den privaten.'),
+        ...(r.keys_err ? [h('div', { class: 'notice warn' }, r.keys_err)] : []),
+        ...(r.keys.length ? r.keys.map(k => h('div', { class: 'li' }, h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'nm' }, k.type + (k.comment ? ' · ' + k.comment : '')), h('div', { class: 'hint', style: 'word-break:break-all' }, k.fp)),
+          h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Schlüssel entfernen?', 'Das Gerät mit diesem Schlüssel kommt danach nicht mehr ohne Passwort herein.', 'Entfernen')) return; try { await api('/api/users/key/del', { name: u.name, fp: k.fp }); toast('Entfernt.', 'ok'); loadSec(); } catch (e) { fail(e); } }) }, 'Entfernen'))) : [h('div', { class: 'hint' }, 'Noch kein Schlüssel eingetragen.')]),
+        area, h('div', null, h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { await api('/api/users/key/add', { name: u.name, key: area.value }); area.value = ''; toast('Schlüssel hinzugefügt.', 'ok'); loadSec(); } catch (e) { fail(e); } }) }, 'Schlüssel hinzufügen')));
+    }
+    loadSec();
     const d = dialog(u.name, h('div', { class: 'stack' },
       h('div', { class: 'hint' }, 'Benutzer-Nr. ' + u.uid + ', Home-Ordner ' + u.home + ', Programm ' + u.shell),
       h('div', { class: 'row' }, sudoR, h('div', null, h('div', { class: 'nm' }, 'Administrator'), h('div', { class: 'hint' }, self ? 'Du kannst dir die Rechte nicht selbst wegnehmen.' : 'Darf alles auf dem Server verwalten.'))),
       h('div', { class: 'row' }, lockR, h('div', null, h('div', { class: 'nm' }, 'Konto gesperrt'), h('div', { class: 'hint' }, 'Ein gesperrter Benutzer kann sich nicht mehr anmelden.'))),
       h('div', null, h('div', { class: 'nm', style: 'margin-bottom:8px' }, 'Passwort ändern'), h('div', { class: 'row' }, pw, h('button', { class: 'btn blue sm', onclick: async () => { try { await api('/api/users/password', { name: u.name, password: pw.value }); toast('Passwort geändert.', 'ok'); pw.value = ''; } catch (e) { fail(e); } } }, 'Ändern'))),
       h('div', null, h('div', { class: 'nm', style: 'margin-bottom:8px' }, 'Gruppen'), gbox, h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn blue sm', onclick: async () => { const hidden = u.groups.filter(g => !data.groups.some(x => x.name === g && (!x.system || allG || common.includes(x.name)))); try { await api('/api/users/groups', { name: u.name, groups: [...checked, ...hidden] }); toast('Gruppen gespeichert.', 'ok'); load(); } catch (e) { fail(e); } } }, 'Gruppen speichern'), h('button', { class: 'btn lnk', onclick: () => { allG = !allG; drawG(); } }, 'Alle Gruppen zeigen oder verbergen'))),
+      sec('Sicherheit und Anmeldung', secBox), sec('SSH-Schlüssel (Anmeldung ohne Passwort)', keyBox),
       u.uid >= 1000 && !self ? h('div', { class: 'notice bad' }, h('div', { class: 'nm', style: 'margin-bottom:8px' }, 'Benutzer löschen'), h('label', { class: 'ck' }, delHome, 'Auch den Home-Ordner mit allen Dateien löschen'), h('div', { class: 'sp' }), h('button', { class: 'btn stop sm', onclick: async () => { if (await confirmBox('Benutzer löschen?', 'Der Benutzer „' + u.name + '“ wird gelöscht' + (delHome.checked ? ' – samt allen seinen Dateien.' : '. Seine Dateien bleiben liegen.'), 'Endgültig löschen')) { try { await api('/api/users/delete', { name: u.name, remove_home: delHome.checked }); toast('Benutzer gelöscht.'); d.close(); load(); } catch (e) { fail(e); } } } }, 'Benutzer löschen')) : null), []);
   }
   load();
