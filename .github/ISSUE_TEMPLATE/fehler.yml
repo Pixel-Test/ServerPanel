@@ -1,0 +1,36 @@
+name: Fehler melden
+description: Etwas funktioniert nicht oder sieht kaputt aus.
+title: "[Fehler] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Danke fürs Melden! Bitte keine Passwörter, Tokens oder echte Adressen in Texte oder Bilder schreiben.
+  - type: textarea
+    id: was
+    attributes:
+      label: Was ist passiert?
+      description: Beschreibe kurz, was du gemacht hast und was stattdessen passiert ist.
+    validations:
+      required: true
+  - type: textarea
+    id: erwartet
+    attributes:
+      label: Was hast du erwartet?
+  - type: input
+    id: version
+    attributes:
+      label: ServerPanel-Version
+      description: Steht links unten im Panel, zum Beispiel 1.2-8d9c873a.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Zum Beispiel Debian 12 oder Ubuntu 24.04, Raspberry Pi, Mini-PC.
+  - type: textarea
+    id: log
+    attributes:
+      label: Protokoll oder Bildschirmfoto (optional)
+      description: Zu finden unter Server, Meldungen. Bitte vorher private Daten entfernen.

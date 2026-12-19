@@ -4,6 +4,7 @@
 
 <br>
 
+![Release](https://img.shields.io/github/v/release/Pixel-Test/ServerPanel?color=FF7B35&label=Release)
 ![Python 3](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
 ![Keine Abhängigkeiten](https://img.shields.io/badge/Abh%C3%A4ngigkeiten-keine-2BC46F)
 ![Debian und Ubuntu](https://img.shields.io/badge/Debian%20%2F%20Ubuntu-A81D33?logo=debian&logoColor=white)
@@ -12,7 +13,7 @@
 
 **Backup, Festplatten, NAS, Spiele-Server und Webseiten auf einen Blick: ein Web-Panel für deinen Linux-Heimserver, einfach, verständlich, in einer einzigen Datei.**
 
-[Schnellstart](#schnellstart) · [Funktionen](#was-es-kann) · [Bilder](#bilder) · [Sicherheit](#sicherheit) · [Installieren](#installieren)
+[Schnellstart](#schnellstart) · [Funktionen](#was-es-kann) · [Bilder](#bilder) · [Sicherheit](#sicherheit) · [Installieren](#installieren) · [Änderungen](CHANGELOG.md)
 
 <br>
 
@@ -69,7 +70,11 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 <td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Konsole</sub></td>
+<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Kennzahlen</sub></td>
+<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Webseiten"><br><sub><b>Webseiten</b> mit Tunnel und HTTPS</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> mit Spiegel und Freigaben</sub></td>
 <td width="50%"><img src="screenshots/fenster-hell.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
 </tr>
 </table>
@@ -145,6 +150,12 @@ Du meldest dich mit **Benutzername und Passwort eines normalen Linux-Benutzers**
 - Neue Versionen werden vor der Installation per SHA-256-Prüfsumme kontrolliert.
 - Es meldet nur Benutzer an, die auf dem Server existieren. Administratoren dürfen alles, normale Benutzer weniger.
 - Das Projekt wurde sorgfältig getestet, aber nicht von Dritten geprüft. Mach vor größeren Eingriffen (Klonen, Formatieren) ein Backup.
+
+## Mitmachen und Hilfe
+
+- Fehler gefunden oder einen Wunsch? Bitte ein [Issue](https://github.com/Pixel-Test/ServerPanel/issues/new/choose) aufmachen, es gibt Vorlagen auf Deutsch.
+- Sicherheitslücken bitte **nicht** öffentlich melden, sondern wie in [SECURITY.md](SECURITY.md) beschrieben.
+- Was sich geändert hat, steht im [CHANGELOG](CHANGELOG.md).
 
 ## Für Entwickler
 

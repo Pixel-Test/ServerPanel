@@ -1,0 +1,20 @@
+name: Wunsch oder Idee
+description: Du wünschst dir eine neue Funktion oder eine Verbesserung.
+title: "[Wunsch] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idee
+    attributes:
+      label: Was wünschst du dir?
+      description: Beschreibe es so einfach wie möglich.
+    validations:
+      required: true
+  - type: textarea
+    id: warum
+    attributes:
+      label: Wofür brauchst du das?
+      description: Was möchtest du damit auf deinem Server erreichen?
+  - type: markdown
+    attributes:
+      value: ServerPanel soll einfach und zuverlässig bleiben. Nicht jeder Wunsch passt, aber jeder wird gelesen.
