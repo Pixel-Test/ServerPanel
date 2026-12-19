@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
-# ServerPanel installieren: lädt immer die NEUESTE Version aus dem Google-Drive-Ordner und richtet sie ein.
+# ServerPanel installieren: lädt immer die NEUESTE Version aus dem GitHub-Release, prüft die SHA-256-Prüfsumme
+# (Datei SHA256SUMS derselben Release) und richtet sie dann ein.
 #
-#   sudo bash install.sh
+#   curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
+#   (oder mit der Datei:)  sudo bash install.sh
+#
+# Das geht erst, wenn das GitHub-Repository öffentlich ist und eine Release existiert. Bis dahin
+# fällt das Skript auf den Google-Drive-Ordner zurück (ohne Prüfsumme, mit Warnung).
 #
 # Aktualisieren: denselben Befehl noch einmal ausführen (er nimmt wieder die neueste Version).
 # Deinstallieren: sudo python3 /usr/local/bin/serverpanel uninstall
 #
-# Andere Quelle (zum Beispiel ein eigener Drive-Ordner oder ein Test):
+# Andere Quelle (zum Beispiel ein Fork, ein eigener Drive-Ordner oder ein Test):
+#   sudo SP_REPO="besitzer/projekt" bash install.sh
 #   sudo SP_FOLDER="ORDNER-ID" bash install.sh
-#   sudo SP_URL="https://…/serverpanel.py" bash install.sh
+#   sudo SP_URL="https://…/serverpanel.py" SHA256="…" bash install.sh
 # Nur laden und prüfen, nichts einrichten:
 #   bash install.sh --nur-laden
 
-# Der Drive-Ordner, in dem die Versionen liegen (derselbe, den das ServerPanel für seine eigenen Updates benutzt)
+# Das GitHub-Repository, dessen neueste Release geladen wird
+REPO="Pixel-Test/ServerPanel"
+
+# Rückfall, solange es keine öffentliche Release gibt: der Drive-Ordner (ohne Prüfsumme)
 FOLDER_ID="1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4"
 
-# Optional: SHA-256 der Datei. Ist sie gesetzt, wird nur installiert, wenn sie passt.
-SHA256=""
+# Optional: SHA-256 fest vorgeben (zum Beispiel zusammen mit SP_URL). Ist sie gesetzt, wird nur installiert, wenn sie passt.
+SHA256="${SHA256:-}"
 
 set -u
 NUR_LADEN=0
@@ -46,9 +55,9 @@ TMP="$(mktemp -d)" || fehler "Kein temporärer Ordner möglich."
 trap 'rm -rf "$TMP"' EXIT
 DATEI="$TMP/serverpanel.py"
 
-# Python lädt: entweder eine feste Adresse (SP_URL) oder die neueste Datei „serverpanel….py“ im Drive-Ordner
+# Python lädt: entweder eine feste Adresse (SP_URL), die neueste GitHub-Release (mit Prüfsumme) oder, als Rückfall, die neueste Datei „serverpanel….py“ im Drive-Ordner
 info "Suche die neueste Version …"
-SP_FOLDER="${SP_FOLDER:-$FOLDER_ID}" python3 - "$DATEI" <<'PY'
+SP_REPO="${SP_REPO:-$REPO}" SP_FOLDER="${SP_FOLDER:-}" SP_DRIVE="$FOLDER_ID" python3 - "$DATEI" <<'PY'
 import hashlib, html, os, re, sys, urllib.request
 out = sys.argv[1]
 def get(url, limit=9 * 1024 * 1024):
@@ -67,37 +76,62 @@ def pruefen(data):
     return int(m.group(1)) if m and b"ServerPanel" in data and b"def serve(" in data else 0
 def fail(msg):
     print("FEHLER:" + msg); sys.exit(1)
+def github(repo):
+    """Neueste Release laden und gegen SHA256SUMS prüfen -> (Name, Daten)"""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}", repo):
+        fail("SP_REPO muss die Form besitzer/projekt haben.")
+    base = "https://github.com/" + repo + "/releases/latest/download/"
+    data = get(base + "serverpanel.py")
+    sums = get(base + "SHA256SUMS", 64 * 1024).decode("utf-8", "replace")
+    want = ""
+    for line in sums.splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]?(\S+)", line.strip())
+        if m and m.group(2) == "serverpanel.py":
+            want = m.group(1).lower()
+    if not want:
+        fail("In der GitHub-Release fehlt die Prüfsumme (SHA256SUMS). Es wird nichts installiert.")
+    if hashlib.sha256(data).hexdigest() != want:
+        fail("Die Prüfsumme der GitHub-Datei stimmt nicht. Es wird nichts installiert.")
+    return "GitHub-Release " + repo + ", Prüfsumme geprüft", data
+def drive(fid):
+    liste = os.environ.get("SP_LIST_URL", "https://drive.google.com/embeddedfolderview?id={}").format(fid)
+    dl = os.environ.get("SP_DL_URL", "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t")
+    seite = get(liste, 2 * 1024 * 1024).decode("utf-8", "replace")
+    dateien = [(m.group(1), html.unescape(m.group(2)).strip()) for m in re.finditer(r'id="entry-([A-Za-z0-9_-]{20,})".*?flip-entry-title">([^<]+)<', seite, re.S)]
+    dateien = [(i, n) for i, n in dateien if re.fullmatch(r"serverpanel[\w.\-]*\.py", n)][:8]
+    if not dateien:
+        fail("Im Drive-Ordner liegt keine Datei „serverpanel….py“, oder er ist nicht für „Jeder mit dem Link“ freigegeben.")
+    best, rel, name = None, 0, ""
+    for i, n in dateien:
+        try:
+            d = get(dl.format(i))
+        except OSError:
+            continue
+        r = pruefen(d)
+        if r > rel:
+            best, rel, name = d, r, n
+    if not best:
+        fail("Keine der Dateien im Ordner ist ein gültiges ServerPanel (oder der Download klappt nicht).")
+    return "Drive-Datei " + name + " (OHNE Prüfsumme der Quelle)", best
 try:
     url = os.environ.get("SP_URL")
     if url:
-        best = get(url)
-        if not pruefen(best):
-            fail("Die geladene Datei ist nicht das ServerPanel (oder unvollständig). Ist der Link für „Jeder mit dem Link“ freigegeben?")
-        name = url
+        name, best = "Adresse " + url, get(url)
+    elif os.environ.get("SP_FOLDER"):
+        name, best = drive(os.environ["SP_FOLDER"])
     else:
-        fid = os.environ["SP_FOLDER"]
-        liste = os.environ.get("SP_LIST_URL", "https://drive.google.com/embeddedfolderview?id={}").format(fid)
-        dl = os.environ.get("SP_DL_URL", "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t")
-        seite = get(liste, 2 * 1024 * 1024).decode("utf-8", "replace")
-        dateien = [(m.group(1), html.unescape(m.group(2)).strip()) for m in re.finditer(r'id="entry-([A-Za-z0-9_-]{20,})".*?flip-entry-title">([^<]+)<', seite, re.S)]
-        dateien = [(i, n) for i, n in dateien if re.fullmatch(r"serverpanel[\w.\-]*\.py", n)][:8]
-        if not dateien:
-            fail("Im Drive-Ordner liegt keine Datei „serverpanel….py“, oder er ist nicht für „Jeder mit dem Link“ freigegeben.")
-        best, rel, name = None, 0, ""
-        for i, n in dateien:
-            try:
-                d = get(dl.format(i))
-            except OSError:
-                continue
-            r = pruefen(d)
-            if r > rel:
-                best, rel, name = d, r, n
-        if not best:
-            fail("Keine der Dateien im Ordner ist ein gültiges ServerPanel (oder der Download klappt nicht).")
+        try:
+            name, best = github(os.environ["SP_REPO"])
+        except OSError as e:
+            print("HINWEIS: Keine GitHub-Release erreichbar (" + str(e)[:60] + "). Das Repository muss öffentlich sein und eine Release haben.")
+            print("HINWEIS: Rückfall auf den Google-Drive-Ordner, dort gibt es KEINE Prüfsumme.")
+            name, best = drive(os.environ["SP_DRIVE"])
+    if not pruefen(best):
+        fail("Die geladene Datei ist nicht das ServerPanel (oder unvollständig).")
     open(out, "wb").write(best)
     print("OK:" + name + " (Release " + str(pruefen(best)) + ")")
 except OSError as e:
-    fail("Der Download hat nicht geklappt (" + str(e)[:80] + "). Hast du Internet, und ist der Link freigegeben?")
+    fail("Der Download hat nicht geklappt (" + str(e)[:80] + "). Hast du Internet?")
 PY
 RC=$?
 if [ $RC -ne 0 ]; then
@@ -119,7 +153,7 @@ if [ "$NUR_LADEN" = 1 ]; then
 fi
 
 info "Richte ein …"
-python3 "$DATEI" || fehler "Die Einrichtung ist fehlgeschlagen."
+if (: </dev/tty) 2>/dev/null; then python3 "$DATEI" </dev/tty; else python3 "$DATEI"; fi || fehler "Die Einrichtung ist fehlgeschlagen."
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
