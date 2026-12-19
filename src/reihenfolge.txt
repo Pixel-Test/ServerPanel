@@ -16,6 +16,7 @@ py/luefter.py
 py/einstellungen_sichern.py
 py/selbstupdate.py
 py/netzwerk.py
+py/fernzugriff.py
 py/spiele/grundlagen.py
 py/spiele/downloads.py
 py/spiele/dateien.py
@@ -81,6 +82,7 @@ web/js/nas.js
 web/js/dienste.js
 web/js/festplatten.js
 web/js/netzwerk.js
+web/js/fernzugriff.js
 web/js/server.js
 web/js/anmeldung_rahmen.js
 web/js/webseiten_dateien.js
