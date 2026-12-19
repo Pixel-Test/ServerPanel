@@ -46,12 +46,14 @@
 .kvi{display:flex;justify-content:space-between;gap:14px;padding:6px 0;border-bottom:1px solid var(--line2);font-size:15px}
 .kvi span{color:var(--ink3)}.kvi b{text-align:right}
 details.fold{border:1px solid var(--line2);padding:6px 12px;background:var(--well)}
+.row+details.fold,.hint+details.fold,.well+details.fold{margin-top:10px}
 details.fold>summary{cursor:pointer;font-weight:600;font-size:15px;list-style:none;padding:4px 0}
 details.fold>summary::-webkit-details-marker{display:none}
 details.fold>summary::before{content:"▸ ";color:var(--ink3)}
 details.fold[open]>summary::before{content:"▾ "}
 .wrow{display:grid;grid-template-columns:110px 130px 1fr;gap:6px 12px;align-items:center;padding:6px 0;border-top:1px solid var(--line2)}
 @media (max-width:640px){.wrow{grid-template-columns:1fr}}
+.row+.hbar{margin-top:6px}
 .hbar{height:12px;background:var(--well);overflow:hidden;box-shadow:inset 0 1px 3px rgba(10,30,50,.18)}
 .hbar>i{display:block;height:100%;background:var(--ok);transition:width .4s}
 .hbar.warn>i{background:var(--warn)}.hbar.bad>i{background:var(--bad)}.hbar:not(.ok):not(.warn):not(.bad)>i{background:var(--ink3)}

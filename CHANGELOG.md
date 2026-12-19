@@ -2,6 +2,13 @@
 
 **Deutsch** zuerst, darunter jeweils *English*. Die fertigen Dateien gibt es unter [Releases](https://github.com/Pixel-Test/ServerPanel/releases). / German first, each followed by *English*. The finished files are under [Releases](https://github.com/Pixel-Test/ServerPanel/releases).
 
+## 1.2 (2026110195) – 19.12.2026
+
+- **Deutsch/English vollständig:** Alle Texte (auch Zahlen- und Satzvorlagen wie „Gespart: heute … insgesamt …“, Zeiten wie „vor 2 Std“, Festplatten-, Strom-, Backup-, NAS-, Webseiten-Meldungen) werden jetzt ganz übersetzt, nicht mehr halb. Neues Prüfwerkzeug `pruefen_sprache.py` findet jeden Text ohne Übersetzung.
+- Festplatten: Abstand zwischen „Jetzt prüfen“ und dem aufklappbaren Bereich; Abstand zwischen Zustandsbalken und Zeile darüber.
+- Alle Bilder (Banner, Screenshots, Social-Preview) sind jetzt Englisch, beide READMEs nutzen dieselben. Dabei gefundene Lücken („seit …“, „… laufen“, „Welten …“, „(fest)“, Zeiten) sind übersetzt.
+- *English:* **German/English complete:** all texts, including number and sentence templates, times such as "2 h ago" and disk, power, backup, NAS and website messages, are now fully translated instead of partly. New check tool `pruefen_sprache.py` finds every text without a translation. All pictures (banner, screenshots, social preview) are now English and shared by both READMEs. Disks: spacing between "Check now" and the fold, and between the health bar and the row above.
+
 ## 1.2 (2026110193) – 19.12.2026
 
 - **Deutsch und English:** Die Sprache wird bei der Installation gewählt (`install.sh` und erste Einrichtung, Standard Deutsch; vorgeben mit `--lang en` oder `SERVERPANEL_LANG=en`). Im Panel gibt es unter Server → „Sprache / Language“ einen Umschalter, der sofort wirkt und gespeichert wird. Übersetzt sind Oberfläche, Fehlermeldungen, Hinweise, „!“-Anleitungen, Telegram-Meldungen und die Ausgabe des Installers.

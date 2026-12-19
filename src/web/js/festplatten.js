@@ -232,7 +232,7 @@ function ViewDisks(root) {
       d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue', onclick: () => openClone() }, 'Auf neue Platte klonen …'))) : null,
       testBox(d),
-      h('div', { class: 'row wrap', style: 'margin-top:12px;gap:8px' },
+      h('div', { class: 'row wrap', style: 'margin:12px 0 10px;gap:8px' },
         act('Jetzt prüfen', 'blue', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
         d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
         h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')),

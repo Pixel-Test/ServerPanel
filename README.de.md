@@ -2,7 +2,7 @@
 
 **🇩🇪 Deutsch** | [🇬🇧 English](README.md)
 
-<img src="screenshots/banner.png" alt="ServerPanel – Dein Heimserver. Ein Bildschirm. Auf Deutsch." width="100%">
+<img src="screenshots/banner.png" alt="ServerPanel – Dein Heimserver. Ein Bildschirm. In deiner Sprache." width="100%">
 
 <br>
 
@@ -64,32 +64,32 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> mit Zeitplan und Wiederherstellen</sub></td>
-<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Festplatten"><br><sub><b>Festplatten</b>-Gesundheit verständlich erklärt</sub></td>
+<td width="50%"><img src="screenshots/window-backup.png" alt="Backup"><br><sub><b>Backup</b> mit Zeitplan und Wiederherstellen</sub></td>
+<td width="50%"><img src="screenshots/window-disks.png" alt="Festplatten"><br><sub><b>Festplatten</b>-Gesundheit verständlich erklärt</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Dienste"><br><sub><b>Dienste</b> starten, stoppen, Autostart</sub></td>
-<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
+<td width="50%"><img src="screenshots/window-services.png" alt="Dienste"><br><sub><b>Dienste</b> starten, stoppen, Autostart</sub></td>
+<td width="50%"><img src="screenshots/window-network.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Kennzahlen</sub></td>
-<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Webseiten"><br><sub><b>Webseiten</b> mit Tunnel und HTTPS</sub></td>
+<td width="50%"><img src="screenshots/window-games.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Kennzahlen</sub></td>
+<td width="50%"><img src="screenshots/window-websites.png" alt="Webseiten"><br><sub><b>Webseiten</b> mit Tunnel und HTTPS</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> mit Spiegel und Freigaben</sub></td>
-<td width="50%"><img src="screenshots/fenster-hell.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
+<td width="50%"><img src="screenshots/window-nas.png" alt="NAS"><br><sub><b>NAS</b> mit Spiegel und Freigaben</sub></td>
+<td width="50%"><img src="screenshots/window-light.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
 </tr>
 </table>
 
 <div align="center">
 
-<img src="screenshots/handys.png" alt="ServerPanel am Handy" width="900">
+<img src="screenshots/phones.png" alt="ServerPanel am Handy" width="900">
 
 <sub>Alles geht auch am Handy.</sub>
 
 </div>
 
-<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. ServerPanel ist noch jung und nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
+<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. Die Bilder zeigen die englische Oberfläche; das Panel sieht auf Deutsch genauso aus. ServerPanel ist noch jung und nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
 
 ## Installieren
 
@@ -173,6 +173,7 @@ src/web/              die Oberfläche (css/ und js/, eine Datei je Seite)
 - Die Dateien in `src/py/` sind Abschnitte eines Programms, keine einzelnen Module: Sie importieren sich nicht gegenseitig.
 - `python3 bauen.py` baut `serverpanel.py`.
 - `python3 neue_version.py` baut, erhöht die Release-Nummer und legt eine fertige Version in `versionen/` ab.
+- `python3 pruefen_sprache.py` prüft alle Texte in `src/` gegen die Übersetzungstabelle und listet jeden deutschen Text ohne englische Übersetzung (Exit-Code 1, wenn etwas fehlt; `--alle` zeigt alles). Nach jeder Textänderung ausführen. Für die JavaScript-Vorlagen braucht es `node` und `npm install acorn`. In `src/py/sprache_en.py` steht `{}` für beliebigen Text, `{#}` nur für eine Zahl mit optionaler Einheit.
 - `versionen/` enthält den aktuellen fertigen Build, `tools/` die Testskripte.
 - Die Programmtexte stehen im Code auf Deutsch. Das Englische kommt aus der Tabelle `src/py/sprache_en.py` (deutscher Text → englischer Text, `{}` steht für eingesetzte Werte); `src/py/sprache.py` (Server) und `src/web/js/sprache.js` (Browser) wenden sie an. Ein neuer sichtbarer Text braucht dort einen Eintrag.
 - Das Panel lässt sich zum Ausprobieren ohne Installation starten:

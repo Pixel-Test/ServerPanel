@@ -10,6 +10,8 @@
 !src/**
 !bauen.py
 !release.py
+!pruefen_sprache.py
+!pruefen_sprache_js.js
 !screenshots/*.jpg
 !screenshots/*.png
 !SECURITY.md

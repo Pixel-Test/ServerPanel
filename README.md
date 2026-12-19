@@ -2,7 +2,7 @@
 
 [🇩🇪 Deutsch](README.de.md) | **🇬🇧 English**
 
-<img src="screenshots/banner.png" alt="ServerPanel – your home server, one screen (screenshot of the German interface)" width="100%">
+<img src="screenshots/banner.png" alt="ServerPanel – Your home server. One screen. In your language." width="100%">
 
 <br>
 
@@ -19,7 +19,7 @@
 
 <br>
 
-<img src="screenshots/hero.png" alt="ServerPanel on PC and phone (German interface)" width="900">
+<img src="screenshots/hero.png" alt="ServerPanel on PC and phone " width="900">
 
 </div>
 
@@ -64,32 +64,32 @@ A home server should just run, without you having to be a Linux pro. ServerPanel
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> with schedule and restore</sub></td>
-<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Disks"><br><sub><b>Disk</b> health explained clearly</sub></td>
+<td width="50%"><img src="screenshots/window-backup.png" alt="Backup"><br><sub><b>Backup</b> with schedule and restore</sub></td>
+<td width="50%"><img src="screenshots/window-disks.png" alt="Disks"><br><sub><b>Disk</b> health explained clearly</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Services"><br><sub><b>Services:</b> start, stop, autostart</sub></td>
-<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Network"><br><sub><b>Network</b> with IP address and firewall</sub></td>
+<td width="50%"><img src="screenshots/window-services.png" alt="Services"><br><sub><b>Services:</b> start, stop, autostart</sub></td>
+<td width="50%"><img src="screenshots/window-network.png" alt="Network"><br><sub><b>Network</b> with IP address and firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Games"><br><sub><b>Games:</b> Minecraft server with key figures</sub></td>
-<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Websites"><br><sub><b>Websites</b> with tunnel and HTTPS</sub></td>
+<td width="50%"><img src="screenshots/window-games.png" alt="Games"><br><sub><b>Games:</b> Minecraft server with key figures</sub></td>
+<td width="50%"><img src="screenshots/window-websites.png" alt="Websites"><br><sub><b>Websites</b> with tunnel and HTTPS</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> with mirror and shares</sub></td>
-<td width="50%"><img src="screenshots/fenster-hell.png" alt="Light theme"><br><sub><b>Light or dark:</b> as you like it</sub></td>
+<td width="50%"><img src="screenshots/window-nas.png" alt="NAS"><br><sub><b>NAS</b> with mirror and shares</sub></td>
+<td width="50%"><img src="screenshots/window-light.png" alt="Light theme"><br><sub><b>Light or dark:</b> as you like it</sub></td>
 </tr>
 </table>
 
 <div align="center">
 
-<img src="screenshots/handys.png" alt="ServerPanel on the phone" width="900">
+<img src="screenshots/phones.png" alt="ServerPanel on the phone" width="900">
 
 <sub>Everything works on the phone too.</sub>
 
 </div>
 
-<sub>All pictures show sample data from a test environment, no real servers, names or addresses. The pictures show the German interface; the panel looks the same in English. ServerPanel is still young and has not been tested on every kind of hardware: please report bugs as an issue.</sub>
+<sub>All pictures show sample data from a test environment, no real servers, names or addresses. The pictures show the English interface; the panel looks the same in German. ServerPanel is still young and has not been tested on every kind of hardware: please report bugs as an issue.</sub>
 
 ## Install
 
@@ -172,7 +172,8 @@ src/web/              the interface (css/ and js/, one file per page)
 - Only change files in `src/`. The build script detects direct changes to `serverpanel.py` and aborts.
 - The files in `src/py/` are sections of one program, not separate modules: they do not import each other.
 - `python3 bauen.py` builds `serverpanel.py`.
-- The program's texts are German in the code. English comes from the table `src/py/sprache_en.py` (German text → English text, `{}` stands for inserted values); `src/py/sprache.py` (server) and `src/web/js/sprache.js` (browser) apply it. A new visible text needs an entry there.
+- The program's texts are German in the code. English comes from the table `src/py/sprache_en.py` (German text → English text, `{}` stands for inserted values); `src/py/sprache.py` (server) and `src/web/js/sprache.js` (browser) apply it. A new visible text needs an entry there. `{}` matches any text, `{#}` only a number with an optional unit.
+- `python3 pruefen_sprache.py` checks all texts in `src/` against that table and lists every German text without an English translation (exit code 1 if any; `--alle` shows everything). Run it after every change to texts. It needs `node` and `npm install acorn` for the JavaScript templates.
 - You can try the panel without installing it:
 
   ```bash
