@@ -6,6 +6,8 @@
 LANGS = ("de", "en")
 LANG_OVERRIDE = None                                     # nur beim Installieren/Kommandozeile: dort gibt es noch keine Einstellungen
 _tr_cache = {}
+_ANY = r"((?:(?![.!?] [A-ZÄÖÜ(\[]| · |\n)[\s\S])+?)"                           # Platzhalter {}: beliebiger Text, aber nicht über ein Satzende, " · " oder eine Zeile hinweg
+_NUM = r"([-+≈~]?\d[\d.,:]*(?:\s?(?:%|[A-Za-zµ°/]{1,6}))?)"      # Platzhalter {#}: eine Zahl, auch mit Einheit
 _tr_index = {}
 
 
@@ -18,19 +20,40 @@ def lang():
 def _tr_build():
     exact, pats = {}, []
     for k, v in EN.items():
-        if "{}" in k:
-            rx = re.compile("^" + "(.+?)".join(re.escape(p) for p in k.split("{}")) + "$", re.S)
-            pats.append((len(k.replace("{}", "")), rx, v))
+        if "{}" in k or "{#}" in k:                      # {} = beliebiger Text, {#} = nur eine Zahl (mit Einheit)
+            parts = re.split(r"(\{#?\})", k)
+            rx = re.compile("^" + "".join((_ANY if x == "{}" else _NUM) if x in ("{}", "{#}") else re.escape(x) for x in parts) + "$", re.S)
+            pats.append((len(re.sub(r"\{#?\}", "", k)), rx, v))
         else:
             exact[k] = v
     pats.sort(key=lambda p: -p[0])
     _tr_index["exact"], _tr_index["pats"] = exact, pats
+    # Bruchstücke: bekannte Wortgruppen (mit Leerzeichen oder auf ":" "–" endend) werden auch mitten in einem zusammengesetzten Text ersetzt
+    frags = sorted((k for k in exact if len(k) >= 6 and (" " in k or k[-1] in ":–")), key=len, reverse=True)
+    _tr_index["frag"] = re.compile(r"(?<![^\W_])(?:" + "|".join(re.escape(k) for k in frags) + r")(?![^\W_])") if frags else None
+
+
+def _tr_frag(core):
+    """Ersetzt bekannte Bruchstücke in einem Text mit eingesetzten Werten (Zahlen, Namen). Mitten im Satz wird der Anfangsbuchstabe klein."""
+    rx = _tr_index.get("frag")
+    if not rx:
+        return core
+
+    def sub(m):
+        t = _tr_index["exact"][m.group(0)]
+        i = m.start()
+        prev = core[i - 1] if i else ""
+        if prev and (prev.isdigit() or prev in "),%" or (prev == " " and i > 1 and (core[i - 2].isdigit() or core[i - 2] in "),%" or core[i - 2].isalpha()))) \
+                and len(t) > 1 and t[0].isupper() and t[1].islower() and not t.startswith("I "):
+            t = t[0].lower() + t[1:]
+        return t
+    return rx.sub(sub, core)
 
 
 def _tr_direct(core, depth):
     """Nur Tabelle: genauer Treffer oder Muster, sonst None."""
     r = _tr_index["exact"].get(core)
-    if r is None and depth < 3:
+    if r is None and depth < 6:
         for _, rx, v in _tr_index["pats"]:
             m = rx.match(core)
             if m:
@@ -41,6 +64,16 @@ def _tr_direct(core, depth):
     return r
 
 
+def _tr_dot(c, depth, direct):
+    f = _tr_direct if direct else _tr_core
+    t = f(c, depth)
+    if (t is None or t == c) and not re.search(r"[.!?]$", c):
+        t2 = f(c + ".", depth)
+        if t2 is not None and t2 != c + ".":
+            return re.sub(r"\.$", "", t2)
+    return t
+
+
 def _tr_core(core, depth=0):
     r = _tr_cache.get(core)
     if r is not None:
@@ -48,41 +81,46 @@ def _tr_core(core, depth=0):
     if not _tr_index:
         _tr_build()
     r = _tr_direct(core, depth)
-    if r is None and depth < 3:                           # zusammengesetzte Texte: Zeichen vorn, Teile an " · ", Satzenden, " + " und ", " einzeln übersetzen
+    if r is None and depth < 6:                           # zusammengesetzte Texte: Zeichen vorn, Teile an " · ", Satzenden, " + " und ", " einzeln übersetzen
         sym = re.match(r"^([ℹ⚠✓✗✔✖❗❌⚡🔒]\ufe0f?) ([\s\S]+)$", core)
         if sym:
             t = _tr_core(sym.group(2), depth + 1)
             if t != sym.group(2):
                 r = sym.group(1) + " " + t
-        for sep in ((" · ", "S", " + ", ", ") if r is None else ()):
+        for sep in (("S", " · ", " + ", ", ") if r is None else ()):
             if sep == "S":
-                ps = re.split(r"(?<=[.!?]) (?=[A-ZÄÖÜ(\[])", core)
+                sp = re.split(r"((?<=[.!?]) (?=[A-ZÄÖÜ(\[])| · )", core)
+                ps, sg = sp[0::2], sp[1::2] + [""]
                 if len(ps) < 2:
                     continue
                 out, i, anyt = [], 0, False
                 while i < len(ps):
                     took = False
                     for j in range(len(ps), i, -1):
-                        c = " ".join(ps[i:j])
-                        t = _tr_core(c, depth + 1) if j - i == 1 else _tr_direct(c, depth + 1)
+                        c = "".join(ps[k] + (sg[k] if k < j - 1 else "") for k in range(i, j))
+                        t = _tr_dot(c, depth + 1, j - i != 1)
                         if t is not None and t != c:
-                            out.append(t)
+                            out.append(t + (sg[j - 1] if j < len(ps) else ""))
                             i, took, anyt = j, True, True
                             break
                     if not took:
-                        out.append(ps[i])
+                        out.append(ps[i] + (sg[i] if i < len(ps) - 1 else ""))
                         i += 1
                 if anyt:
-                    r = " ".join(out)
+                    r = "".join(out)
                     break
                 continue
             parts = core.split(sep)
             if len(parts) < 2:
                 continue
-            tp = [_tr_core(x, depth + 1) for x in parts]
+            tp = [_tr_dot(x, depth + 1, False) for x in parts]
             if tp != parts:
                 r = sep.join(tp)
                 break
+    if r is None:
+        f = _tr_frag(core)
+        if f != core:
+            r = f
     if r is None and depth == 0 and "\n" in core:
         flat = re.sub(r"\s+", " ", core)                  # Text mit Zeilenumbrüchen: erst als ein Satz versuchen (so stehen die Schlüssel in der Tabelle), dann Zeile für Zeile
         r = _tr_core(flat, 1) if flat != core else None
@@ -92,6 +130,8 @@ def _tr_core(core, depth=0):
         r = "\n".join(_tr_core(norm_ws(z)) if z.strip() else z for z in core.split("\n"))
     if r is None:
         r = core
+    else:
+        r = re.sub(r"(\d) Std\b", r"\1 h", re.sub(r"(\d) Min\b", r"\1 min", r))
     if len(_tr_cache) > 20000:
         _tr_cache.clear()
     _tr_cache[core] = r

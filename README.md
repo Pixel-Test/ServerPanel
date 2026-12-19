@@ -172,7 +172,8 @@ src/web/              the interface (css/ and js/, one file per page)
 - Only change files in `src/`. The build script detects direct changes to `serverpanel.py` and aborts.
 - The files in `src/py/` are sections of one program, not separate modules: they do not import each other.
 - `python3 bauen.py` builds `serverpanel.py`.
-- The program's texts are German in the code. English comes from the table `src/py/sprache_en.py` (German text → English text, `{}` stands for inserted values); `src/py/sprache.py` (server) and `src/web/js/sprache.js` (browser) apply it. A new visible text needs an entry there.
+- The program's texts are German in the code. English comes from the table `src/py/sprache_en.py` (German text → English text, `{}` stands for inserted values); `src/py/sprache.py` (server) and `src/web/js/sprache.js` (browser) apply it. A new visible text needs an entry there. `{}` matches any text, `{#}` only a number with an optional unit.
+- `python3 pruefen_sprache.py` checks all texts in `src/` against that table and lists every German text without an English translation (exit code 1 if any; `--alle` shows everything). Run it after every change to texts. It needs `node` and `npm install acorn` for the JavaScript templates.
 - You can try the panel without installing it:
 
   ```bash

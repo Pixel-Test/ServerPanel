@@ -173,6 +173,7 @@ src/web/              die Oberfläche (css/ und js/, eine Datei je Seite)
 - Die Dateien in `src/py/` sind Abschnitte eines Programms, keine einzelnen Module: Sie importieren sich nicht gegenseitig.
 - `python3 bauen.py` baut `serverpanel.py`.
 - `python3 neue_version.py` baut, erhöht die Release-Nummer und legt eine fertige Version in `versionen/` ab.
+- `python3 pruefen_sprache.py` prüft alle Texte in `src/` gegen die Übersetzungstabelle und listet jeden deutschen Text ohne englische Übersetzung (Exit-Code 1, wenn etwas fehlt; `--alle` zeigt alles). Nach jeder Textänderung ausführen. Für die JavaScript-Vorlagen braucht es `node` und `npm install acorn`. In `src/py/sprache_en.py` steht `{}` für beliebigen Text, `{#}` nur für eine Zahl mit optionaler Einheit.
 - `versionen/` enthält den aktuellen fertigen Build, `tools/` die Testskripte.
 - Die Programmtexte stehen im Code auf Deutsch. Das Englische kommt aus der Tabelle `src/py/sprache_en.py` (deutscher Text → englischer Text, `{}` steht für eingesetzte Werte); `src/py/sprache.py` (Server) und `src/web/js/sprache.js` (Browser) wenden sie an. Ein neuer sichtbarer Text braucht dort einen Eintrag.
 - Das Panel lässt sich zum Ausprobieren ohne Installation starten:
