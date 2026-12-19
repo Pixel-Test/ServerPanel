@@ -188,7 +188,7 @@ def web_build(sites, tunnel=False):
         out += ["# Tunnel: nur von diesem Server selbst erreichbar (127.0.0.1)", "server {", f"    listen 127.0.0.1:{WT_PORT} default_server;", "    server_name _;", "    return 444;", "}", ""]
         for s in sites:
             if own or ext or s.get("quick"):
-                cf = own or s.get("quick")                                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
+                cf = wk_site_cf(s["id"]) or s.get("quick")                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
                 out += [f"# tunnel {s['id']}", "server {", f"    listen 127.0.0.1:{WT_PORT};", f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{s['id']}.access.log;", f"    error_log {WEB_LOGS}/sp-{s['id']}.error.log warn;",
                         "    set_real_ip_from 127.0.0.1;", "    real_ip_header CF-Connecting-IP;" if cf else "    real_ip_header X-Forwarded-For;"] + ([] if cf else ["    real_ip_recursive on;"]) + web_body(s) + ["}", ""]
     return web_v6_filter("\n".join(out) + "\n")
@@ -456,7 +456,8 @@ def web_view(s):
     return {"id": sid, "name": s["name"], "domains": s["domains"], "kind": s["kind"], "proxy_port": s.get("proxy_port") or 0, "listing": bool(s.get("listing")), "auth_user": (s.get("auth") or {}).get("user", "") if (s.get("auth") or {}).get("hash") else "",
             "https": bool(s.get("https")), "cert_end": web_cert_end(sid) if s.get("https") else 0, "https_possible": all(web_public_name(d) for d in s["domains"]), "size": size, "files": files, "urls": urls,
             "quick": {"on": bool(s.get("quick")), "active": bool(s.get("quick")) and wt_active(wt_qname(sid)), "url": wt_quick_url(sid) if s.get("quick") and wt_active(wt_qname(sid)) else ""},
-            "cf_hosts": [h_ for h_, sid_ in web_cfg()["cf"].get("hosts", {}).items() if sid_ == sid and h_ in s["domains"]],
+            "cf_hosts": [x["host"] for x in wk_hosts_of(sid) if x["kind"] == "tunnel" and x["host"] in s["domains"]],
+            "verb": [x for x in wk_hosts_of(sid) if x["host"] in s["domains"]],
             "has_prev": s["kind"] == "static" and os.path.isdir(web_pub(sid) + ".prev"),
             "has_index": os.path.exists(os.path.join(web_pub(sid), "index.html")) or os.path.exists(os.path.join(web_pub(sid), "index.htm")) if s["kind"] == "static" else True}
 

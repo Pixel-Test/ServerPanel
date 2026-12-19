@@ -171,6 +171,10 @@ ROUTES = {
     ("POST", "/api/web/tunnel_install"): (api_web_tunnel_install, "admin"),
     ("POST", "/api/web/tunnel_token"): (api_web_tunnel_token, "admin"),
     ("POST", "/api/web/quick"): (api_web_quick, "admin"),
+    ("POST", "/api/web/konto_add"): (api_web_konto_add, "admin"),
+    ("POST", "/api/web/konto_del"): (api_web_konto_del, "admin"),
+    ("POST", "/api/web/dns_connect"): (api_web_dns_connect, "admin"),
+    ("POST", "/api/web/dns_sync"): (api_web_dns_sync, "admin"),
     ("POST", "/api/web/tunnel_ext"): (api_web_tunnel_ext, "admin"),
     ("POST", "/api/web/tunnel_log"): (api_web_tunnel_log, "admin"),
     ("POST", "/api/games/install"): (api_games_install, "admin"),
@@ -396,6 +400,7 @@ def serve():
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()
+    threading.Thread(target=wk_dns_loop, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

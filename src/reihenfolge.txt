@@ -42,6 +42,7 @@ py/firewall/firewall.py
 py/firewall/ufw.py
 py/webseiten/webseiten.py
 py/webseiten/tunnel.py
+py/webseiten/konten.py
 py/webseiten/laender.py
 py/webseiten/dateien.py
 py/webseiten/herunterladen.py
@@ -87,5 +88,6 @@ web/js/fernzugriff.js
 web/js/server.js
 web/js/anmeldung_rahmen.js
 web/js/webseiten_dateien.js
+web/js/webseiten_konten.js
 web/js/spiele.js
 web/ende.html

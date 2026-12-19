@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110190                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110191                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -9721,7 +9721,8 @@ def spin_get(dev, default=0):
     """Ruhemodus-Einstellung dieser Platte in Minuten (-1 = Smart, 0 = aus). Gemerkt wird sie unter der stabilen Kennung."""
     sp = CFG.get("spindown", {})
     k = "id:" + disk_key(dev)
-    return int(sp[k]) if k in sp else int(sp.get(dev, default))
+    v = sp[k] if k in sp else sp.get(dev, default)
+    return int(v) if v is not None else None
 
 
 def spin_set(dev, m):
@@ -11136,7 +11137,7 @@ def web_build(sites, tunnel=False):
         out += ["# Tunnel: nur von diesem Server selbst erreichbar (127.0.0.1)", "server {", f"    listen 127.0.0.1:{WT_PORT} default_server;", "    server_name _;", "    return 444;", "}", ""]
         for s in sites:
             if own or ext or s.get("quick"):
-                cf = own or s.get("quick")                                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
+                cf = wk_site_cf(s["id"]) or s.get("quick")                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
                 out += [f"# tunnel {s['id']}", "server {", f"    listen 127.0.0.1:{WT_PORT};", f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{s['id']}.access.log;", f"    error_log {WEB_LOGS}/sp-{s['id']}.error.log warn;",
                         "    set_real_ip_from 127.0.0.1;", "    real_ip_header CF-Connecting-IP;" if cf else "    real_ip_header X-Forwarded-For;"] + ([] if cf else ["    real_ip_recursive on;"]) + web_body(s) + ["}", ""]
     return web_v6_filter("\n".join(out) + "\n")
@@ -11404,7 +11405,8 @@ def web_view(s):
     return {"id": sid, "name": s["name"], "domains": s["domains"], "kind": s["kind"], "proxy_port": s.get("proxy_port") or 0, "listing": bool(s.get("listing")), "auth_user": (s.get("auth") or {}).get("user", "") if (s.get("auth") or {}).get("hash") else "",
             "https": bool(s.get("https")), "cert_end": web_cert_end(sid) if s.get("https") else 0, "https_possible": all(web_public_name(d) for d in s["domains"]), "size": size, "files": files, "urls": urls,
             "quick": {"on": bool(s.get("quick")), "active": bool(s.get("quick")) and wt_active(wt_qname(sid)), "url": wt_quick_url(sid) if s.get("quick") and wt_active(wt_qname(sid)) else ""},
-            "cf_hosts": [h_ for h_, sid_ in web_cfg()["cf"].get("hosts", {}).items() if sid_ == sid and h_ in s["domains"]],
+            "cf_hosts": [x["host"] for x in wk_hosts_of(sid) if x["kind"] == "tunnel" and x["host"] in s["domains"]],
+            "verb": [x for x in wk_hosts_of(sid) if x["host"] in s["domains"]],
             "has_prev": s["kind"] == "static" and os.path.isdir(web_pub(sid) + ".prev"),
             "has_index": os.path.exists(os.path.join(web_pub(sid), "index.html")) or os.path.exists(os.path.join(web_pub(sid), "index.htm")) if s["kind"] == "static" else True}
 
@@ -11608,7 +11610,7 @@ def api_web_firewall(req):
 
 
 # Datei: py/webseiten/tunnel.py
-# Webseiten, Tunnel (Cloudflare): Seiten ohne Portfreigabe im Router erreichbar machen.
+# Webseiten, Tunnel und Konten: Seiten ohne Portfreigabe im Router erreichbar machen. Mehrere Anbieter-Konten, je Konto eigener Schlüssel und eigener Dienst.
 
 # ---- Tunnel (Cloudflare): Webseiten erreichbar machen, ohne im Router Ports freizugeben
 WT_BIN = "/usr/local/bin/cloudflared"
@@ -11617,6 +11619,12 @@ WT_UNIT_DIR = "/etc/systemd/system"
 WT_PORT = 18081                                                      # nur auf 127.0.0.1: hier holt der Tunnel die Seiten ab
 WT_OWN = "serverpanel-tunnel"
 WT_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/_=\-]{60,3000}$")
+WK_DIR = "/etc/serverpanel/konten"                                   # Schlüssel und Dienst-Umgebungen neuer Konten (Ordner 0700, Dateien 0600, nur root)
+CF_TOKEN_FILE = "/etc/serverpanel-cf.token"                          # das erste Konto („alt“) behält seine bisherigen Dateien
+CF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{20,80}$")
+WK_KID_RE = re.compile(r"^(alt|[a-z0-9]{4,12})$")
+WK_PROV = {"cloudflare": ("Cloudflare", "tunnel"), "ngrok": ("ngrok", "tunnel"), "tailscale": ("Tailscale", "tunnel"),
+           "ionos": ("IONOS", "dns"), "godaddy": ("GoDaddy", "dns"), "strato": ("Strato", "dns")}
 WT_URL_RE = re.compile(r"https://([a-z0-9][a-z0-9\-]{3,60})\.trycloudflare\.com")
 
 
@@ -11624,21 +11632,8 @@ def wt_bin():
     return WT_BIN if os.path.exists(WT_BIN) else (shutil.which("cloudflared") or "")
 
 
-def wt_own_set():
-    return os.path.exists(WT_ENV)
-
-
 def wt_qname(sid):
     return f"serverpanel-qtunnel-{sid}"
-
-
-def wt_unit_text(desc, execstart, env=False):
-    L = ["[Unit]", f"Description={desc}", "After=network-online.target", "Wants=network-online.target", "", "[Service]", "DynamicUser=yes", "Environment=HOME=/tmp"]
-    if env:
-        L.append(f"EnvironmentFile={WT_ENV}")
-    L += [f"ExecStart={execstart}", "Restart=on-failure", "RestartSec=5", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelTunables=yes",
-          "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK", "CapabilityBoundingSet=", "SystemCallArchitectures=native", "MemoryMax=300M", "", "[Install]", "WantedBy=multi-user.target", ""]
-    return "\n".join(L)
 
 
 def wt_write_unit(name, text):
@@ -11657,10 +11652,6 @@ def wt_remove_unit(name):
     run(["systemctl", "daemon-reload"], timeout=30)
 
 
-def wt_exec_own():
-    return f"{wt_bin()} tunnel --no-autoupdate --metrics 127.0.0.1:0 run"
-
-
 def wt_exec_quick(s):
     return f"{wt_bin()} tunnel --no-autoupdate --metrics 127.0.0.1:0 --url http://127.0.0.1:{WT_PORT} --http-host-header {s['domains'][0]}"
 
@@ -11674,41 +11665,6 @@ def wt_quick_url(sid):
     hits = WT_URL_RE.findall(out or "")
     hits = [h_ for h_ in hits if h_ != "api"]
     return f"https://{hits[-1]}.trycloudflare.com" if hits else ""
-
-
-def wt_wanted(sites):
-    return wt_own_set() or web_cfg()["tunnel_ext"] or any(s.get("quick") for s in sites)
-
-
-def wt_sync():
-    """Tunnel starten oder anhalten, je nachdem, ob Webseiten an sind."""
-    c = web_cfg()
-    on = c["enabled"] and bool(wt_bin())
-    if wt_own_set():
-        try:
-            wt_write_unit(WT_OWN, wt_unit_text("ServerPanel Tunnel", wt_exec_own(), True))
-        except OSError:
-            pass
-        run(["systemctl", "enable", "--now", WT_OWN + ".service"] if on else ["systemctl", "disable", "--now", WT_OWN + ".service"], timeout=60)
-    for s in c["sites"].values():
-        if s.get("quick"):
-            try:
-                wt_write_unit(wt_qname(s["id"]), wt_unit_text("ServerPanel Schnelltunnel " + s["id"], wt_exec_quick(s)))
-            except OSError:
-                pass
-            run(["systemctl", "enable", "--now", wt_qname(s["id"]) + ".service"] if on else ["systemctl", "disable", "--now", wt_qname(s["id"]) + ".service"], timeout=60)
-
-
-def wt_view():
-    b = wt_bin()
-    ver = ""
-    if b:
-        rc, out, err = run([b, "--version"], timeout=10)
-        m = re.search(r"version\s+(\S+)", out or "")
-        ver = m.group(1) if m else ""
-    c = web_cfg()
-    hosts = [{"host": h_, "site": sid_, "name": c["sites"][sid_]["name"]} for h_, sid_ in (c["cf"].get("hosts") or {}).items() if sid_ in c["sites"] and h_ in c["sites"][sid_]["domains"]]
-    return {"installed": bool(b), "version": ver, "ext": c["tunnel_ext"], "hosts": hosts, "cf_token": bool(wt_cf_saved()), "own": {"set": wt_own_set(), "active": wt_own_set() and wt_active(WT_OWN)}, "port": WT_PORT}
 
 
 def api_web_tunnel_install(req):
@@ -11748,29 +11704,6 @@ def api_web_tunnel_install(req):
     return {"ok": True}
 
 
-def wt_install_token(tok):
-    """Schlüssel speichern (nur für root lesbar), nginx-Abholstelle anlegen, Tunnel-Dienst starten."""
-    old = _read(WT_ENV, None) if os.path.exists(WT_ENV) else None
-    fd = os.open(WT_ENV, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(f"TUNNEL_TOKEN={tok}\n")
-    os.chmod(WT_ENV, 0o600)
-    try:
-        web_apply()
-    except ApiError:
-        if old is None:
-            os.remove(WT_ENV)
-        else:
-            with open(WT_ENV, "w") as f:
-                f.write(old)
-        raise
-    wt_write_unit(WT_OWN, wt_unit_text("ServerPanel Tunnel", wt_exec_own(), True))
-    rc, out, err = run(["systemctl", "enable", "--now", WT_OWN + ".service"], timeout=60)
-    run(["systemctl", "restart", WT_OWN + ".service"], timeout=60)
-    if rc != 0:
-        raise ApiError("Der Tunnel lässt sich nicht starten: " + (err or out).strip()[-200:])
-
-
 CF_API = "https://api.cloudflare.com/client/v4"
 
 
@@ -11797,179 +11730,6 @@ def wt_cf(method, path, token, body=None, what=""):
             raise ApiError((f"{what}: " if what else "") + f"Cloudflare erkennt den eingefügten Text nicht als API-Token (er hat {len(token)} Zeichen, ein Token hat meist 40). Kopiere beim Erstellen den langen „Token“-Wert aus dem grünen Feld ohne Leerzeichen, nicht die Token-ID oder Konto-ID.")
         raise ApiError((f"{what}: " if what else "") + "Cloudflare meldet: " + (msg or "Anfrage abgelehnt") + (" (Hat der Token die Rechte „Argo Tunnel (Legacy)“ (oder „Cloudflare One Connectors“) mit Edit sowie DNS · Edit und Zone · Read?)" if "uthenticat" in msg or "ermission" in msg else ""))
     return j.get("result")
-
-
-CF_TOKEN_FILE = "/etc/serverpanel-cf.token"
-CF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{20,80}$")
-
-
-def wt_cf_saved():
-    try:
-        t = open(CF_TOKEN_FILE).read().strip()
-    except OSError:
-        return ""
-    return t if CF_TOKEN_RE.match(t) else ""
-
-
-def wt_cf_store(tok):
-    fd = os.open(CF_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(tok + "\n")
-    os.chmod(CF_TOKEN_FILE, 0o600)
-
-
-def api_web_cf_token(req):
-    """Cloudflare-Token für alle Webseiten speichern (nur für root lesbar). Leer = vergessen."""
-    web_need_enabled()
-    tok = str(req.body.get("token") or "").strip()
-    if not tok:
-        try:
-            os.remove(CF_TOKEN_FILE)
-        except OSError:
-            pass
-        audit(req.user, "Webseiten: gespeicherter Cloudflare-Token gelöscht")
-        return {"ok": True, "zones": []}
-    if not CF_TOKEN_RE.match(tok):
-        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Token aus (Buchstaben, Ziffern, - und _).")
-    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Token prüfen") or []
-    wt_cf_store(tok)
-    audit(req.user, "Webseiten: Cloudflare-Token gespeichert")
-    return {"ok": True, "zones": [str(z.get("name")) for z in zones]}
-
-
-def api_web_cf_zones(req):
-    web_need_enabled()
-    tok = wt_cf_saved()
-    if not tok:
-        raise ApiError("Es ist noch kein Cloudflare-Token gespeichert.")
-    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Domains lesen") or []
-    return {"zones": [str(z.get("name")) for z in zones]}
-
-
-def api_web_cf_connect(req):
-    """Domain mit einem Klick über Cloudflare an die Webseite binden: Tunnel anlegen, Adresse eintragen, DNS setzen, Tunnel starten."""
-    web_need_enabled()
-    b = req.body
-    given = str(b.get("token") or "").strip()
-    tok = given or wt_cf_saved()
-    if not tok:
-        raise ApiError("Bitte den Cloudflare-API-Token einfügen.")
-    if not CF_TOKEN_RE.match(tok):
-        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Schlüssel aus (Buchstaben, Ziffern, - und _).")
-    host = web_domain_clean(b.get("hostname"))
-    if not web_public_name(host):
-        raise ApiError("Bitte eine Adresse deiner Domain angeben, zum Beispiel www.meine-seite.de.")
-    if not wt_bin():
-        raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
-    with WEB_LOCK:
-        s = dict(web_site(b.get("id")))
-        sites = dict(web_cfg()["sites"])
-        for o in sites.values():
-            if o["id"] != s["id"] and host in o["domains"]:
-                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
-        zones = wt_cf("GET", "/zones?per_page=50", tok, what="Schritt 1 von 5 (Domain suchen)") or []
-        fit = [z for z in zones if host == z.get("name") or host.endswith("." + str(z.get("name")))]
-        if not fit:
-            raise ApiError(f"Die Domain „{host}“ wurde in diesem Cloudflare-Konto nicht gefunden. Prüfe: Liegt die Domain bei Cloudflare, und darf der Token „Zone: Lesen“ für sie (Zonen-Ressource „Alle Zonen“ oder genau diese Domain)?" + (f" Gefundene Domains: {', '.join(str(z.get('name')) for z in zones[:5])}." if zones else " Der Token sieht gar keine Domains."))
-        zone = max(fit, key=lambda z: len(z["name"]))
-        if zone.get("status") not in (None, "active"):
-            raise ApiError(f"Die Domain „{zone['name']}“ ist bei Cloudflare noch nicht aktiv (Status „{zone.get('status')}“). Stelle zuerst bei deinem Domain-Anbieter die Nameserver auf die von Cloudflare um und warte, bis Cloudflare „Aktiv“ anzeigt.")
-        acc = (zone.get("account") or {}).get("id")
-        if not acc:
-            raise ApiError("Cloudflare hat die Konto-Kennung nicht geliefert.")
-        known = web_cfg()["cf"]
-        reuse = bool(known.get("tunnel")) and known.get("account") == acc and wt_own_set()
-        created, tid, tunnel_token = False, known.get("tunnel") if reuse else "", ""
-        try:
-            if reuse:
-                cfg_ = wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, what="Schritt 2 von 5 (Tunnel lesen)") or {}
-                ing = [dict(i, service=f"http://127.0.0.1:{WT_PORT}") for i in ((cfg_.get("config") or {}).get("ingress") or []) if i.get("hostname") and i.get("hostname") != host]
-            else:
-                t = wt_cf("POST", f"/accounts/{acc}/cfd_tunnel", tok, {"name": "serverpanel-" + re.sub(r"[^a-z0-9]+", "-", host)[:40] + "-" + secrets.token_hex(2), "config_src": "cloudflare"}, what="Schritt 2 von 5 (Tunnel anlegen)")
-                tid, created = t["id"], True
-                tunnel_token = t.get("token") or wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/token", tok, what="Schritt 2 von 5 (Tunnel-Schlüssel holen)")
-                ing = []
-            wt_cf("PUT", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, {"config": {"ingress": ing + [{"hostname": host, "service": f"http://127.0.0.1:{WT_PORT}"}, {"service": "http_status:404"}]}}, what="Schritt 3 von 5 (Adresse im Tunnel eintragen)")
-            have = wt_cf("GET", f"/zones/{zone['id']}/dns_records?name={host}&per_page=10", tok, what="Schritt 4 von 5 (DNS prüfen)") or []
-            rec = {"type": "CNAME", "name": host, "content": f"{tid}.cfargotunnel.com", "proxied": True, "comment": "ServerPanel"}
-            clash = [r for r in have if r.get("type") != "CNAME"]
-            if clash:
-                raise ApiError(f"Bei Cloudflare gibt es für „{host}“ schon einen {clash[0].get('type')}-Eintrag. Lösche ihn dort oder nimm eine andere Adresse.")
-            if have:
-                wt_cf("PUT", f"/zones/{zone['id']}/dns_records/{have[0]['id']}", tok, rec, what="Schritt 4 von 5 (DNS ändern)")
-            else:
-                wt_cf("POST", f"/zones/{zone['id']}/dns_records", tok, rec, what="Schritt 4 von 5 (DNS eintragen)")
-        except Exception:
-            if created:
-                try:
-                    wt_cf("DELETE", f"/accounts/{acc}/cfd_tunnel/{tid}", tok)
-                except ApiError:
-                    pass
-            raise
-        if host not in s["domains"]:
-            if len(s["domains"]) >= 5:
-                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
-            s["domains"] = s["domains"] + [host]
-            s["https"] = False                                           # ein vorhandenes Zertifikat deckt die neue Adresse nicht ab
-        sites[s["id"]] = s
-        web_commit(sites)
-        if created:
-            wt_install_token(tunnel_token)
-        hosts = dict(known.get("hosts") or {}) if reuse else {}
-        hosts[host] = s["id"]
-        web_save(cf={"account": acc, "tunnel": tid, "hosts": hosts})
-        if given and b.get("remember") is True:                           # ein Token für alle Webseiten: merken, nur für root lesbar
-            wt_cf_store(given)
-    status = ""
-    for _ in range(12):                                                  # bis zu 24 Sekunden warten, bis sich der Tunnel bei Cloudflare meldet
-        try:
-            status = str((wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}", tok, what="Schritt 5 von 5 (Tunnel prüfen)") or {}).get("status") or "")
-        except ApiError:
-            break
-        if status == "healthy":
-            break
-        time.sleep(2)
-    audit(req.user, f"Webseiten: Domain {host} über Cloudflare mit „{s['name']}“ verbunden (Tunnel: {status or 'unbekannt'})")
-    return {"ok": True, "url": "https://" + host, "new_tunnel": created, "status": status, "healthy": status == "healthy", "log": wt_log(WT_OWN) if status != "healthy" else []}
-
-
-def api_web_tunnel_token(req):
-    """Eigener Tunnel mit dem Schlüssel aus dem Cloudflare-Konto. Leer = entfernen."""
-    web_need_enabled()
-    tok = str(req.body.get("token") or "").strip()
-    with WEB_LOCK:
-        if not tok:
-            wt_remove_unit(WT_OWN)
-            try:
-                os.remove(WT_ENV)
-            except OSError:
-                pass
-            web_save(cf={})
-            web_apply()
-            audit(req.user, "Webseiten: eigener Tunnel entfernt")
-            return {"ok": True}
-        if not wt_bin():
-            raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
-        if tok.lower().startswith(("cloudflared ", "sudo ")) or " " in tok:
-            m = re.search(r"(eyJ[A-Za-z0-9+/_=\-]{50,})", tok)
-            tok = m.group(1) if m else tok                              # Aus dem Installationsbefehl von Cloudflare den Schlüssel herausholen
-        if not WT_TOKEN_RE.match(tok):
-            raise ApiError("Das sieht nicht wie ein Tunnel-Schlüssel aus. Er beginnt mit „eyJ“ und ist sehr lang (aus dem Cloudflare-Konto kopieren).")
-        wt_install_token(tok)
-    audit(req.user, "Webseiten: eigener Tunnel eingerichtet")
-    return {"ok": True}
-
-
-def wt_log(name):
-    rc, out, err = run(["journalctl", "-u", name + ".service", "-n", "25", "--no-pager", "-o", "cat"], timeout=15)
-    return [re.sub(r"eyJ[A-Za-z0-9+/_=\-]{20,}", "…", x)[:240] for x in (out or "").splitlines()[-25:]]
-
-
-def api_web_tunnel_log(req):
-    web_need_enabled()
-    sid = str(req.body.get("id") or "")
-    name = wt_qname(web_site(sid)["id"]) if sid else WT_OWN
-    return {"lines": wt_log(name), "active": wt_active(name)}
 
 
 def api_web_tunnel_ext(req):
@@ -12015,6 +11775,746 @@ def api_web_quick(req):
     return {"ok": True}
 
 
+# Datei: py/webseiten/konten.py
+# Webseiten, Konten: mehrere Konten je Anbieter (Tunnel: Cloudflare, ngrok, Tailscale; Domain/DNS: IONOS, GoDaddy, Strato).
+# Jedes Konto hat seinen eigenen Schlüssel (nur root lesbar, wird nie angezeigt oder protokolliert) und, bei Tunneln, einen eigenen Dienst.
+
+# ---- Konten: Verwaltung
+def wk_migrate():
+    """Das bisherige einzelne Cloudflare-Konto wird zum Konto „alt“ (gleiche Dateien, gleicher Dienst: nichts geht kaputt)."""
+    with cfg_lock:
+        w = dict(CFG.get("web") or {})
+        k = dict(w.get("konten") or {})
+        cf = w.get("cf") if isinstance(w.get("cf"), dict) else {}
+        if "alt" in k or not (cf or os.path.exists(WT_ENV) or os.path.exists(CF_TOKEN_FILE)):
+            return
+        k["alt"] = {"prov": "cloudflare", "label": "Cloudflare", "hosts": dict(cf.get("hosts") or {}), "meta": {"account": cf.get("account") or "", "tunnel": cf.get("tunnel") or "", "manual": not cf.get("tunnel")}}
+        w["konten"], w["cf"] = k, {}
+        CFG["web"] = w
+        save_config()
+
+
+def wk_all():
+    wk_migrate()
+    with cfg_lock:
+        k = (CFG.get("web") or {}).get("konten")
+        return {a: dict(b) for a, b in k.items() if WK_KID_RE.match(str(a)) and isinstance(b, dict) and b.get("prov") in WK_PROV} if isinstance(k, dict) else {}
+
+
+def wk_get(kid):
+    r = wk_all().get(str(kid or ""))
+    if not r:
+        raise ApiError("Dieses Konto gibt es nicht.", 404)
+    r["id"] = str(kid)
+    return r
+
+
+def wk_kind(rec):
+    return WK_PROV[rec["prov"]][1]
+
+
+def wk_put(kid, rec):
+    with cfg_lock:
+        w = dict(CFG.get("web") or {})
+        k = dict(w.get("konten") or {})
+        k[kid] = {x: y for x, y in rec.items() if x != "id"}
+        w["konten"] = k
+        CFG["web"] = w
+        save_config()
+
+
+def wk_drop(kid):
+    with cfg_lock:
+        w = dict(CFG.get("web") or {})
+        k = dict(w.get("konten") or {})
+        k.pop(kid, None)
+        w["konten"] = k
+        CFG["web"] = w
+        save_config()
+
+
+def wk_unit(kid):
+    return WT_OWN if kid == "alt" else "serverpanel-tunnel-" + kid
+
+
+def wk_envf(kid):
+    return WT_ENV if kid == "alt" else f"{WK_DIR}/{kid}.env"
+
+
+def wk_tokf(kid):
+    return CF_TOKEN_FILE if kid == "alt" else f"{WK_DIR}/{kid}.token"
+
+
+def wk_write(path, text):
+    """Geheimnis speichern: Ordner nur für root, Datei 0600, keine Links."""
+    d = os.path.dirname(path)
+    if d == WK_DIR:
+        os.makedirs(WK_DIR, mode=0o700, exist_ok=True)
+        os.chmod(WK_DIR, 0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
+
+
+def wk_secret(kid):
+    try:
+        return open(wk_tokf(kid)).read().strip()
+    except OSError:
+        return ""
+
+
+def wk_rm_files(kid):
+    for p in (wk_envf(kid), wk_tokf(kid)):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def wk_tunnels():
+    return {a: b for a, b in wk_all().items() if wk_kind(b) == "tunnel"}
+
+
+def wt_own_set():
+    return any(os.path.exists(wk_envf(a)) for a in wk_tunnels())
+
+
+def wt_wanted(sites):
+    return wt_own_set() or web_cfg()["tunnel_ext"] or any(s.get("quick") for s in sites)
+
+
+def wk_site_cf(sid):
+    """Kommen die Besucher dieser Webseite über Cloudflare (dann steht die Besucher-IP im Cloudflare-Kopf)?"""
+    t = wk_tunnels()
+    cfk = [b for b in t.values() if b["prov"] == "cloudflare"]
+    own = any(sid in (b.get("hosts") or {}).values() for b in cfk)
+    manual = any((b.get("meta") or {}).get("manual") for b in cfk)
+    other = any(sid in (b.get("hosts") or {}).values() for b in t.values() if b["prov"] != "cloudflare")
+    return own or manual or (bool(cfk) and not other)
+
+
+def wk_hosts_of(sid):
+    res = []
+    for a, b in wk_all().items():
+        for h_, s_ in (b.get("hosts") or {}).items():
+            if s_ == sid:
+                res.append({"host": h_, "konto": a, "prov": b["prov"], "name": WK_PROV[b["prov"]][0], "label": b.get("label") or WK_PROV[b["prov"]][0], "kind": wk_kind(b)})
+    return res
+
+
+# ---- Dienste der Tunnel-Konten
+def wt_unit_text(desc, execstart, env="", extra=None):
+    L = ["[Unit]", f"Description={desc}", "After=network-online.target", "Wants=network-online.target", "", "[Service]", "DynamicUser=yes", "Environment=HOME=/tmp"]
+    if env:
+        L.append(f"EnvironmentFile={env}")
+    L += list(extra or [])
+    L += [f"ExecStart={execstart}", "Restart=on-failure", "RestartSec=5", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelTunables=yes",
+          "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK", "CapabilityBoundingSet=", "SystemCallArchitectures=native", "MemoryMax=300M", "", "[Install]", "WantedBy=multi-user.target", ""]
+    return "\n".join(L)
+
+
+def wk_prog(prov):
+    """Programm des Anbieters: Pfad, sonst leer."""
+    if prov == "cloudflare":
+        return wt_bin()
+    if prov == "ngrok":
+        return shutil.which("ngrok") or ""
+    if prov == "tailscale":
+        return (shutil.which("tailscale") or "") if shutil.which("tailscaled") else ""
+    return "x"
+
+
+def wk_unit_for(kid, rec):
+    """Dienstdatei eines Tunnel-Kontos. Gibt (Text, Umgebungs-Datei) zurück."""
+    p, m = rec["prov"], rec.get("meta") or {}
+    prog = wk_prog(p)
+    if p == "cloudflare":
+        return wt_unit_text("ServerPanel Tunnel (Cloudflare) " + kid, f"{prog} tunnel --no-autoupdate --metrics 127.0.0.1:0 run", wk_envf(kid))
+    if p == "ngrok":
+        return wt_unit_text("ServerPanel Tunnel (ngrok) " + kid, f"{prog} http --url=https://{m['host']} --log=stdout 127.0.0.1:{WT_PORT}", wk_envf(kid))
+    tsd, name = shutil.which("tailscaled"), "serverpanel-ts-" + kid
+    sock = f"/run/{name}/ts.sock"
+    script = (f"{tsd} --tun=userspace-networking --state=/var/lib/{name}/ts.state --socket={sock} & sleep 4; "
+              f"{prog} --socket={sock} up --authkey=$$TS_AUTHKEY --hostname={m['hostname']} --accept-dns=false; {prog} --socket={sock} funnel --bg {WT_PORT}; wait")
+    return wt_unit_text("ServerPanel Tunnel (Tailscale) " + kid, "/bin/sh -c '" + script + "'", wk_envf(kid), [f"StateDirectory={name}", f"RuntimeDirectory={name}"])
+
+
+def wk_start(kid, rec, restart=False):
+    wt_write_unit(wk_unit(kid), wk_unit_for(kid, rec))
+    rc, out, err = run(["systemctl", "enable", "--now", wk_unit(kid) + ".service"], timeout=60)
+    if restart:
+        run(["systemctl", "restart", wk_unit(kid) + ".service"], timeout=60)
+    if rc != 0:
+        raise ApiError("Der Tunnel lässt sich nicht starten: " + (err or out).strip()[-200:])
+
+
+def wt_sync():
+    """Tunnel starten oder anhalten, je nachdem, ob Webseiten an sind."""
+    c = web_cfg()
+    for kid, rec in wk_tunnels().items():
+        on = c["enabled"] and bool(wk_prog(rec["prov"]))
+        if not os.path.exists(wk_envf(kid)):
+            continue
+        try:
+            wt_write_unit(wk_unit(kid), wk_unit_for(kid, rec))
+        except (OSError, KeyError):
+            pass
+        run(["systemctl", "enable", "--now", wk_unit(kid) + ".service"] if on else ["systemctl", "disable", "--now", wk_unit(kid) + ".service"], timeout=60)
+    on = c["enabled"] and bool(wt_bin())
+    for s in c["sites"].values():
+        if s.get("quick"):
+            try:
+                wt_write_unit(wt_qname(s["id"]), wt_unit_text("ServerPanel Schnelltunnel " + s["id"], wt_exec_quick(s)))
+            except OSError:
+                pass
+            run(["systemctl", "enable", "--now", wt_qname(s["id"]) + ".service"] if on else ["systemctl", "disable", "--now", wt_qname(s["id"]) + ".service"], timeout=60)
+
+
+def wk_install(kid, rec, envtext):
+    """Schlüssel für den Dienst speichern, nginx-Abholstelle anlegen, Dienst starten. Bei einem Fehler bleibt alles wie vorher."""
+    envp = wk_envf(kid)
+    old = _read(envp, None) if os.path.exists(envp) else None
+    wk_write(envp, envtext)
+    try:
+        web_apply()
+    except ApiError:
+        if old is None:
+            os.remove(envp)
+        else:
+            wk_write(envp, old)
+        raise
+    wk_start(kid, rec, restart=True)
+
+
+def wk_status(kid, rec):
+    if wk_kind(rec) == "tunnel":
+        return {"set": os.path.exists(wk_envf(kid)), "active": os.path.exists(wk_envf(kid)) and wt_active(wk_unit(kid))}
+    return {"set": True, "active": True}
+
+
+def wt_view():
+    b = wt_bin()
+    ver = ""
+    if b:
+        rc, out, err = run([b, "--version"], timeout=10)
+        m = re.search(r"version\s+(\S+)", out or "")
+        ver = m.group(1) if m else ""
+    c = web_cfg()
+    konten, hosts, any_active = [], [], False
+    for kid, rec in sorted(wk_all().items(), key=lambda x: (WK_PROV[x[1]["prov"]][1] != "tunnel", x[0])):
+        st = wk_status(kid, rec)
+        hs = [{"host": h_, "site": s_, "name": c["sites"][s_]["name"]} for h_, s_ in (rec.get("hosts") or {}).items() if s_ in c["sites"] and h_ in c["sites"][s_]["domains"]]
+        meta = rec.get("meta") or {}
+        k = wk_kind(rec)
+        if k == "tunnel":
+            hosts += hs
+            any_active = any_active or st["active"]
+        konten.append({"id": kid, "prov": rec["prov"], "name": WK_PROV[rec["prov"]][0], "kind": k, "label": str(rec.get("label") or WK_PROV[rec["prov"]][0]), "hosts": hs, "set": st["set"], "active": st["active"],
+                       "prog": bool(wk_prog(rec["prov"])), "token": os.path.exists(wk_tokf(kid)), "manual": bool(meta.get("manual")), "ip": str(meta.get("ip") or ""), "at": meta.get("at") or 0, "err": str(meta.get("err") or ""), "host": str(meta.get("host") or "")})
+    return {"installed": bool(b), "version": ver, "ext": c["tunnel_ext"], "hosts": hosts, "konten": konten, "own": {"set": wt_own_set(), "active": any_active},
+            "progs": {"cloudflare": bool(b), "ngrok": bool(wk_prog("ngrok")), "tailscale": bool(wk_prog("tailscale"))}, "port": WT_PORT,
+            "provs": [{"id": a, "name": n, "kind": k} for a, (n, k) in WK_PROV.items()]}
+
+
+def wk_label(b, prov):
+    t = re.sub(r"[\x00-\x1f\x7f<>]", "", str(b.get("label") or "")).strip()[:40]
+    return t or WK_PROV[prov][0]
+
+
+def wk_new_id():
+    taken = set(wk_all())
+    while True:
+        k = "k" + secrets.token_hex(3)
+        if k not in taken:
+            return k
+
+
+# ---- Cloudflare (API-Token, ein Tunnel je Cloudflare-Konto)
+def wk_cf_zone(tok, host):
+    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Schritt 1 von 5 (Domain suchen)") or []
+    fit = [z for z in zones if host == z.get("name") or host.endswith("." + str(z.get("name")))]
+    return zones, (max(fit, key=lambda z: len(z["name"])) if fit else None)
+
+
+def api_web_cf_token(req):
+    """Cloudflare-Token prüfen und (wenn ein Konto angegeben ist) für dieses Konto speichern. Leer = vergessen."""
+    web_need_enabled()
+    kid = str(req.body.get("konto") or "")
+    tok = str(req.body.get("token") or "").strip()
+    if not tok:
+        rec = wk_get(kid)
+        try:
+            os.remove(wk_tokf(kid))
+        except OSError:
+            pass
+        audit(req.user, f"Webseiten: gespeicherter Token von „{rec.get('label')}“ gelöscht")
+        return {"ok": True, "zones": []}
+    if not CF_TOKEN_RE.match(tok):
+        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Token aus (Buchstaben, Ziffern, - und _).")
+    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Token prüfen") or []
+    if kid:
+        rec = wk_get(kid)
+        wk_write(wk_tokf(kid), tok + "\n")
+        audit(req.user, f"Webseiten: Token von „{rec.get('label')}“ ersetzt")
+    return {"ok": True, "zones": [str(z.get("name")) for z in zones]}
+
+
+def api_web_cf_zones(req):
+    web_need_enabled()
+    tok = wk_secret(str(req.body.get("konto") or ""))
+    if not tok:
+        raise ApiError("Für dieses Konto ist kein Token gespeichert.")
+    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Domains lesen") or []
+    return {"zones": [str(z.get("name")) for z in zones]}
+
+
+def api_web_cf_connect(req):
+    """Domain mit einem Klick über Cloudflare an die Webseite binden: Konto finden oder anlegen, Tunnel anlegen, Adresse eintragen, DNS setzen, Tunnel starten."""
+    web_need_enabled()
+    b = req.body
+    given = str(b.get("token") or "").strip()
+    kid0 = str(b.get("konto") or "")
+    rec0 = wk_get(kid0) if kid0 else None
+    if rec0 and rec0["prov"] != "cloudflare":
+        raise ApiError("Dieses Konto gehört nicht zu Cloudflare.")
+    tok = given or (wk_secret(kid0) if kid0 else "")
+    if not tok:
+        raise ApiError("Bitte den Cloudflare-API-Token einfügen.")
+    if not CF_TOKEN_RE.match(tok):
+        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Schlüssel aus (Buchstaben, Ziffern, - und _).")
+    host = web_domain_clean(b.get("hostname"))
+    if not web_public_name(host):
+        raise ApiError("Bitte eine Adresse deiner Domain angeben, zum Beispiel www.meine-seite.de.")
+    if not wt_bin():
+        raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
+    with WEB_LOCK:
+        s = dict(web_site(b.get("id")))
+        sites = dict(web_cfg()["sites"])
+        for o in sites.values():
+            if o["id"] != s["id"] and host in o["domains"]:
+                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        zones, zone = wk_cf_zone(tok, host)
+        if not zone:
+            raise ApiError(f"Die Domain „{host}“ wurde in diesem Cloudflare-Konto nicht gefunden. Prüfe: Liegt die Domain bei Cloudflare, und darf der Token „Zone: Lesen“ für sie (Zonen-Ressource „Alle Zonen“ oder genau diese Domain)?" + (f" Gefundene Domains: {', '.join(str(z.get('name')) for z in zones[:5])}." if zones else " Der Token sieht gar keine Domains."))
+        if zone.get("status") not in (None, "active"):
+            raise ApiError(f"Die Domain „{zone['name']}“ ist bei Cloudflare noch nicht aktiv (Status „{zone.get('status')}“). Stelle zuerst bei deinem Domain-Anbieter die Nameserver auf die von Cloudflare um und warte, bis Cloudflare „Aktiv“ anzeigt.")
+        acc = (zone.get("account") or {}).get("id")
+        if not acc:
+            raise ApiError("Cloudflare hat die Konto-Kennung nicht geliefert.")
+        kid, rec = kid0, rec0
+        if rec and (rec.get("meta") or {}).get("account") not in (None, "", acc):
+            raise ApiError(f"Die Domain „{host}“ liegt in einem anderen Cloudflare-Konto als „{rec.get('label')}“. Wähle „Neues Konto“ und füge den Token des richtigen Kontos ein.")
+        if not rec:                                                      # ein Token aus einem schon bekannten Cloudflare-Konto gehört zu diesem Konto
+            for a_, r_ in wk_all().items():
+                if r_["prov"] == "cloudflare" and (r_.get("meta") or {}).get("account") == acc:
+                    kid, rec = a_, dict(r_, id=a_)
+                    break
+        new_konto = rec is None
+        if new_konto:
+            kid = wk_new_id()
+            rec = {"prov": "cloudflare", "label": wk_label(b, "cloudflare") if str(b.get("label") or "").strip() else "Cloudflare " + str(zone["name"]), "hosts": {}, "meta": {"account": acc, "tunnel": ""}}
+        meta = dict(rec.get("meta") or {})
+        reuse = bool(meta.get("tunnel")) and os.path.exists(wk_envf(kid))
+        created, tid, tunnel_token = False, meta.get("tunnel") if reuse else "", ""
+        try:
+            if reuse:
+                cfg_ = wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, what="Schritt 2 von 5 (Tunnel lesen)") or {}
+                ing = [dict(i, service=f"http://127.0.0.1:{WT_PORT}") for i in ((cfg_.get("config") or {}).get("ingress") or []) if i.get("hostname") and i.get("hostname") != host]
+            else:
+                t = wt_cf("POST", f"/accounts/{acc}/cfd_tunnel", tok, {"name": "serverpanel-" + re.sub(r"[^a-z0-9]+", "-", host)[:40] + "-" + secrets.token_hex(2), "config_src": "cloudflare"}, what="Schritt 2 von 5 (Tunnel anlegen)")
+                tid, created = t["id"], True
+                tunnel_token = t.get("token") or wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/token", tok, what="Schritt 2 von 5 (Tunnel-Schlüssel holen)")
+                ing = []
+            wt_cf("PUT", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, {"config": {"ingress": ing + [{"hostname": host, "service": f"http://127.0.0.1:{WT_PORT}"}, {"service": "http_status:404"}]}}, what="Schritt 3 von 5 (Adresse im Tunnel eintragen)")
+            have = wt_cf("GET", f"/zones/{zone['id']}/dns_records?name={host}&per_page=10", tok, what="Schritt 4 von 5 (DNS prüfen)") or []
+            dns = {"type": "CNAME", "name": host, "content": f"{tid}.cfargotunnel.com", "proxied": True, "comment": "ServerPanel"}
+            clash = [r for r in have if r.get("type") != "CNAME"]
+            if clash:
+                raise ApiError(f"Bei Cloudflare gibt es für „{host}“ schon einen {clash[0].get('type')}-Eintrag. Lösche ihn dort oder nimm eine andere Adresse.")
+            if have:
+                wt_cf("PUT", f"/zones/{zone['id']}/dns_records/{have[0]['id']}", tok, dns, what="Schritt 4 von 5 (DNS ändern)")
+            else:
+                wt_cf("POST", f"/zones/{zone['id']}/dns_records", tok, dns, what="Schritt 4 von 5 (DNS eintragen)")
+        except Exception:
+            if created:
+                try:
+                    wt_cf("DELETE", f"/accounts/{acc}/cfd_tunnel/{tid}", tok)
+                except ApiError:
+                    pass
+            raise
+        if host not in s["domains"]:
+            if len(s["domains"]) >= 5:
+                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
+            s["domains"] = s["domains"] + [host]
+            s["https"] = False                                           # ein vorhandenes Zertifikat deckt die neue Adresse nicht ab
+        sites[s["id"]] = s
+        web_commit(sites)
+        meta.update({"account": acc, "tunnel": tid})
+        rec["meta"] = meta
+        hosts = dict(rec.get("hosts") or {})
+        hosts[host] = s["id"]
+        rec["hosts"] = hosts
+        wk_put(kid, rec)                                                 # erst das Konto, dann der Dienst: wt_unit_for liest es von hier
+        if created:
+            wk_install(kid, rec, f"TUNNEL_TOKEN={tunnel_token}\n")
+        if given and b.get("remember") is not False:                     # Token merken (nur root lesbar), damit weitere Adressen nur die Adresse brauchen
+            wk_write(wk_tokf(kid), given + "\n")
+    status = ""
+    for _ in range(12):                                                  # bis zu 24 Sekunden warten, bis sich der Tunnel bei Cloudflare meldet
+        try:
+            status = str((wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}", tok, what="Schritt 5 von 5 (Tunnel prüfen)") or {}).get("status") or "")
+        except ApiError:
+            break
+        if status == "healthy":
+            break
+        time.sleep(2)
+    audit(req.user, f"Webseiten: Domain {host} über Cloudflare-Konto „{rec.get('label')}“ mit „{s['name']}“ verbunden (Tunnel: {status or 'unbekannt'})")
+    return {"ok": True, "url": "https://" + host, "konto": kid, "new_tunnel": created, "status": status, "healthy": status == "healthy", "log": wt_log(wk_unit(kid)) if status != "healthy" else []}
+
+
+def api_web_tunnel_token(req):
+    """Cloudflare-Tunnel mit dem Schlüssel aus dem Cloudflare-Konto von Hand. Mit „konto“ wird der Schlüssel dieses Kontos ersetzt, sonst entsteht ein neues Konto."""
+    web_need_enabled()
+    tok = str(req.body.get("token") or "").strip()
+    kid = str(req.body.get("konto") or "")
+    with WEB_LOCK:
+        if not tok:
+            raise ApiError("Bitte den Tunnel-Schlüssel einfügen.")
+        if not wt_bin():
+            raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
+        if tok.lower().startswith(("cloudflared ", "sudo ")) or " " in tok:
+            m = re.search(r"(eyJ[A-Za-z0-9+/_=\-]{50,})", tok)
+            tok = m.group(1) if m else tok                              # Aus dem Installationsbefehl von Cloudflare den Schlüssel herausholen
+        if not WT_TOKEN_RE.match(tok):
+            raise ApiError("Das sieht nicht wie ein Tunnel-Schlüssel aus. Er beginnt mit „eyJ“ und ist sehr lang (aus dem Cloudflare-Konto kopieren).")
+        if kid:
+            rec = wk_get(kid)
+        else:
+            kid = wk_new_id()
+            rec = {"prov": "cloudflare", "label": wk_label(req.body, "cloudflare") if str(req.body.get("label") or "").strip() else "Cloudflare (Tunnel-Schlüssel)", "hosts": {}, "meta": {"manual": True}}
+            wk_put(kid, rec)
+        try:
+            wk_install(kid, rec, f"TUNNEL_TOKEN={tok}\n")
+        except ApiError:
+            if not wk_all().get(kid, {}).get("hosts") and not os.path.exists(wk_envf(kid)):
+                wk_drop(kid)
+            raise
+    audit(req.user, f"Webseiten: Tunnel „{rec.get('label')}“ mit Schlüssel eingerichtet")
+    return {"ok": True, "konto": kid}
+
+
+# ---- Tunnel mit Authtoken: ngrok, Tailscale
+KT_RE = {"ngrok": re.compile(r"^[A-Za-z0-9_]{20,120}$"), "tailscale": re.compile(r"^tskey-[A-Za-z0-9_\-]{10,200}$")}
+KT_VAR = {"ngrok": "NGROK_AUTHTOKEN", "tailscale": "TS_AUTHKEY"}
+
+
+def api_web_konto_add(req):
+    """Neues Konto. Tunnel (ngrok, Tailscale): Schlüssel und öffentliche Adresse, der Dienst startet sofort. Domain-Anbieter (IONOS, GoDaddy, Strato): nur die Zugangsdaten."""
+    web_need_enabled()
+    b = req.body
+    prov = str(b.get("prov") or "")
+    if prov not in WK_PROV or prov == "cloudflare":
+        raise ApiError("Diesen Anbieter gibt es nicht.")
+    a, c_ = str(b.get("a") or "").strip(), str(b.get("b") or "").strip()
+    if WK_PROV[prov][1] == "dns":
+        sec = wk_dns_secret(prov, a, c_)
+        with WEB_LOCK:
+            kid = wk_new_id()
+            rec = {"prov": prov, "label": wk_label(b, prov), "hosts": {}, "meta": {}}
+            if prov in ("ionos", "godaddy"):
+                try:
+                    wk_dns_domains(prov, sec)                            # Zugang gleich prüfen
+                except ApiError:
+                    raise
+            wk_write(wk_tokf(kid), sec + "\n")
+            wk_put(kid, rec)
+        audit(req.user, f"Webseiten: Konto „{rec['label']}“ ({WK_PROV[prov][0]}) angelegt")
+        return {"ok": True, "konto": kid}
+    if not wk_prog(prov):
+        raise ApiError(f"{WK_PROV[prov][0]} ist auf diesem Server noch nicht installiert. Die Anleitung (!) zeigt, wie.")
+    if not KT_RE[prov].match(a):
+        raise ApiError("Das sieht nicht wie ein " + ("ngrok-Authtoken" if prov == "ngrok" else "Tailscale-Auth-Key (beginnt mit „tskey-“)") + " aus.")
+    host = web_domain_clean(b.get("host"))
+    if not web_public_name(host):
+        raise ApiError("Bitte die öffentliche Adresse eintragen, zum Beispiel " + ("dein-name.ngrok-free.app." if prov == "ngrok" else "mein-server.dein-tailnet.ts.net."))
+    with WEB_LOCK:
+        s = dict(web_site(b.get("id")))
+        sites = dict(web_cfg()["sites"])
+        for o in sites.values():
+            if o["id"] != s["id"] and host in o["domains"]:
+                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        for r_ in wk_all().values():
+            if host in (r_.get("hosts") or {}) and (r_.get("hosts") or {})[host] != s["id"]:
+                raise ApiError(f"„{host}“ ist schon mit einem anderen Konto verbunden.")
+        old_sites = dict(sites)
+        if host not in s["domains"]:
+            if len(s["domains"]) >= 5:
+                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
+            s["domains"] = s["domains"] + [host]
+            s["https"] = False
+        sites[s["id"]] = s
+        kid = wk_new_id()
+        rec = {"prov": prov, "label": wk_label(b, prov) if str(b.get("label") or "").strip() else f"{WK_PROV[prov][0]} {host}", "hosts": {host: s["id"]}, "meta": {"host": host, "hostname": re.sub(r"[^a-z0-9\-]+", "-", host.split(".")[0])[:40] or "serverpanel"}}
+        web_commit(sites)
+        wk_put(kid, rec)
+        try:
+            wk_install(kid, rec, f"{KT_VAR[prov]}={a}\n")
+        except ApiError:
+            wk_drop(kid)
+            wk_rm_files(kid)
+            try:
+                web_commit(old_sites)
+            except ApiError:
+                pass
+            raise
+        wk_write(wk_tokf(kid), a + "\n")
+    audit(req.user, f"Webseiten: {WK_PROV[prov][0]}-Konto „{rec['label']}“ mit {host} und „{s['name']}“ verbunden")
+    time.sleep(3)
+    return {"ok": True, "konto": kid, "active": wt_active(wk_unit(kid)), "log": wt_log(wk_unit(kid))}
+
+
+def api_web_konto_del(req):
+    """Konto entfernen: Dienst, Schlüssel und Einträge hier. Bei Cloudflare, ngrok, IONOS usw. bleiben Tunnel und DNS-Einträge im Konto selbst bestehen."""
+    web_need_enabled()
+    with WEB_LOCK:
+        kid = str(req.body.get("id") or "")
+        rec = wk_get(kid)
+        if wk_kind(rec) == "tunnel":
+            wt_remove_unit(wk_unit(kid))
+        wk_rm_files(kid)
+        wk_drop(kid)
+        if rec["prov"] in ("ngrok", "tailscale"):                        # diese Adresse gibt es nur über das Konto: aus der Webseite entfernen (eine Adresse bleibt immer)
+            sites = dict(web_cfg()["sites"])
+            for h_, sid_ in (rec.get("hosts") or {}).items():
+                o = sites.get(sid_)
+                if o and h_ in o["domains"] and len(o["domains"]) > 1:
+                    sites[sid_] = dict(o, domains=[x for x in o["domains"] if x != h_])
+            try:
+                web_commit(sites)
+            except ApiError:
+                pass
+        else:
+            try:
+                web_apply()
+            except ApiError:
+                pass
+    audit(req.user, f"Webseiten: Konto „{rec.get('label')}“ ({WK_PROV[rec['prov']][0]}) entfernt")
+    return {"ok": True}
+
+
+def wt_log(name):
+    rc, out, err = run(["journalctl", "-u", name + ".service", "-n", "25", "--no-pager", "-o", "cat"], timeout=15)
+    return [re.sub(r"(eyJ|tskey-|authtoken[=: ]+)[A-Za-z0-9+/_=\-]{16,}", "…", x)[:240] for x in (out or "").splitlines()[-25:]]
+
+
+def api_web_tunnel_log(req):
+    web_need_enabled()
+    sid = str(req.body.get("id") or "")
+    kid = str(req.body.get("konto") or "")
+    name = wt_qname(web_site(sid)["id"]) if sid else (wk_unit(wk_get(kid)["id"]) if kid else WT_OWN)
+    return {"lines": wt_log(name), "active": wt_active(name)}
+
+
+# ---- Domain/DNS-Anbieter: IONOS, GoDaddy, Strato (Domain zeigt per A-Eintrag auf den Server; im Router müssen Port 80 und 443 offen sein)
+KD_KEY = re.compile(r"^[A-Za-z0-9._\-]{16,200}$")
+KD_GD = re.compile(r"^[A-Za-z0-9_\-]{6,100}$")
+KD_USER = re.compile(r"^[A-Za-z0-9._@\-]{2,100}$")
+
+
+def wk_dns_secret(prov, a, b):
+    if prov == "ionos":
+        if not KD_KEY.match(a):
+            raise ApiError("Das sieht nicht wie ein IONOS-API-Schlüssel aus (Form „Präfix.Schlüssel“, nur Buchstaben, Ziffern, Punkt, - und _).")
+        return a
+    if prov == "godaddy":
+        if not KD_GD.match(a) or not KD_GD.match(b):
+            raise ApiError("GoDaddy: Bitte Key und Secret aus dem Entwicklerportal einfügen (nur Buchstaben, Ziffern, - und _).")
+        return a + ":" + b
+    if not KD_USER.match(a) or not b or len(b) > 100 or re.search(r"[\x00-\x1f\x7f]", b):
+        raise ApiError("Strato: Bitte den DynDNS-Benutzernamen (meist die Domain) und das DynDNS-Passwort eintragen.")
+    return a + ":" + b
+
+
+def wk_http(method, url, hdr, body=None, what="", limit=2 * 1024 * 1024):
+    import urllib.request, urllib.error
+    h2 = {"User-Agent": "ServerPanel/" + VERSION_FULL}
+    h2.update(hdr)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        h2["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, method=method, data=data, headers=h2)
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return r.status, r.read(limit).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(64 * 1024).decode("utf-8", "replace")
+    except OSError as e:
+        raise ApiError((what + ": " if what else "") + "Keine Verbindung: " + str(e)[:80])
+
+
+def wk_json(txt):
+    try:
+        return json.loads(txt)
+    except ValueError:
+        return None
+
+
+def wk_ip():
+    """Öffentliche IPv4-Adresse dieses Anschlusses (fragt api.ipify.org, sendet nichts außer der Anfrage)."""
+    code, txt = wk_http("GET", "https://api.ipify.org", {}, what="Eigene Adresse ermitteln", limit=200)
+    try:
+        ip = ipaddress.IPv4Address(txt.strip())
+    except ValueError:
+        raise ApiError("Die öffentliche Adresse dieses Anschlusses konnte nicht ermittelt werden.")
+    if not ip.is_global:
+        raise ApiError("Dieser Anschluss hat keine öffentliche Adresse (" + str(ip) + "). Vermutlich Mobilfunk oder DS-Lite: Nimm dann einen Tunnel statt einer Domain beim Anbieter.")
+    return str(ip)
+
+
+def wk_ionos_hdr(sec):
+    return {"X-API-Key": sec, "Accept": "application/json"}
+
+
+def wk_dns_domains(prov, sec):
+    if prov == "ionos":
+        code, txt = wk_http("GET", "https://api.hosting.ionos.com/dns/v1/zones", wk_ionos_hdr(sec), what="IONOS")
+        j = wk_json(txt)
+        if code != 200 or not isinstance(j, list):
+            raise ApiError("IONOS lehnt den Schlüssel ab" + (" (Antwort " + str(code) + ")." if code else ".") + " Hat der Schlüssel Zugriff auf die DNS-Schnittstelle?")
+        return [{"id": str(z.get("id")), "name": str(z.get("name"))} for z in j if isinstance(z, dict)]
+    code, txt = wk_http("GET", "https://api.godaddy.com/v1/domains?statuses=ACTIVE", {"Authorization": "sso-key " + sec, "Accept": "application/json"}, what="GoDaddy")
+    j = wk_json(txt)
+    if code != 200 or not isinstance(j, list):
+        raise ApiError("GoDaddy lehnt Key und Secret ab (Antwort " + str(code) + "). Ist es ein Produktions-Schlüssel (nicht „OTE“)? GoDaddy erlaubt die Schnittstelle nur bei Konten mit mindestens 10 Domains.")
+    return [{"id": str(z.get("domain")), "name": str(z.get("domain"))} for z in j if isinstance(z, dict)]
+
+
+def wk_dns_set(kid, rec, host, ip):
+    """Den A-Eintrag von host auf ip setzen. Gibt einen kurzen Satz zurück, wirft ApiError bei Fehlern."""
+    sec, prov = wk_secret(kid), rec["prov"]
+    if not sec:
+        raise ApiError("Für dieses Konto ist kein Zugang gespeichert.")
+    if prov == "strato":
+        u, _, p = sec.partition(":")
+        import base64
+        auth = "Basic " + base64.b64encode((u + ":" + p).encode()).decode()
+        code, txt = wk_http("GET", f"https://dyndns.strato.com/nic/update?hostname={host}&myip={ip}", {"Authorization": auth}, what="Strato", limit=500)
+        w = txt.strip().split()[:1]
+        if w and w[0] in ("good", "nochg"):
+            return "Strato hat die Adresse übernommen."
+        raise ApiError("Strato meldet: " + (txt.strip()[:80] or str(code)) + {"badauth": " (Benutzername oder DynDNS-Passwort falsch)", "nohost": " (DynDNS ist für diese Adresse bei Strato nicht eingerichtet)"}.get(w[0] if w else "", ""))
+    doms = wk_dns_domains(prov, sec)
+    fit = [d for d in doms if host == d["name"] or host.endswith("." + d["name"])]
+    if not fit:
+        raise ApiError(f"Die Domain „{host}“ gehört nicht zu diesem {WK_PROV[prov][0]}-Konto." + (" Gefunden: " + ", ".join(d["name"] for d in doms[:5]) + "." if doms else ""))
+    d = max(fit, key=lambda x: len(x["name"]))
+    if prov == "godaddy":
+        sub = "@" if host == d["name"] else host[:-len(d["name"]) - 1]
+        code, txt = wk_http("PUT", f"https://api.godaddy.com/v1/domains/{d['name']}/records/A/{sub}", {"Authorization": "sso-key " + sec}, [{"data": ip, "ttl": 600}], what="GoDaddy")
+        if code not in (200, 204):
+            raise ApiError("GoDaddy lehnt die Änderung ab: " + str((wk_json(txt) or {}).get("message") or code)[:100])
+        return "GoDaddy hat den Eintrag gesetzt."
+    base = f"https://api.hosting.ionos.com/dns/v1/zones/{d['id']}"
+    code, txt = wk_http("GET", f"{base}?recordName={host}&recordType=A", wk_ionos_hdr(sec), what="IONOS")
+    j = wk_json(txt) or {}
+    have = [r for r in (j.get("records") or []) if isinstance(r, dict) and r.get("type") == "A" and str(r.get("name")).lower() == host]
+    if code != 200:
+        raise ApiError("IONOS meldet Antwort " + str(code) + " beim Lesen der Einträge.")
+    body = {"content": ip, "ttl": 300, "prio": 0, "disabled": False}
+    if have:
+        code, txt = wk_http("PUT", f"{base}/records/{have[0]['id']}", wk_ionos_hdr(sec), body, what="IONOS")
+    else:
+        code, txt = wk_http("POST", f"{base}/records", wk_ionos_hdr(sec), [dict(body, name=host, type="A")], what="IONOS")
+    if code not in (200, 201, 204):
+        raise ApiError("IONOS lehnt die Änderung ab (Antwort " + str(code) + ").")
+    return "IONOS hat den Eintrag gesetzt."
+
+
+def api_web_dns_connect(req):
+    """Eine Adresse über ein Domain-Konto auf diesen Server zeigen lassen und der Webseite zuweisen."""
+    web_need_enabled()
+    b = req.body
+    kid = str(b.get("konto") or "")
+    rec = wk_get(kid)
+    if wk_kind(rec) != "dns":
+        raise ApiError("Dieses Konto ist ein Tunnel-Konto.")
+    host = web_domain_clean(b.get("hostname"))
+    if not web_public_name(host):
+        raise ApiError("Bitte eine Adresse deiner Domain angeben, zum Beispiel www.meine-seite.de.")
+    with WEB_LOCK:
+        s = dict(web_site(b.get("id")))
+        sites = dict(web_cfg()["sites"])
+        for o in sites.values():
+            if o["id"] != s["id"] and host in o["domains"]:
+                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        ip = wk_ip()
+        msg = wk_dns_set(kid, rec, host, ip)
+        if host not in s["domains"]:
+            if len(s["domains"]) >= 5:
+                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
+            s["domains"] = s["domains"] + [host]
+            s["https"] = False
+        sites[s["id"]] = s
+        web_commit(sites)
+        hosts = dict(rec.get("hosts") or {})
+        hosts[host] = s["id"]
+        rec["hosts"] = hosts
+        rec["meta"] = dict(rec.get("meta") or {}, ip=ip, at=int(time.time()), err="")
+        wk_put(kid, rec)
+    audit(req.user, f"Webseiten: {host} über {WK_PROV[rec['prov']][0]}-Konto „{rec.get('label')}“ auf {ip} gesetzt")
+    return {"ok": True, "ip": ip, "msg": msg, "url": "http://" + host, "fw": web_fw_status()}
+
+
+def wk_dns_run(kid, force=False):
+    """Alle Adressen dieses Domain-Kontos abgleichen (nur wenn sich die öffentliche Adresse geändert hat, oder mit force)."""
+    rec = wk_get(kid)
+    if not rec.get("hosts"):
+        return "Keine Adressen verbunden."
+    ip = wk_ip()
+    meta = dict(rec.get("meta") or {})
+    if not force and meta.get("ip") == ip and not meta.get("err"):
+        return "Unverändert (" + ip + ")."
+    errs = []
+    for h_ in list(rec["hosts"]):
+        try:
+            wk_dns_set(kid, rec, h_, ip)
+        except ApiError as e:
+            errs.append(h_ + ": " + e.msg[:80])
+    meta.update({"ip": ip if not errs else meta.get("ip", ""), "at": int(time.time()), "err": "; ".join(errs)[:300]})
+    rec["meta"] = meta
+    wk_put(kid, rec)
+    if errs:
+        raise ApiError("; ".join(errs))
+    return "Aktualisiert auf " + ip + "."
+
+
+def api_web_dns_sync(req):
+    web_need_enabled()
+    kid = str(req.body.get("id") or "")
+    if wk_kind(wk_get(kid)) != "dns":
+        raise ApiError("Dieses Konto ist ein Tunnel-Konto.")
+    with WEB_LOCK:
+        msg = wk_dns_run(kid, True)
+    return {"ok": True, "msg": msg}
+
+
+def wk_dns_loop():
+    """Im Hintergrund: ändert sich die öffentliche Adresse (DynDNS), werden die Einträge aller Domain-Konten nachgezogen."""
+    time.sleep(90)
+    while True:
+        try:
+            if web_cfg()["enabled"]:
+                for kid, rec in wk_all().items():
+                    if wk_kind(rec) == "dns" and rec.get("hosts"):
+                        try:
+                            wk_dns_run(kid)
+                        except ApiError:
+                            pass
+        except Exception:
+            pass
+        time.sleep(900)
 # Datei: py/webseiten/laender.py
 # Webseiten, Länder der Besucher: Herkunft der Aufrufe lokal bestimmen (DB-IP Country Lite), keine Adresse
 # verlässt den Server.
@@ -14725,7 +15225,8 @@ NAS_RESERVED = {"global", "homes", "printers", "print", "ipc", "admin", "root", 
 NAS_LAN = "127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10"      # nur das Heimnetz, nie das Internet
 NAS_SPIN_CHOICES = (0, 1, 2, 5, 10, 30, 60)
 NAS_LOCK = threading.RLock()                                  # immer nur eine Änderung am NAS gleichzeitig
-NAS_STATE = {"install": "", "install_err": "", "alerts": {}, "spin_fail": [], "readd": []}
+NAS_STATE = {"install": "", "install_err": "", "alerts": {}, "spin_fail": [], "readd": [], "busy": "", "last": None}
+NAS_UID_MIN, NAS_UID_MAX = 30000, 60000                       # NAS-Benutzer bekommen feste Nummern aus diesem Bereich, die nie wieder vergeben werden
 FAKE_PORTS = json.loads(os.environ.get("SERVERPANEL_FAKE_PORTS") or "{}") if ALLOW_LOOP else {}      # nur für Tests: Platte -> Anschluss
 
 
@@ -14739,7 +15240,36 @@ def nas_cfg():
         n.setdefault("spin", 1)
         n.setdefault("replacing", None)                       # {"old", "new", "t"}: eine Platte wird gerade im laufenden Betrieb durch eine neue ersetzt
         n.setdefault("grow", None)                            # Ergebnis der letzten automatischen Vergrößerung
+        n.setdefault("single", False)                         # Verbund wurde bewusst mit nur einer Platte angelegt (kein Alarm, bis die zweite dazukommt)
+        n.setdefault("next_uid", NAS_UID_MIN)                 # nächste freie Benutzer-Nr. für NAS-Benutzer (wird nie zurückgesetzt)
         return n
+
+
+def nas_next_uid():
+    """Nächste Benutzer-Nr. für einen neuen NAS-Benutzer. Sie wurde noch nie vergeben: Sonst würde ein neuer Benutzer die Dateien eines gelöschten erben."""
+    used = set()
+    try:
+        used.update(u.pw_uid for u in pwd.getpwall())
+    except Exception:
+        pass
+    try:
+        for n in os.listdir(f"{NAS_MP}/privat"):                          # Reste gelöschter Benutzer: ihre Ordner gehören noch der alten Nr.
+            try:
+                used.add(os.lstat(f"{NAS_MP}/privat/{n}").st_uid)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    with cfg_lock:
+        n = nas_cfg()
+        uid = max(int(n.get("next_uid") or 0), NAS_UID_MIN)
+        while uid in used:
+            uid += 1
+        if uid >= NAS_UID_MAX:
+            raise ApiError("Es sind keine NAS-Benutzer-Nummern mehr frei.")
+        n["next_uid"] = uid + 1
+        save_config()
+    return uid
 
 
 def nas_user_names():
@@ -15127,6 +15657,7 @@ def nas_grow_try(force=False):
             return None
         if not run_lock.acquire(blocking=False):
             return None
+        NAS_STATE["busy"] = "Der Speicher wird gerade vergrößert. Das kann eine Weile dauern, das NAS bleibt nutzbar."
         try:
             blog(f"NAS: Der Verbund wird von {fmtsize(comp * 1024)} auf {fmtsize(pot * 1024)} pro Platte vergrößert …")
             rc, out, err = run(["mdadm", "--grow", "/dev/" + md, "--size=max"], timeout=180)
@@ -15144,6 +15675,7 @@ def nas_grow_try(force=False):
                 cfg["grow"] = res
                 save_config()
         finally:
+            NAS_STATE["busy"] = ""
             run_lock.release()
     if res["ok"]:
         audit("system", f"NAS vergrößert: pro Platte {fmtsize(res['from'])} -> {fmtsize(res['to'])}")
@@ -15271,27 +15803,39 @@ def nas_samba_state():
 
 
 def nas_state():
-    with NAS_LOCK:
-        ports, md, mem = nas_scan()
-        cfg = nas_cfg()
-        pool = None
-        if md:
-            pool = md_status(md)
-            pool["members"] = [{"disk": m["disk"], "state": m["state"]} for m in mem.values()]
-            pool["mounted"] = os.path.ismount(NAS_MP)
-            comp, pot = nas_capacity(md, list(mem.values()))
-            pool["capacity"] = {"now": comp * 1024, "possible": pot * 1024, "will_grow": bool(comp and pot > comp * 1.02 and pot - comp >= 1048576), "last": nas_cfg().get("grow"),
-                                "replacing": nas_cfg().get("replacing")}
-            try:
-                s = os.statvfs(NAS_MP) if pool["mounted"] else None
-                pool["total"], pool["free"] = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize) if s else (0, 0)
-            except OSError:
-                pool["total"] = pool["free"] = 0
-        pkgs = {"samba": bool(shutil.which("smbd")), "mdadm": bool(shutil.which("mdadm")), "hdparm": bool(shutil.which("hdparm"))}
-        cand = [p["dev"] for p in ports if p["selected"] and p.get("role") == "free" and not p.get("reason") and p["dev"]]
-        return {"pkgs": pkgs, "install": NAS_STATE["install"], "install_err": NAS_STATE["install_err"], "ports": ports, "pool": pool, "candidates": cand,
-                "users": list(cfg["users"]), "usage": nas_usage_view(), "shares": [dict(s) for s in cfg["shares"]], "spin": cfg["spin"], "smb": nas_samba_state() if pkgs["samba"] else "",
-                "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", []))}
+    """Zustand des NAS. Läuft gerade eine lange Arbeit (Einrichten, Formatieren, Vergrößern), wartet die Seite nicht ewig, sondern bekommt den letzten bekannten Stand mit dem Hinweis „busy“."""
+    if not NAS_LOCK.acquire(timeout=3):
+        last = NAS_STATE.get("last")
+        return dict(last or {}, busy=NAS_STATE.get("busy") or "Das NAS wird gerade bearbeitet. Das kann dauern.")
+    try:
+        st = _nas_state_locked()
+    finally:
+        NAS_LOCK.release()
+    NAS_STATE["last"] = st
+    return st
+
+
+def _nas_state_locked():
+    ports, md, mem = nas_scan()
+    cfg = nas_cfg()
+    pool = None
+    if md:
+        pool = md_status(md)
+        pool["members"] = [{"disk": m["disk"], "state": m["state"]} for m in mem.values()]
+        pool["mounted"] = os.path.ismount(NAS_MP)
+        comp, pot = nas_capacity(md, list(mem.values()))
+        pool["capacity"] = {"now": comp * 1024, "possible": pot * 1024, "will_grow": bool(comp and pot > comp * 1.02 and pot - comp >= 1048576), "last": nas_cfg().get("grow"),
+                            "replacing": nas_cfg().get("replacing")}
+        try:
+            s = os.statvfs(NAS_MP) if pool["mounted"] else None
+            pool["total"], pool["free"] = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize) if s else (0, 0)
+        except OSError:
+            pool["total"] = pool["free"] = 0
+    pkgs = {"samba": bool(shutil.which("smbd")), "mdadm": bool(shutil.which("mdadm")), "hdparm": bool(shutil.which("hdparm"))}
+    cand = [p["dev"] for p in ports if p["selected"] and p.get("role") == "free" and not p.get("reason") and p["dev"]]
+    return {"pkgs": pkgs, "install": NAS_STATE["install"], "install_err": NAS_STATE["install_err"], "ports": ports, "pool": pool, "candidates": cand,
+            "users": list(cfg["users"]), "usage": nas_usage_view(), "shares": [dict(s) for s in cfg["shares"]], "spin": cfg["spin"], "smb": nas_samba_state() if pkgs["samba"] else "",
+            "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", [])), "busy": ""}
 
 
 # Datei: py/nas/programme.py
@@ -15410,7 +15954,7 @@ def api_nas_user_create(req):
         if not shutil.which("smbpasswd"):
             raise ApiError("Samba ist noch nicht installiert.")
         run(["groupadd", "-f", NAS_GROUP], timeout=20)
-        need(["useradd", "-M", "-N", "-g", NAS_GROUP, "-s", shutil.which("nologin") or "/usr/sbin/nologin", "-c", "NAS-Benutzer (ServerPanel)", name], timeout=30)
+        need(["useradd", "-M", "-N", "-u", str(nas_next_uid()), "-g", NAS_GROUP, "-s", shutil.which("nologin") or "/usr/sbin/nologin", "-c", "NAS-Benutzer (ServerPanel)", name], timeout=30)
         rc, out, err = run(["smbpasswd", "-a", "-s", name], pw + "\n" + pw + "\n", timeout=30)
         if rc != 0:
             run(["userdel", name], timeout=30)
@@ -15452,6 +15996,8 @@ def api_nas_user_delete(req):
             for s in cfg["shares"]:
                 s["rw"] = [u for u in s["rw"] if u != name]
                 s["ro"] = [u for u in s["ro"] if u != name]
+            gone = [s["name"] for s in cfg["shares"] if not s["rw"] and not s["ro"]]
+            cfg["shares"] = [s for s in cfg["shares"] if s["rw"] or s["ro"]]      # eine Freigabe ohne einen einzigen Benutzer wäre nutzlos und nicht mehr speicherbar
             save_config()
         run(["smbpasswd", "-x", name], timeout=30)
         run(["userdel", name], timeout=30)
@@ -15459,7 +16005,7 @@ def api_nas_user_delete(req):
             nas_write_samba()
         except ApiError:
             pass
-    audit(req.user, f"NAS-Benutzer {name} gelöscht (sein privater Ordner mit den Dateien bleibt liegen: {NAS_MP}/privat/{name})")
+    audit(req.user, f"NAS-Benutzer {name} gelöscht (sein privater Ordner mit den Dateien bleibt liegen: {NAS_MP}/privat/{name})" + (f"; Freigaben ohne Benutzer entfernt (Dateien bleiben): {', '.join(gone)}" if gone else ""))
     return {"ok": True}
 
 
@@ -15490,6 +16036,8 @@ def api_nas_share_save(req):
         if os.path.lexists(path):
             if os.path.islink(path) or not os.path.isdir(path):
                 raise ApiError("Unter diesem Namen liegt schon etwas anderes auf dem NAS.")
+            if new and os.listdir(path) and not b.get("adopt"):
+                raise ApiError(f"Den Ordner „{name}“ gibt es auf dem NAS schon und er ist nicht leer. Als Freigabe bekommt er neue Zugriffsrechte (nur NAS-Benutzer). Möchtest du ihn trotzdem freigeben?", 409)
         else:
             os.mkdir(path)
         try:
@@ -15608,16 +16156,34 @@ def _nas_need_tools():
 
 
 def _nas_fstab(uid):
+    """Trägt den NAS-Speicher in /etc/fstab ein. Steht dort schon eine Zeile für den NAS-Ordner (altes NAS), wird sie auskommentiert und durch die neue ersetzt."""
     line = f"UUID={uid} {NAS_MP} ext4 defaults,noatime,nofail,x-systemd.device-timeout=15s 0 2\n"
     cur = _read("/etc/fstab")
-    if NAS_MP in [l.split()[1] for l in cur.splitlines() if len(l.split()) > 1 and not l.lstrip().startswith("#")]:
-        return
+    keep = []
+    for l in cur.splitlines():
+        f = l.split()
+        if len(f) > 1 and not l.lstrip().startswith("#") and f[1] == NAS_MP:
+            if f[0] == "UUID=" + uid:
+                return                                                     # schon richtig eingetragen
+            keep.append("# vom ServerPanel ersetzt (altes NAS): " + l)
+        else:
+            keep.append(l)
     try:
         shutil.copy2("/etc/fstab", "/etc/fstab.serverpanel-bak")
     except OSError:
         pass
-    with open("/etc/fstab", "a") as f:
-        f.write(("" if cur.endswith("\n") or not cur else "\n") + "# vom ServerPanel eingerichteter NAS-Speicher\n" + line)
+    txt = "\n".join(keep) + ("\n" if keep else "")
+    txt += "# vom ServerPanel eingerichteter NAS-Speicher\n" + line
+    tmp = "/etc/fstab.serverpanel-neu"
+    with open(tmp, "w") as f:
+        f.write(txt)
+    try:
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, "/etc/fstab")
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise ApiError("Die Datei /etc/fstab konnte nicht geschrieben werden.")
     run(["systemctl", "daemon-reload"], timeout=30)
 
 
@@ -15658,62 +16224,99 @@ def api_nas_create(req):
     _nas_need_tools()
     if not run_lock.acquire(blocking=False):
         raise ApiError("Es läuft gerade ein Backup oder eine Wiederherstellung. Bitte später noch einmal.")
+    made = {"parts": [], "md": ""}
     try:
         with NAS_LOCK:
             if nas_cfg()["uuid"] and nas_md():
                 raise ApiError("Es gibt schon einen NAS-Speicher.")
             if os.path.ismount(NAS_MP):
                 raise ApiError(f"{NAS_MP} ist schon belegt.")
+            if os.path.isdir(NAS_MP) and os.listdir(NAS_MP):
+                raise ApiError(f"Der Ordner {NAS_MP} ist nicht leer. Seine Dateien würden unter dem neuen NAS-Speicher verschwinden. Bitte räume ihn zuerst auf.")
             ports, _, _ = nas_scan()
             for d in devs:
                 _nas_check_disk(d, ports, d if d in confirm else "")
-            parts = []
-            for d in devs:
-                blog(f"NAS: Platte {d} wird vorbereitet …")
-                parts.append(_nas_prepare_disk(d, "nas"))
-            n = 2 if level == "raid1" else len(parts)
-            cmd = ["mdadm", "--create", "/dev/md/serverpanel-nas", "--run", "--metadata=1.2", "--level=" + level[4:], f"--raid-devices={n}", "--bitmap=internal", "--name=nas"] + parts + (["missing"] if len(parts) < n else [])
-            rc, out, err = run(cmd, timeout=120)
-            if rc != 0:
-                raise ApiError("Der Verbund konnte nicht angelegt werden: " + (err or out).strip()[-150:])
-            md = _nas_find_md(parts[0])
-            if not md:
-                raise ApiError("Der Verbund ist nicht aufgetaucht. Bitte starte den Server neu und versuche es noch einmal.")
-            uid = (re.search(r"MD_UUID=(\S+)", run(["mdadm", "--detail", "--export", "/dev/" + md], timeout=15)[1]) or [None, ""])[1].replace(":", "").lower()
-            if not uid:
-                raise ApiError("Die Kennung des Verbunds konnte nicht gelesen werden.")
-            rc, out, err = run(["mkfs.ext4", "-F", "-q", "-m", "1", "-L", "nas", "/dev/" + md], timeout=3600)
-            if rc != 0:
-                raise ApiError("Formatieren hat nicht geklappt: " + (err or out).strip()[-150:])
-            os.makedirs(NAS_MP, exist_ok=True)
-            run(["chattr", "+i", NAS_MP], timeout=10)                 # solange nichts eingebunden ist, kann niemand versehentlich auf die System-Platte schreiben
-            rc, out, err = run(["mount", "-o", "noatime", "/dev/" + md, NAS_MP], timeout=60)
-            if rc != 0:
-                raise ApiError("Einbinden hat nicht geklappt: " + (err or out).strip()[-150:])
-            os.chmod(NAS_MP, 0o755)
-            fsu = run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + md], timeout=20)[1].strip()
-            if not fsu:
-                raise ApiError("Die Kennung des Dateisystems konnte nicht gelesen werden. Das NAS ist eingebunden, aber startet nach einem Neustart nicht von selbst.")
-            _nas_fstab(fsu)
-            _nas_mdconf(md)
-            cfg = nas_cfg()
-            with cfg_lock:
-                cfg["uuid"] = uid
-                save_config()
-            nas_spin_apply({_disk_of_blk(os.path.basename(p)) for p in parts})
+            NAS_STATE["busy"] = "Der NAS-Speicher wird gerade eingerichtet. Das kann bei großen Platten lange dauern."
             try:
-                updatedb_protect(True, NAS_MP)
-            except Exception:
-                pass
-            nas_ensure_private()
-            try:
-                nas_write_samba()
-            except ApiError:
-                pass
+                md = _nas_create_locked(devs, level, made)
+            except BaseException:
+                _nas_create_undo(made)                               # halb fertigen Verbund wieder abbauen, damit man es noch einmal versuchen kann
+                raise
+            finally:
+                NAS_STATE["busy"] = ""
     finally:
         run_lock.release()
     audit(req.user, f"NAS-Speicher eingerichtet auf {', '.join(devs)} ({'RAID 5' if level == 'raid5' else 'gespiegelt' if len(devs) == 2 else 'eine Platte, Spiegel später möglich'})")
     return {"ok": True, "md": md}
+
+
+def _nas_create_undo(made):
+    """Nach einem Fehler beim Einrichten: Einbindung lösen, Verbund stoppen und seine Kennung von den neuen Partitionen löschen. Die Platten sind dann wieder frei (und leer)."""
+    try:
+        if os.path.ismount(NAS_MP):
+            run(["umount", NAS_MP], timeout=60)
+        if made.get("md"):
+            run(["mdadm", "--stop", "/dev/" + made["md"]], timeout=60)
+        for part in made.get("parts", []):
+            run(["mdadm", "--zero-superblock", "--force", part], timeout=30)
+        with cfg_lock:
+            if nas_cfg().get("uuid") and not nas_md():
+                nas_cfg()["uuid"] = ""
+                nas_cfg()["single"] = False
+                save_config()
+    except Exception:
+        pass
+
+
+def _nas_create_locked(devs, level, made):
+    parts = []
+    for d in devs:
+        blog(f"NAS: Platte {d} wird vorbereitet …")
+        parts.append(_nas_prepare_disk(d, "nas"))
+    made["parts"] = parts
+    n = 2 if level == "raid1" else len(parts)
+    cmd = ["mdadm", "--create", "/dev/md/serverpanel-nas", "--run", "--metadata=1.2", "--level=" + level[4:], f"--raid-devices={n}", "--bitmap=internal", "--name=nas"] + parts + (["missing"] if len(parts) < n else [])
+    rc, out, err = run(cmd, timeout=120)
+    if rc != 0:
+        raise ApiError("Der Verbund konnte nicht angelegt werden: " + (err or out).strip()[-150:])
+    md = _nas_find_md(parts[0])
+    made["md"] = md
+    if not md:
+        raise ApiError("Der Verbund ist nicht aufgetaucht. Bitte starte den Server neu und versuche es noch einmal.")
+    uid = (re.search(r"MD_UUID=(\S+)", run(["mdadm", "--detail", "--export", "/dev/" + md], timeout=15)[1]) or [None, ""])[1].replace(":", "").lower()
+    if not uid:
+        raise ApiError("Die Kennung des Verbunds konnte nicht gelesen werden.")
+    rc, out, err = run(["mkfs.ext4", "-F", "-q", "-m", "1", "-L", "nas", "/dev/" + md], timeout=3600)
+    if rc != 0:
+        raise ApiError("Formatieren hat nicht geklappt: " + (err or out).strip()[-150:])
+    os.makedirs(NAS_MP, exist_ok=True)
+    run(["chattr", "+i", NAS_MP], timeout=10)                 # solange nichts eingebunden ist, kann niemand versehentlich auf die System-Platte schreiben
+    rc, out, err = run(["mount", "-o", "noatime", "/dev/" + md, NAS_MP], timeout=60)
+    if rc != 0:
+        raise ApiError("Einbinden hat nicht geklappt: " + (err or out).strip()[-150:])
+    os.chmod(NAS_MP, 0o755)
+    fsu = run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + md], timeout=20)[1].strip()
+    if not fsu:
+        raise ApiError("Die Kennung des Dateisystems konnte nicht gelesen werden. Bitte versuche es noch einmal.")
+    _nas_fstab(fsu)
+    cfg = nas_cfg()
+    with cfg_lock:
+        cfg["uuid"] = uid
+        cfg["single"] = level == "raid1" and len(parts) == 1
+        save_config()
+    made["parts"], made["md"] = [], ""                        # ab hier ist alles eingerichtet: nichts mehr abbauen
+    _nas_mdconf(md)
+    nas_spin_apply({_disk_of_blk(os.path.basename(p)) for p in parts})
+    try:
+        updatedb_protect(True, NAS_MP)
+    except Exception:
+        pass
+    nas_ensure_private()
+    try:
+        nas_write_samba()
+    except ApiError:
+        pass
+    return md
 
 
 def api_nas_add(req):
@@ -15744,12 +16347,19 @@ def api_nas_add(req):
             if comp and (e["size"] // 1024) < comp:
                 raise ApiError(f"Die neue Platte ({fmtsize(e['size'])}) ist kleiner als die Plattenhälfte im Verbund. Bitte nimm eine gleich große oder größere.")
             blog(f"NAS: Platte {dev} wird hinzugefügt …")
-            part = _nas_prepare_disk(dev, "nas")
+            NAS_STATE["busy"] = "Eine Platte wird gerade hinzugefügt."
+            try:
+                part = _nas_prepare_disk(dev, "nas")
+            finally:
+                NAS_STATE["busy"] = ""
             run(["mdadm", "--manage", "/dev/" + md, "--remove", "failed"], timeout=30)
             run(["mdadm", "--manage", "/dev/" + md, "--remove", "detached"], timeout=30)
             rc, out, err = run(["mdadm", "--manage", "/dev/" + md, "--add", part], timeout=60)
             if rc != 0:
                 raise ApiError("Die Platte konnte nicht hinzugefügt werden: " + (err or out).strip()[-150:])
+            with cfg_lock:
+                nas_cfg()["single"] = False                          # ab jetzt zählt der Verbund als Spiegel und meldet Ausfälle
+                save_config()
             nas_spin_apply([dev])
             _nas_mdconf(md)
     finally:
@@ -15818,6 +16428,8 @@ def nas_watcher():
             if not nas_cfg()["uuid"]:
                 continue
             st, al = nas_state(), NAS_STATE["alerts"]
+            if st.get("busy"):
+                continue                                             # gerade wird eingerichtet oder vergrößert
             pool = st["pool"]
             if not pool:
                 if "gone" not in al:
@@ -15832,7 +16444,8 @@ def nas_watcher():
             if (time.time() - NAS_USAGE["t"] > 12 * 3600 and pool["mounted"] and not NAS_USAGE["scanning"]
                     and not any(p.get("asleep") for p in st["ports"] if p.get("role") == "member")):         # nur auffrischen, wenn die Platten sowieso laufen (sonst würden wir sie wecken)
                 threading.Thread(target=nas_usage_scan, daemon=True).start()
-            deg = pool["degraded"] > 0 or any(m["state"] == "defekt" for m in pool["members"])
+            single = nas_cfg().get("single") and pool["level"] == "raid1" and not any(m["state"] == "defekt" for m in pool["members"])
+            deg = (pool["degraded"] > 0 and not single) or any(m["state"] == "defekt" for m in pool["members"])
             if deg and "deg" not in al:
                 al["deg"] = 1
                 notify("disk", "🔴 NAS: Eine Platte im Verbund fehlt oder ist defekt. Die Daten sind noch da, aber nicht mehr gesichert. Stecke eine neue Platte an einen NAS-Anschluss und bestätige sie auf der Seite NAS.", key="nas-deg", min_gap=3600)
@@ -16142,6 +16755,10 @@ ROUTES = {
     ("POST", "/api/web/tunnel_install"): (api_web_tunnel_install, "admin"),
     ("POST", "/api/web/tunnel_token"): (api_web_tunnel_token, "admin"),
     ("POST", "/api/web/quick"): (api_web_quick, "admin"),
+    ("POST", "/api/web/konto_add"): (api_web_konto_add, "admin"),
+    ("POST", "/api/web/konto_del"): (api_web_konto_del, "admin"),
+    ("POST", "/api/web/dns_connect"): (api_web_dns_connect, "admin"),
+    ("POST", "/api/web/dns_sync"): (api_web_dns_sync, "admin"),
     ("POST", "/api/web/tunnel_ext"): (api_web_tunnel_ext, "admin"),
     ("POST", "/api/web/tunnel_log"): (api_web_tunnel_log, "admin"),
     ("POST", "/api/games/install"): (api_games_install, "admin"),
@@ -16367,6 +16984,7 @@ def serve():
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()
+    threading.Thread(target=wk_dns_loop, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -18759,7 +19377,21 @@ function ViewFiles(root) {
 function ViewNas(root) {
   let st = null, busy = false, working = false;
   const body = h('div', { class: 'stack' });
-  root.append(head('NAS', 'Dein Netzwerk-Speicher. Wähle die SATA-Anschlüsse für die NAS-Platten, lege Benutzer und Freigaben an. Wenn niemand zugreift, gehen die Platten schlafen.'), body);
+  const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
+  function openHelp() {
+    const d = dialog('Anleitung: NAS einrichten', h('div', { class: 'stack' },
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, '1. Anschlüsse: '), 'Schalte die Anschlüsse ein, an denen deine NAS-Platten hängen. Die System- und Backup-Platte sind gesperrt.'),
+        li(h('b', null, '2. Speicher: '), 'Wähle die Platten und „Einrichten“. Eine Platte geht auch, dann hast du noch keinen Ausfallschutz. Eine zweite kannst du später dazustecken, dann wird gespiegelt. Zum Bestätigen musst du bei Platten mit Daten deren Namen eintippen. Alles darauf wird gelöscht.'),
+        li(h('b', null, '3. Benutzer: '), 'Lege für jede Person einen NAS-Benutzer an. Er bekommt einen privaten Ordner, den nur er sieht, und kann sich nicht am Server anmelden.'),
+        li(h('b', null, '4. Freigaben: '), 'Eine Freigabe ist ein Ordner im Netzwerk. Bestimme pro Benutzer: kein Zugriff, nur lesen oder lesen + schreiben.'),
+        li(h('b', null, 'Verbinden: '), 'Windows: im Explorer \\\\' + ip + '\\Freigabe eingeben. Mac: Finder, „Mit Server verbinden“, smb://' + ip + '/Freigabe. Handy: eine SMB-App.'),
+        li(h('b', null, 'Platte kaputt oder tauschen: '), 'Neue Platte anstecken und unten „Als Ersatz“ oder „Als Reserve“ wählen. Das NAS bleibt dabei nutzbar.')),
+      h('div', { class: 'notice warn' }, 'Das NAS ist nur im Heimnetz erreichbar. Leite den Port 445 niemals im Router weiter. Ein Spiegel ersetzt kein Backup: Löschst du eine Datei, ist sie auf beiden Platten weg.')),
+      [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
+  }
+  const helpBtn = h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => openHelp() }, '!');
+  root.append(head('NAS', 'Dein Netzwerk-Speicher: Platten wählen, Benutzer und Freigaben anlegen. Ohne Zugriff gehen die Platten schlafen.', helpBtn), body);
   const ip = location.hostname;
   const MIN = [[1, '1 Minute'], [2, '2 Minuten'], [5, '5 Minuten'], [10, '10 Minuten'], [30, '30 Minuten'], [60, '1 Stunde'], [0, 'nie (immer an)']];
   const pNum = id => { const x = st && st.ports.find(q => q.port === id); return x && x.label ? x.label : id; };
@@ -18814,7 +19446,8 @@ function ViewNas(root) {
         chip, r);
     });
     return h('div', { class: 'plate' }, h('div', { class: 'pt' }, '1. Anschlüsse fürs NAS'),
-      h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'Schalte die Anschlüsse ein, an denen NAS-Platten hängen oder hängen sollen. SATA, USB und Thunderbolt gehen. USB- und Thunderbolt-Anschlüsse erscheinen hier, sobald eine Platte angesteckt ist: Erst anstecken, dann einschalten. Die System-Platte und die Backup-Platte lassen sich nicht auswählen. Die SATA-Nummer kann vom Aufdruck auf dem Mainboard abweichen, darum siehst du bei jedem Anschluss, welche Platte dran hängt.'),
+      h('p', { class: 'hint', style: 'margin-bottom:6px' }, 'Schalte die Anschlüsse ein, an denen NAS-Platten hängen sollen.'),
+      h('details', { class: 'fold', style: 'margin-bottom:10px' }, h('summary', null, 'Mehr dazu'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'SATA, USB und Thunderbolt gehen. USB- und Thunderbolt-Anschlüsse erscheinen erst, wenn eine Platte angesteckt ist: erst anstecken, dann einschalten. Die System- und die Backup-Platte lassen sich nicht auswählen. Die SATA-Nummer kann vom Aufdruck auf dem Mainboard abweichen, darum siehst du bei jedem Anschluss, welche Platte dran hängt.')),
       rows.length ? h('div', null, ...rows) : h('div', { class: 'empty' }, h('b', null, 'Keine Anschlüsse gefunden'), 'Stecke eine Platte an (SATA, USB oder Thunderbolt), dann erscheint ihr Anschluss hier.'));
   }
 
@@ -18829,7 +19462,7 @@ function ViewNas(root) {
       const info = h('p', { class: 'hint' });
       const showInfo = () => { info.textContent = level === 'raid1'
         ? 'Spiegel (RAID 1): Mit einer Platte hast du noch keinen Ausfallschutz, kannst aber später jederzeit eine zweite dazustecken. Mit zwei Platten wird sofort gespiegelt, eine darf ausfallen. Nutzbar ist die Größe einer Platte.'
-        : 'RAID 5: Du brauchst jetzt drei bis sechs Platten, eine darf ausfallen. Nutzbar ist der Platz aller Platten außer einer. Nachträglich Platten hinzufügen geht bei RAID 5 nicht. Platten verschiedener Größe: Es zählt nur die kleinste. Der Aufbau dauert bei großen Platten viele Stunden. Bei Stromausfall während des Schreibens ist ein Verlust einzelner Dateien möglich, ein kleines Notstromgerät (USV) hilft.'; };
+        : 'RAID 5: Drei bis sechs Platten, eine darf ausfallen. Nutzbar ist der Platz aller Platten außer einer, bei verschiedenen Größen zählt die kleinste. Platten nachträglich hinzufügen geht nicht. Der Aufbau dauert viele Stunden. Bei Stromausfall sind einzelne Dateien in Gefahr, eine USV hilft.'; };
       const lv = h('select', { 'aria-label': 'RAID-Art', onchange: e => { level = e.target.value; showInfo(); } }, h('option', { value: 'raid1' }, 'Spiegel (RAID 1), eine bis zwei Platten'), h('option', { value: 'raid5' }, 'RAID 5, drei bis sechs Platten'));
       showInfo();
       return h('div', { class: 'plate' }, t, h('div', { class: 'stack' }, h('label', { class: 'field' }, h('span', null, 'Art'), lv), info,
@@ -18869,7 +19502,7 @@ function ViewNas(root) {
     if (cp.will_grow) capNodes.push(h('div', { class: 'notice ok' }, h('b', null, 'Größere Platten erkannt: '), 'Der Speicher wächst gleich von selbst, pro Platte von ' + fmtB(cp.now) + ' auf ' + fmtB(cp.possible) + '. Währenddessen kannst du das NAS ganz normal benutzen.'));
     if (cp.last && cp.last.ok && cp.last.t > Date.now() / 1000 - 7 * 86400) capNodes.push(h('div', { class: 'hint' }, 'Zuletzt gewachsen ' + ago(cp.last.t) + ': pro Platte von ' + fmtB(cp.last.from) + ' auf ' + fmtB(cp.last.to) + '.'));
     if (cp.last && cp.last.ok === false) capNodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Das automatische Vergrößern hat nicht geklappt: '), cp.last.msg));
-    const memHint = h('div', { class: 'hint' }, 'Platten tauschen: Neue (größere) Platte an einen NAS-Anschluss stecken, unten als Reserve übernehmen, dann bei der alten Platte auf „Ersetzen“ klicken. Sind am Ende alle Platten größer, wächst der Speicher automatisch. Bei einem Spiegel mit einer Platte: neue Platte als Ersatz übernehmen, abwarten, dann die alte „Herausnehmen“.');
+    const memHint = h('details', { class: 'fold' }, h('summary', null, 'Platten tauschen oder vergrößern'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'Neue (größere) Platte an einen NAS-Anschluss stecken, unten als Reserve übernehmen, dann bei der alten Platte auf „Ersetzen“ klicken. Sind am Ende alle Platten größer, wächst der Speicher automatisch. Bei einem Spiegel mit einer Platte: neue Platte als Ersatz übernehmen, abwarten, dann die alte „Herausnehmen“.'));
     const spinFail = (st.spin_fail || []).length ? h('div', { class: 'notice warn' }, h('b', null, 'Ruhemodus klappt nicht bei ' + st.spin_fail.join(', ') + '. '), 'Das ist bei USB-Gehäusen häufig: Sie reichen den Befehl nicht an die Platte weiter. Die Platte läuft dann durch. Ein anderes Gehäuse oder SATA hilft.') : null;
     const sel = h('select', { 'aria-label': 'Schlafen nach', onchange: async e => { try { await api('/api/nas/spin', { minutes: +e.target.value }); toast('Gespeichert.', 'ok'); } catch (er) { fail(er); load(); } } }, ...MIN.map(([v, l]) => h('option', { value: v, selected: v === st.spin }, l)));
     return h('div', { class: 'plate' }, t, h('div', { class: 'stack' },
@@ -18880,7 +19513,7 @@ function ViewNas(root) {
       cand.length ? h('div', null, ...cand) : null,
       spinFail,
       h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('div', { class: 'nm' }, 'Platten schlafen legen'), h('div', { class: 'hint' }, 'Nach so langer Zeit ohne Zugriff gehen die NAS-Platten aus. Beim nächsten Zugriff laufen sie in ein paar Sekunden wieder an.')), sel),
-      h('div', { class: 'hint' }, 'Gut zu wissen: Linux prüft einen Spiegel einmal im Monat komplett. Dann laufen die Platten einige Stunden. Das ist gewollt, es findet versteckte Fehler früh.')));
+      h('details', { class: 'fold' }, h('summary', null, 'Gut zu wissen'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'Linux prüft einen Spiegel einmal im Monat komplett. Dann laufen die Platten einige Stunden. Das ist gewollt, es findet versteckte Fehler früh.'))));
   }
 
   const usageOf = u => (st.usage && st.usage.users || []).find(x => x.name === u);
@@ -18917,7 +19550,7 @@ function ViewNas(root) {
       h('button', { class: 'btn grey sm', 'aria-label': s.name + ' entfernen', onclick: async () => { if (await confirmBox('Freigabe entfernen?', '„' + s.name + '“ ist danach im Netzwerk nicht mehr sichtbar. Die Dateien bleiben auf dem NAS liegen.', 'Entfernen')) act('/api/nas/shares/delete', { name: s.name }, 'Freigabe entfernt.'); } }, icon('x'))));
     return h('div', { class: 'plate' }, h('div', { class: 'pt' }, '4. Freigaben (Ordner im Netzwerk)', h('span', { class: 'r' }, h('button', { class: 'btn blue sm', disabled: !ready, onclick: () => shareDialog(null) }, icon('plus'), 'Neue Freigabe'))),
       rows.length ? h('div', null, ...rows) : h('div', { class: 'hint' }, ready ? 'Noch keine Freigaben. Eine Freigabe ist ein Ordner, den du ausgewählten Benutzern im Netzwerk zeigst.' : 'Dafür brauchst du erst den Speicher und mindestens einen NAS-Benutzer.'),
-      h('div', { class: 'hint', style: 'margin-top:10px' }, 'Sicherheit: Das NAS ist nur in deinem Heimnetz erreichbar (nicht aus dem Internet), nur mit Benutzername und Passwort, die Verbindung wird verschlüsselt, wenn dein Gerät das kann. Leite den Port 445 niemals im Router weiter.'));
+      h('div', { class: 'hint', style: 'margin-top:10px' }, 'Nur im Heimnetz, nur mit Passwort. Leite den Port 445 niemals im Router weiter.'));
   }
   function shareDialog(s) {
     const name = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'zum Beispiel familie', value: s ? s.name : '', disabled: !!s });
@@ -18930,14 +19563,21 @@ function ViewNas(root) {
       h('div', { class: 'nm' }, 'Wer darf was?'), h('div', { class: 'whogrid' }, ...sels.flatMap(([u, sel]) => [h('span', null, u), sel]))),
       [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn blue', onclick: guardClick(async () => {
         const rw = sels.filter(([, x]) => x.value === 'rw').map(([u]) => u), ro = sels.filter(([, x]) => x.value === 'ro').map(([u]) => u);
-        if (await act('/api/nas/shares/save', { name: name.value.trim(), rw, ro }, 'Gespeichert.')) d.close();
+        const nm = name.value.trim();
+        try { await api('/api/nas/shares/save', { name: nm, rw, ro }); toast('Gespeichert.', 'ok'); d.close(); await load(); return; }
+        catch (e) {
+          if (e.status !== 409) { fail(e); return; }
+          if (!await confirmBox('Vorhandenen Ordner freigeben?', e.message, 'Freigeben', 'blue')) return;
+        }
+        if (await act('/api/nas/shares/save', { name: nm, rw, ro, adopt: true }, 'Gespeichert.')) d.close();
       }) }, 'Speichern')]);
     if (!s) name.focus();
   }
 
   function draw() {
     const smb = st.smb;
-    body.replaceChildren(...[installPlate(), portsPlate(), poolPlate(), usersPlate(), sharesPlate(),
+    if (st.busy && !st.pkgs) { body.replaceChildren(h('div', { class: 'notice info' }, h('b', null, 'Bitte warten. '), st.busy)); return; }
+    body.replaceChildren(...[st.busy ? h('div', { class: 'notice info' }, h('b', null, 'Bitte warten. '), st.busy + ' Die Anzeige unten ist der Stand von vorhin.') : null, installPlate(), portsPlate(), poolPlate(), usersPlate(), sharesPlate(),
       st.pkgs.samba && st.pool ? h('div', { class: 'hint' }, 'Samba (Netzwerk-Freigabe): ' + (smb === 'active' ? 'läuft' : 'läuft nicht (' + (smb || 'unbekannt') + ')')) : null].filter(Boolean));
   }
   async function load() {
@@ -20012,6 +20652,155 @@ async function webDownload(sid, path) {                         // path '' = die
   } catch (e) { fail(e); }
 }
 
+// Datei: web/js/webseiten_konten.js
+// Webseiten: Konten bei Anbietern (Tunnel: Cloudflare, ngrok, Tailscale; Domain: IONOS, GoDaddy, Strato), mehrere je Anbieter, mit Anleitung (!)
+const KP = {
+  cloudflare: { name: 'Cloudflare', kind: 'tunnel', text: 'Tunnel mit HTTPS. Deine Domain muss bei Cloudflare liegen. Das Panel richtet alles selbst ein.' },
+  ngrok: { name: 'ngrok', kind: 'tunnel', text: 'Tunnel mit fester Adresse (auch im kostenlosen Konto).' },
+  tailscale: { name: 'Tailscale', kind: 'tunnel', text: 'Funnel: eine öffentliche Adresse der Form name.dein-tailnet.ts.net.' },
+  ionos: { name: 'IONOS', kind: 'dns', text: 'Deine Domain bei IONOS zeigt auf den Server. Das Panel setzt den Eintrag selbst.' },
+  godaddy: { name: 'GoDaddy', kind: 'dns', text: 'Deine Domain bei GoDaddy zeigt auf den Server. Das Panel setzt den Eintrag selbst.' },
+  strato: { name: 'Strato', kind: 'dns', text: 'Strato kennt nur DynDNS: Das Panel meldet deine Adresse dort an und hält sie aktuell.' }
+};
+function kpSteps(prov) {                                       // Anleitung (!): wo man Schlüssel bekommt und was zu tun ist
+  const ol = (...li) => h('ol', { class: 'steps', style: 'margin-top:8px' }, ...li.map(x => h('li', null, x)));
+  const router = 'Im Router musst du Port 80 und 443 an diesen Server weiterleiten (Portfreigabe). Danach schaltest du bei der Webseite unter „Sicherheit“ HTTPS ein.';
+  if (prov === 'cloudflare') return cfSteps();
+  if (prov === 'ngrok') return ol('Lege auf ngrok.com ein Konto an (kostenlos).', 'Auf dashboard.ngrok.com unter „Domains“ eine Domain erstellen (das Gratis-Konto bekommt eine feste Adresse wie name.ngrok-free.app). Diese Adresse brauchst du unten.', 'Unter „Your Authtoken“ den Authtoken kopieren.', 'ngrok muss auf dem Server installiert sein: Anleitung für Linux auf ngrok.com/download (nach der Installation meldet ngrok sich hier als „bereit“).', 'Authtoken und Adresse unten einfügen. Das Panel startet den Tunnel als eigenen, abgeschotteten Dienst. Im Router ist nichts nötig.');
+  if (prov === 'tailscale') return ol('Tailscale muss auf dem Server installiert sein: tailscale.com/download (Linux). Das Panel startet für dieses Konto eine eigene, getrennte Tailscale-Instanz.', 'In der Tailscale-Verwaltung (login.tailscale.com) unter „DNS“ „HTTPS-Zertifikate“ aktivieren.', 'Unter „Access controls“ Funnel erlauben (dort gibt es einen Knopf „Funnel aktivieren“).', 'Unter „Settings“, „Keys“ einen „Auth key“ erzeugen und kopieren (beginnt mit tskey-).', 'Die Adresse besteht aus Gerätename, Tailnet-Name und .ts.net, zum Beispiel mein-server.tail1234.ts.net. Der Tailnet-Name steht unter „DNS“. Der erste Teil (mein-server) wird der Gerätename und darf in deinem Tailscale noch nicht vergeben sein.', 'Auth-Key und Adresse unten einfügen. Im Router ist nichts nötig.');
+  if (prov === 'ionos') return ol('Deine Domain liegt bei IONOS und nutzt die IONOS-Nameserver.', 'Öffne developer.hosting.ionos.de, melde dich an und erzeuge unter „API-Schlüssel“ einen Schlüssel für die DNS-Schnittstelle.', 'Kopiere ihn in der Form „Präfix.Schlüssel“ (mit dem Punkt in der Mitte) und füge ihn unten ein.', router);
+  if (prov === 'godaddy') return ol('Deine Domain liegt bei GoDaddy und nutzt die GoDaddy-Nameserver.', 'Öffne developer.godaddy.com/keys und wähle „Create New API Key“ mit der Umgebung „Production“.', 'Kopiere „Key“ und „Secret“ in die beiden Felder unten. Hinweis: GoDaddy gibt die Schnittstelle nur für Konten mit mindestens 10 Domains oder mit Domain-Pro-Tarif frei.', router);
+  return ol('Strato hat keine echte DNS-Schnittstelle, nur DynDNS. Das genügt, um eine Adresse auf deinen Anschluss zeigen zu lassen.', 'Im Strato-Kundenservice: „Domains“, „Domainverwaltung“, bei der Domain „DNS-Einstellungen“ bzw. „DynDNS“ und dort DynDNS für die gewünschte Adresse (zum Beispiel www.meine-domain.de) einschalten.', 'Strato zeigt dort einen Benutzernamen (meist die Domain) und ein DynDNS-Passwort an. Beide trägst du unten ein.', 'Strato ändert nur den Eintrag der freigeschalteten Adresse. Eine weitere Adresse brauchst du als weiteres Konto.', router);
+}
+function kpHelp(prov) {                                         // aufklappbare Anleitung mit „!“
+  return h('details', { class: 'kp-help' }, h('summary', { style: 'cursor:pointer;font-weight:600' }, h('span', { class: 'chip info', style: 'margin-right:8px;font-weight:800' }, '!'), 'Anleitung: Zugang zu ' + KP[prov].name + ' einrichten'), kpSteps(prov));
+}
+function kpChoose(onPick, D, cb, preId, close) {                                     // Auswahl des Anbieters
+  const card = p => h('button', { class: 'btn grey', type: 'button', style: 'text-align:left;height:auto;padding:12px 14px;display:block;white-space:normal;border-radius:14px', onclick: () => onPick(p) }, h('b', null, KP[p].name), h('div', { class: 'hint', style: 'margin-top:4px;font-weight:400' }, KP[p].text));
+  const grid = list => h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px' }, ...list.map(card));
+  const have = D ? D.tunnel.konten.filter(k => k.prov === 'cloudflare' || k.kind === 'dns') : [];
+  const old = have.length ? h('div', null, h('b', null, 'Vorhandenes Konto benutzen'), h('div', { class: 'hint' }, 'Eine weitere Adresse über ein Konto, das schon eingerichtet ist.'),
+    h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px' }, ...have.map(k => h('button', { class: 'btn grey', type: 'button', style: 'text-align:left;height:auto;padding:12px 14px;display:block;white-space:normal;border-radius:14px', onclick: () => { close(); if (k.prov === 'cloudflare') cfConnect(D.sites, preId, cb, D.tunnel.konten.filter(x => x.prov === 'cloudflare'), k.id); else dnsConnect(D, k.id, cb, preId); } }, h('b', null, k.label), h('div', { class: 'hint', style: 'margin-top:4px;font-weight:400' }, k.name + (k.hosts.length ? ', ' + k.hosts.length + ' Adresse' + (k.hosts.length > 1 ? 'n' : '') : '')))))) : null;
+  return h('div', { class: 'stack' }, old,
+    h('div', null, h('b', null, 'Neues Konto: Tunnel, ohne Router-Einstellungen'), h('div', { class: 'hint' }, 'Besucher kommen über den Anbieter zu dir. Gut bei Mobilfunk oder DS-Lite.'), grid(['cloudflare', 'ngrok', 'tailscale'])),
+    h('div', null, h('b', null, 'Neues Konto: Domain-Anbieter, Domain zeigt auf deinen Server'), h('div', { class: 'hint' }, 'Dafür müssen im Router Port 80 und 443 zu diesem Server offen sein.'), grid(['ionos', 'godaddy', 'strato'])));
+}
+function kontoAdd(D, cb, preId) {                               // „Konto hinzufügen“: erst Anbieter wählen, dann Zugangsdaten
+  const area = h('div', { class: 'stack' });
+  let dlg = null;
+  const sites = D.sites;
+  const v = { prov: '', label: '', a: '', b: '', host: '', id: preId || (sites[0] && sites[0].id) };
+  const inp = (label, key, opt) => h('label', { class: 'field' }, h('span', null, label), h('input', Object.assign({ type: 'text', autocomplete: 'off', spellcheck: 'false', oninput: e => { v[key] = e.target.value; } }, opt || {})));
+  const sec = (label, key, ph) => inp(label, key, { type: 'password', placeholder: ph || '' });
+  function pick(p) {
+    if (p === 'cloudflare') { dlg.close(); return cfConnect(sites, preId, cb, D.tunnel.konten.filter(k => k.prov === 'cloudflare'), ''); }
+    v.prov = p; v.label = ''; v.a = ''; v.b = ''; v.host = '';
+    const kind = KP[p].kind, miss = kind === 'tunnel' && !D.tunnel.progs[p];
+    const f = [];
+    f.push(h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('button', { class: 'btn grey sm', type: 'button', onclick: () => { v.prov = ''; area.replaceChildren(kpChoose(pick, D, cb, preId, () => dlg.close())); setBtn(); } }, '← Anbieter'), h('b', null, KP[p].name)));
+    if (miss) f.push(h('div', { class: 'notice warn' }, h('b', null, KP[p].name + ' ist auf diesem Server noch nicht installiert. '), 'Installiere es zuerst (siehe Anleitung), dann geht es hier weiter.'));
+    f.push(kpHelp(p));
+    f.push(inp('Name für dieses Konto (damit du mehrere unterscheiden kannst)', 'label', { placeholder: KP[p].name + ' privat', maxlength: 40 }));
+    if (kind === 'tunnel') {
+      if (sites.length > 1) f.push(h('label', { class: 'field' }, h('span', null, 'Webseite'), h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)))));
+      f.push(inp(p === 'ngrok' ? 'Adresse (deine ngrok-Domain)' : 'Adresse (Gerätename.Tailnet.ts.net)', 'host', { placeholder: p === 'ngrok' ? 'name.ngrok-free.app' : 'mein-server.dein-tailnet.ts.net' }));
+      f.push(sec(p === 'ngrok' ? 'ngrok-Authtoken' : 'Tailscale-Auth-Key', 'a', p === 'ngrok' ? 'Authtoken hier einfügen' : 'tskey-auth-…'));
+    } else if (p === 'ionos') f.push(sec('IONOS-API-Schlüssel', 'a', 'Präfix.Schlüssel'));
+    else if (p === 'godaddy') { f.push(inp('Key', 'a', { type: 'password' })); f.push(sec('Secret', 'b')); }
+    else { f.push(inp('DynDNS-Benutzername (meist die Domain)', 'a', { placeholder: 'meine-domain.de' })); f.push(sec('DynDNS-Passwort', 'b')); }
+    f.push(h('div', { class: 'hint' }, 'Der Zugang wird nur für root lesbar auf dem Server gespeichert und nie angezeigt.'));
+    area.replaceChildren(...f); setBtn();
+  }
+  const go = h('button', { class: 'btn go', onclick: guardClick(async () => {
+    if (!v.prov) return;
+    const t = KP[v.prov].kind === 'tunnel';
+    if (!v.a.trim() || (t && !v.host.trim()) || (['godaddy', 'strato'].includes(v.prov) && !v.b.trim())) return toast('Bitte alle Felder ausfüllen.', 'bad');
+    try {
+      toast('Wird eingerichtet …', 'info');
+      const r = await api('/api/web/konto_add', { prov: v.prov, label: v.label.trim(), a: v.a.trim(), b: v.b.trim(), host: v.host.trim(), id: v.id });
+      dlg.close();
+      if (t) { toast(r.active ? 'Verbunden: ' + v.host.trim() + ' ist über ' + KP[v.prov].name + ' erreichbar.' : 'Angelegt, aber der Tunnel läuft noch nicht. Sieh ins Protokoll.', r.active ? 'ok' : 'warn'); if (cb) cb(); }
+      else { toast('Konto gespeichert. Jetzt die Adresse verbinden.', 'ok'); if (cb) cb(); dnsConnect(D, r.konto, cb, v.id); }
+    } catch (e) { fail(e); }
+  }) }, 'Konto verbinden');
+  function setBtn() { go.style.display = v.prov ? '' : 'none'; }
+  area.replaceChildren(kpChoose(pick, D, cb, preId, () => dlg.close())); setBtn();
+  dlg = dialog('Konto hinzufügen', area, [h('button', { class: 'btn grey', onclick: () => dlg.close() }, 'Abbrechen'), go]);
+}
+function dnsConnect(D, kid, cb, preId) {                         // Adresse über ein Domain-Konto auf den Server zeigen lassen
+  const k = D.tunnel.konten.find(x => x.id === kid) || { label: '', prov: 'ionos' };
+  const v = { id: preId || (D.sites[0] && D.sites[0].id), hostname: '' };
+  const sel = D.sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...D.sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)))) : null;
+  const d = dialog('Adresse über ' + (KP[k.prov] || KP.ionos).name + ' verbinden', h('div', { class: 'stack' },
+    h('p', null, 'Das Panel setzt bei ' + (KP[k.prov] || KP.ionos).name + ' den Eintrag so, dass die Adresse auf den öffentlichen Anschluss dieses Servers zeigt, und hält ihn aktuell, wenn sich die Adresse deines Anschlusses ändert.'),
+    sel, h('label', { class: 'field' }, h('span', null, 'Adresse, unter der die Seite erreichbar sein soll'), h('input', { type: 'text', placeholder: 'www.meine-domain.de', oninput: e => { v.hostname = e.target.value; } })),
+    h('div', { class: 'hint' }, 'Die öffentliche Adresse wird über api.ipify.org ermittelt. Bei Mobilfunk oder DS-Lite geht das nicht, nimm dann einen Tunnel.')),
+    [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Später'), h('button', { class: 'btn go', onclick: guardClick(async () => {
+      if (!v.hostname.trim()) return toast('Bitte die Adresse eingeben.', 'bad');
+      try {
+        const r = await api('/api/web/dns_connect', { konto: kid, id: v.id, hostname: v.hostname.trim() });
+        d.close(); toast(r.msg + ' ' + v.hostname.trim() + ' zeigt jetzt auf ' + r.ip + '.', 'ok');
+        const dd = dialog('Fast fertig: Router und HTTPS', h('div', { class: 'stack' }, h('p', null, v.hostname.trim() + ' zeigt jetzt auf ' + r.ip + '. Es kann einige Minuten dauern, bis das überall bekannt ist.'),
+          h('ol', { class: 'steps' }, h('li', null, 'Leite im Router Port 80 und 443 an diesen Server weiter.'), h('li', null, 'Öffne die Webseite, dann „Sicherheit“, und schalte HTTPS ein (kostenloses Zertifikat von Let’s Encrypt).')),
+          h('div', { class: 'hint' }, 'Firewall des Servers: Port 80 ' + (r.fw && r.fw.http === 'no' ? 'blockiert' : 'frei') + ', Port 443 ' + (r.fw && r.fw.https === 'no' ? 'blockiert' : 'frei') + '.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Verstanden')]);
+        if (cb) cb();
+      } catch (e) { fail(e); }
+    }) }, 'Verbinden')]);
+}
+function kontoRow(D, k, cb) {                                    // eine Zeile je Konto
+  const t = k.kind === 'tunnel';
+  const bad = t ? !k.active : !!k.err;
+  const stateTxt = t ? (!k.prog ? 'Programm fehlt' : k.active ? 'läuft' : 'läuft nicht') : (k.err ? 'Fehler beim Abgleich' : k.hosts.length ? 'verbunden' : 'noch keine Adresse');
+  const lbl = h('div', { class: 'lb' }, h('div', { class: 'row wrap', style: 'gap:8px;align-items:center' }, lamp(bad || !k.prog ? 'warn' : k.hosts.length ? 'ok' : 'info'), h('b', null, k.label), h('span', { class: 'chip' }, k.name), h('span', { class: 'chip ' + (bad ? 'warn' : 'ok') }, stateTxt)),
+    k.hosts.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...k.hosts.map(x => h('a', { class: 'chip ' + (bad ? 'warn' : 'ok'), href: (t ? 'https://' : 'http://') + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  →  ' + x.name))) : null,
+    !t && k.ip ? h('div', { class: 'hint', style: 'margin-top:6px' }, 'Zeigt auf ' + k.ip + (k.at ? ', zuletzt abgeglichen ' + new Date(k.at * 1000).toLocaleString('de-DE') : '') + '.') : null,
+    k.err ? h('div', { class: 'hint', style: 'margin-top:6px;color:var(--bad,#c0392b)' }, k.err) : null);
+  const acts = [];
+  if (k.prov === 'cloudflare') acts.push(h('button', { class: k.hosts.length ? 'btn grey sm' : 'btn go sm', disabled: !D.sites.length || !D.tunnel.installed, onclick: () => cfConnect(D.sites, null, cb, D.tunnel.konten.filter(x => x.prov === 'cloudflare'), k.id) }, 'Adresse hinzufügen …'));
+  if (!t) {
+    acts.push(h('button', { class: k.hosts.length ? 'btn grey sm' : 'btn go sm', disabled: !D.sites.length, onclick: () => dnsConnect(D, k.id, cb) }, 'Adresse hinzufügen …'));
+    if (k.hosts.length) acts.push(h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { const r = await api('/api/web/dns_sync', { id: k.id }); toast(r.msg, 'ok'); cb(); } catch (e) { fail(e); cb(); } }) }, 'Jetzt abgleichen'));
+  } else if (k.set) acts.push(h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { const r = await api('/api/web/tunnel_log', { konto: k.id }); const dd = dialog('Protokoll: ' + k.label, h('div', { class: 'stack' }, h('div', { class: 'hint' }, r.active ? 'Der Tunnel-Dienst läuft.' : 'Der Tunnel-Dienst läuft NICHT.'), h('pre', { class: 'logbox well', style: 'max-height:320px;white-space:pre-wrap;word-break:break-all' }, r.lines.length ? r.lines.join('\n') : 'Keine Meldungen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Schließen')]); } catch (e) { fail(e); } }) }, 'Protokoll'));
+  acts.push(h('button', { class: 'btn grey sm', onclick: guardClick(async () => {
+    if (!await confirmBox('Konto entfernen?', '„' + k.label + '“ wird hier entfernt: Zugang, Dienst und Zuordnung. ' + (t ? 'Die Webseiten sind dann nicht mehr über diesen Tunnel erreichbar. ' : 'Die Einträge beim Anbieter bleiben bestehen. ') + 'Beim Anbieter selbst wird nichts gelöscht.', 'Entfernen')) return;
+    try { await api('/api/web/konto_del', { id: k.id }); toast('Das Konto ist entfernt.', 'ok'); cb(); } catch (e) { fail(e); }
+  }) }, 'Entfernen'));
+  return h('div', { class: 'gmrow' }, lbl, h('div', { class: 'row wrap', style: 'gap:8px;justify-content:flex-end' }, ...acts));
+}
+function cfConnect(sites, preId, cb, kontenCF, preKonto) {      // Domain mit einem Klick über Cloudflare verbinden; mehrere Cloudflare-Konten möglich
+  const kn = (kontenCF || []).filter(k => k.token || !k.manual);
+  const v = { id: preId || (sites[0] && sites[0].id), hostname: '', token: '', label: '', remember: true, konto: preKonto === undefined ? (kn[0] ? kn[0].id : '') : preKonto };
+  const sel = h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)));
+  const ksel = h('select', { 'aria-label': 'Cloudflare-Konto', onchange: e => { v.konto = e.target.value; zones = []; drawTok(); loadZones(); } }, ...kn.map(k => h('option', { value: k.id, selected: k.id === v.konto }, k.label + (k.token ? '' : ' (Token fehlt)'))), h('option', { value: '', selected: !v.konto }, 'Neues Cloudflare-Konto'));
+  const area = h('div', { class: 'stack' });
+  let zones = [];
+  const cur = () => kn.find(k => k.id === v.konto);
+  const saved = () => !!(cur() && cur().token);
+  function drawTok() {
+    if (saved()) area.replaceChildren(h('div', { class: 'notice ok' }, h('b', null, 'Der Token von „' + cur().label + '“ ist gespeichert. '), 'Du musst nichts einfügen, nur die Adresse eintragen.'),
+      zones.length ? h('div', { class: 'hint' }, 'Domains in diesem Cloudflare-Konto: ' + zones.join(', ') + '. Die Adresse muss zu einer davon gehören.') : null);
+    else area.replaceChildren(h('details', { open: !v.konto }, h('summary', { style: 'cursor:pointer;font-weight:600' }, h('span', { class: 'chip info', style: 'margin-right:8px;font-weight:800' }, '!'), 'Anleitung: Cloudflare-Token erstellen (einmalig, etwa 3 Minuten)'), cfSteps(), h('div', { class: 'hint' }, 'Mit „Alle Domains“ genügt dieser eine Token für alle Webseiten und Domains dieses Cloudflare-Kontos.')),
+      v.konto ? null : h('label', { class: 'field' }, h('span', null, 'Name für dieses Konto (damit du mehrere unterscheiden kannst)'), h('input', { type: 'text', maxlength: 40, placeholder: 'Cloudflare Firma', oninput: e => { v.label = e.target.value; } })),
+      h('label', { class: 'field' }, h('span', null, 'Cloudflare-API-Token'), h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Token hier einfügen', oninput: e => { v.token = e.target.value; } })),
+      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: v.remember, onchange: e => { v.remember = e.target.checked; } }), h('span', null, 'Token auf diesem Server merken (nur für root lesbar), damit ich ihn bei der nächsten Webseite nicht wieder einfügen muss')));
+  }
+  function loadZones() { if (saved()) api('/api/web/cf_zones', { konto: v.konto }).then(r => { zones = r.zones || []; drawTok(); }).catch(() => { }); }
+  drawTok(); loadZones();
+  const body = h('div', { class: 'stack' }, h('p', null, 'Das ServerPanel richtet bei Cloudflare alles selbst ein: Es legt den Tunnel an, trägt die Adresse in deine Domain ein und startet den Tunnel. Danach ist die Seite unter dieser Adresse mit HTTPS erreichbar, ohne Router-Einstellungen.'),
+    kn.length ? h('label', { class: 'field' }, h('span', null, 'Cloudflare-Konto'), ksel) : null,
+    sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), sel) : null,
+    h('label', { class: 'field' }, h('span', null, 'Adresse, unter der die Seite erreichbar sein soll'), h('input', { type: 'text', placeholder: 'www.meine-seite.de', oninput: e => { v.hostname = e.target.value; } })), area);
+  const d = dialog('Domain mit Cloudflare verbinden', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
+    if (!v.hostname.trim() || (!saved() && !v.token.trim())) return toast(saved() ? 'Bitte die Adresse eingeben.' : 'Bitte Adresse und Token eingeben.', 'bad');
+    try {
+      toast('Wird bei Cloudflare eingerichtet …', 'info');
+      const r = await api('/api/web/cf_connect', { id: v.id, hostname: v.hostname.trim(), konto: v.konto, label: v.label.trim(), token: saved() ? '' : v.token.trim(), remember: v.remember });
+      d.close();
+      if (r.healthy) toast('Fertig: ' + r.url.replace('https://', '') + ' ist verbunden und der Tunnel ist online.', 'ok'); else { toast('Eingerichtet, aber der Tunnel meldet sich noch nicht bei Cloudflare.', 'warn'); const dd = dialog('Der Tunnel ist noch nicht online', h('div', { class: 'stack' }, h('p', null, 'Bei Cloudflare ist alles angelegt, aber das Programm auf diesem Server hat sich noch nicht gemeldet (Status: ' + (r.status || 'unbekannt') + '). Meist hilft eine Minute Geduld. Sonst steht der Grund hier:'), h('pre', { class: 'logbox well', style: 'max-height:260px;white-space:pre-wrap;word-break:break-all' }, (r.log && r.log.length ? r.log.join('\n') : 'Keine Meldungen des Tunnel-Dienstes gefunden.')), h('div', { class: 'hint' }, 'Du kannst das Protokoll später unter „Webseiten“ bei „Verbindungen ins Internet“ ansehen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Verstanden')]); }
+      if (cb) cb();
+    } catch (e) { fail(e); }
+  }) }, 'Verbinden')]);
+}
 /* Datei: web/js/spiele.js – Oberfläche, Seite Spiele-Server und Seite Webseiten; am Ende steht der Start der Oberfläche (boot). */
 /* ---------- Spiele ---------- */
 const GM_STATE = { standby: ['Standby (wacht auf Anfrage auf)', 'info'], running: ['Läuft', 'ok'], starting: ['Startet …', 'info'], stopped: ['Aus', ''], crashed: ['Abgestürzt', 'bad'], failed: ['Fehler', 'bad'], creating: ['Wird erstellt …', 'info'], copying: ['Wird kopiert …', 'info'],
@@ -21035,33 +21824,25 @@ function ViewWeb(root) {
   const tok = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'eyJhIjoi…', 'aria-label': 'Tunnel-Schlüssel' });
   function tunnelCard() {
     const T = D.tunnel, rows = [], adv = [];
-    rows.push(h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'hint' }, 'Ein Tunnel bringt Besucher auf deine Webseiten, ohne dass du im Router Ports freigeben musst (nützlich bei Mobilfunk oder DS-Lite). Es gibt einen gemeinsamen Tunnel für alle deine Webseiten. Hier verwaltest du ihn; welche Adresse zu welcher Webseite gehört, siehst du bei der jeweiligen Webseite.')));
+    const reload = () => { sig = ''; load(); };
+    rows.push(h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'hint' }, 'Hier verbindest du deine Webseiten mit dem Internet, und zwar mit mehreren Konten je Anbieter. Ein Tunnel braucht keine Router-Einstellungen (gut bei Mobilfunk oder DS-Lite). Bei einem Domain-Anbieter zeigt deine Domain auf den Server, dann müssen im Router Port 80 und 443 offen sein.')));
+    if (T.konten.length) rows.push(...T.konten.map(k => kontoRow(D, k, reload)));
+    else rows.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Noch kein Konto verbunden'), h('div', { class: 'hint' }, 'Wähle einen Anbieter. Zu jedem gibt es eine Anleitung (!), wo du den Schlüssel bekommst.'))));
+    rows.push(h('div', { style: 'padding:8px 16px 14px' }, h('button', { class: 'btn blue', disabled: !D.sites.length, onclick: () => kontoAdd(D, reload) }, '+ Konto hinzufügen'), !D.sites.length ? h('span', { class: 'hint', style: 'margin-left:10px' }, 'Lege zuerst eine Webseite an.') : null));
     adv.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Eigener Tunnel (du kümmerst dich selbst)'), h('div', { class: 'hint' }, 'Für playit.gg, Tailscale Funnel, ngrok, Cloudflare auf einem anderen Gerät oder was du sonst benutzt. Das ServerPanel macht deine Seiten nur unter 127.0.0.1:' + T.port + ' bereit. Dein Tunnel muss dorthin zeigen (Dienst „HTTP“, Adresse 127.0.0.1:' + T.port + ') und den Namen der Seite weiterreichen. Der Name muss bei der Webseite unter „Adresse(n)“ stehen. Alternativ zeigt er auf Port 80.')),
-      h('div', { class: 'ct sw' }, rocker(!!T.ext, async on => { try { await api('/api/web/tunnel_ext', { on }); toast(on ? 'Die Seiten sind unter 127.0.0.1:' + T.port + ' bereit.' : 'Aus.', 'ok'); sig = ''; load(); } catch (e) { fail(e); load(); } }, 'Eigener Tunnel'))));
-    const conn = T.hosts.length > 0, up = conn || (T.own.set && T.own.active);
-    const step = (n, done, title, text, act, extra) => h('div', { class: 'gmrow' }, h('div', { class: 'row', style: 'gap:12px;align-items:flex-start;flex:1;min-width:0' }, h('span', { class: 'chip ' + (done ? 'ok' : 'info'), style: 'min-width:30px;justify-content:center' }, done ? '✓' : n), h('div', { class: 'lb' }, h('b', null, title), h('div', { class: 'hint' }, text), extra || null)), act || null);
-    rows.push(step(1, T.installed, 'Tunnel-Programm installieren', T.installed ? 'Erledigt. cloudflared ist installiert und geprüft.' : 'Lädt cloudflared (kostenlos von Cloudflare) herunter, prüft die Prüfsumme und startet es abgeschottet ohne Administrator-Rechte.',
-      T.installed ? null : h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { toast('Wird heruntergeladen …', 'info'); await api('/api/web/tunnel_install', {}); toast('Das Tunnel-Programm ist installiert.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Installieren')));
-    rows.push(step(2, up, conn ? (T.own.active ? 'Mit Cloudflare verbunden' : 'Verbunden, aber der Tunnel läuft gerade nicht') : T.own.set ? (T.own.active ? 'Tunnel mit Schlüssel läuft' : 'Tunnel mit Schlüssel läuft nicht') : 'Domain mit Cloudflare verbinden',
-      conn ? (T.own.active ? 'Diese Adressen sind mit HTTPS erreichbar. Weitere kannst du jederzeit hinzufügen.' : 'Sieh ins Protokoll, warum der Dienst nicht läuft.') : T.own.set ? '' : 'Du brauchst eine Domain bei Cloudflare und einen API-Token. Die Anleitung dafür erscheint im nächsten Fenster. Das Panel legt den Tunnel an und trägt die Adresse ein.',
-      h('button', { class: conn ? 'btn grey sm' : 'btn go sm', disabled: !T.installed || !D.sites.length, onclick: () => cfConnect(D.sites, null, () => { sig = ''; load(); }, T.cf_token) }, conn ? 'Weitere Adresse …' : 'Domain verbinden …'),
-      conn ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...T.hosts.map(x => h('a', { class: 'chip ' + (T.own.active ? 'ok' : 'warn'), href: 'https://' + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  →  ' + x.name))) : null));
-    if (T.cf_token) rows.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Cloudflare-Token gespeichert'), h('div', { class: 'hint' }, 'Ein Token für alle Webseiten: Bei „Domain verbinden“ gibst du nur noch die Adresse ein. Er liegt nur für root lesbar auf diesem Server.')),
-      h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Token vergessen?', 'Der gespeicherte Token wird vom Server gelöscht. Bestehende Verbindungen laufen weiter. Beim nächsten Verbinden fügst du einen Token wieder ein.', 'Löschen')) return; try { await api('/api/web/cf_token', { token: '' }); toast('Der Token ist gelöscht.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Token löschen')));
-    if (T.own.set) rows.push(h('div', { style: 'padding:0 16px 14px' }, h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { const r = await api('/api/web/tunnel_log', {}); const dd = dialog('Protokoll des Tunnels', h('div', { class: 'stack' }, h('div', { class: 'hint' }, r.active ? 'Der Tunnel-Dienst läuft.' : 'Der Tunnel-Dienst läuft NICHT.'), h('pre', { class: 'logbox well', style: 'max-height:320px;white-space:pre-wrap;word-break:break-all' }, r.lines.length ? r.lines.join('\n') : 'Keine Meldungen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Schließen')]); } catch (e) { fail(e); } }) }, 'Protokoll des Tunnels')));
-    if (T.installed) adv.push(h('div', { style: 'padding:10px 16px 0' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Anleitung: Cloudflare-Token erstellen'), cfSteps())));
-    if (T.installed) {
-      adv.push(h('div', { style: 'padding:10px 16px 14px;display:flex;flex-direction:column;gap:10px' },
-        h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Oder von Hand mit einem Tunnel-Schlüssel einrichten'), h('ol', { class: 'steps', style: 'margin-top:10px' },
-          h('li', null, 'Lege bei Cloudflare ein kostenloses Konto an und füge deine Domain hinzu.'), h('li', null, 'Öffne dort „Zero Trust“, dann „Networks“ und „Tunnels“. Erstelle einen Tunnel vom Typ „Cloudflared“ und kopiere den langen Schlüssel (er beginnt mit „eyJ“; der ganze Installationsbefehl geht auch).'),
-          h('li', null, 'Trage beim Tunnel unter „Public Hostname“ deine Adresse ein (zum Beispiel www.meine-seite.de) und als Dienst „HTTP“ mit der Adresse 127.0.0.1:' + T.port + '.'), h('li', null, 'Füge dieselbe Adresse bei deiner Webseite hier unter „Adresse(n)“ hinzu.'), h('li', null, 'Füge den Schlüssel unten ein und speichere.'))),
-        h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:240px' }, tok), h('button', { class: 'btn blue', onclick: guardClick(async () => { try { await api('/api/web/tunnel_token', { token: tok.value.trim() }); tok.value = ''; toast('Der Tunnel läuft.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, T.own.set ? 'Schlüssel ersetzen' : 'Tunnel starten'),
-          T.own.set ? h('button', { class: 'btn grey', onclick: guardClick(async () => { if (!await confirmBox('Tunnel entfernen?', 'Deine Webseiten sind dann nicht mehr über den Tunnel erreichbar.', 'Entfernen')) return; try { await api('/api/web/tunnel_token', { token: '' }); toast('Tunnel entfernt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Entfernen') : null),
-        h('div', { class: 'hint' }, 'Zum schnellen Ausprobieren ohne Konto gibt es bei jeder Webseite einen „Schnelltunnel“ mit zufälliger Adresse.')));
-    }
-    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand, Anleitung'), ...adv)));
-    return h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Tunnel (ohne Router-Einstellungen)', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, T.ext || T.own.active ? 'in Benutzung' : 'aus')), ...rows);
+      h('div', { class: 'ct sw' }, rocker(!!T.ext, async on => { try { await api('/api/web/tunnel_ext', { on }); toast(on ? 'Die Seiten sind unter 127.0.0.1:' + T.port + ' bereit.' : 'Aus.', 'ok'); reload(); } catch (e) { fail(e); load(); } }, 'Eigener Tunnel'))));
+    adv.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Cloudflare-Programm (cloudflared)'), h('div', { class: 'hint' }, T.installed ? 'Installiert und geprüft' + (T.version ? ' (Version ' + T.version + ')' : '') + '.' : 'Wird für Cloudflare-Tunnel gebraucht. Lädt cloudflared von Cloudflare herunter, prüft die Prüfsumme und startet es abgeschottet ohne Administratorrechte.')),
+      T.installed ? null : h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { toast('Wird heruntergeladen …', 'info'); await api('/api/web/tunnel_install', {}); toast('Das Tunnel-Programm ist installiert.', 'ok'); reload(); } catch (e) { fail(e); } }) }, 'Installieren')));
+    if (T.installed) adv.push(h('div', { style: 'padding:10px 16px 14px;display:flex;flex-direction:column;gap:10px' },
+      h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Cloudflare von Hand mit einem Tunnel-Schlüssel einrichten'), h('ol', { class: 'steps', style: 'margin-top:10px' },
+        h('li', null, 'Lege bei Cloudflare ein kostenloses Konto an und füge deine Domain hinzu.'), h('li', null, 'Öffne dort „Zero Trust“, dann „Networks“ und „Tunnels“. Erstelle einen Tunnel vom Typ „Cloudflared“ und kopiere den langen Schlüssel (er beginnt mit „eyJ“; der ganze Installationsbefehl geht auch).'),
+        h('li', null, 'Trage beim Tunnel unter „Public Hostname“ deine Adresse ein (zum Beispiel www.meine-seite.de) und als Dienst „HTTP“ mit der Adresse 127.0.0.1:' + T.port + '.'), h('li', null, 'Füge dieselbe Adresse bei deiner Webseite hier unter „Adresse(n)“ hinzu.'), h('li', null, 'Füge den Schlüssel unten ein. Es entsteht ein neues Konto.'))),
+      h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:240px' }, tok), h('button', { class: 'btn blue', onclick: guardClick(async () => { try { await api('/api/web/tunnel_token', { token: tok.value.trim() }); tok.value = ''; toast('Der Tunnel läuft.', 'ok'); reload(); } catch (e) { fail(e); } }) }, 'Konto anlegen')),
+      h('div', { class: 'hint' }, 'Zum schnellen Ausprobieren ohne Konto gibt es bei jeder Webseite einen „Schnelltunnel“ mit zufälliger Adresse.')));
+    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand'), ...adv)));
+    return h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindungen ins Internet', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, T.konten.length ? T.konten.length + (T.konten.length === 1 ? ' Konto' : ' Konten') : 'keine')), ...rows);
   }
+
   const stChip = st => h('span', { class: 'chip ' + (st === 'no' ? 'bad' : st === 'lan' || st === 'ip' ? 'info' : 'ok') }, st === 'no' ? 'blockiert' : st === 'lan' ? 'nur Heimnetz' : st === 'ip' ? 'nur bestimmte Adresse' : 'offen');
   function draw() {
     const n = [];
@@ -21069,7 +21850,7 @@ function ViewWeb(root) {
       n.push(h('div', { class: 'notice warn' }, h('b', null, 'Der Webserver (nginx) fehlt. '), 'Installiere ihn mit einem Klick. Das ServerPanel richtet ihn selbst ein und lässt deine anderen Einstellungen in Ruhe.', h('div', { style: 'margin-top:10px' }, D.apt ? h('button', { class: 'btn blue', onclick: guardClick(() => install('nginx')) }, 'nginx installieren') : h('span', { class: 'hint' }, 'Dieses System hat kein apt-get. Installiere nginx von Hand.'))));
       box.replaceChildren(...n); return;
     }
-    const viaTun = D.tunnel.own.set || D.tunnel.ext;                       // mit Tunnel kommen Besucher von innen heraus: keine Portfreigabe nötig
+    const viaTun = (D.tunnel.own.set || D.tunnel.ext) && !D.tunnel.konten.some(k => k.kind === 'dns' && k.hosts.length);                       // mit Tunnel kommen Besucher von innen heraus: keine Portfreigabe nötig
     const fwBad = !viaTun && (D.fw.http === 'no' || D.fw.https === 'no');
     n.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Webserver'),
       h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'nginx ' + (D.nginx.version || '').replace(/^nginx\//, '')), h('div', { class: 'hint' }, D.nginx.active ? 'Läuft.' : D.sites.length ? 'Läuft gerade nicht.' : 'Startet, sobald du die erste Webseite anlegst.')), h('span', { class: 'chip ' + (D.nginx.active ? 'ok' : 'warn') }, D.nginx.active ? 'läuft' : 'aus')),
@@ -21077,7 +21858,7 @@ function ViewWeb(root) {
         fwBad ? h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { await api('/api/web/firewall', {}); toast('Port 80 und 443 sind jetzt offen.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Freigeben') : null))));
     Object.entries(D.busy || {}).forEach(([p, who]) => n.push(h('div', { class: 'notice warn' }, h('b', null, 'Port ' + p + ' ist belegt: '), who + ' benutzt ihn schon. Dann kann nginx dort nicht starten. Beende das Programm oder lege es auf einen anderen Port.')));
     n.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Deine Webseiten', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, D.sites.length ? D.sites.length + (D.sites.length === 1 ? ' Webseite' : ' Webseiten') : '')),
-      ...(D.sites.length ? D.sites.map(s => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, s.name), h('div', { class: 'row wrap', style: 'gap:6px;margin-top:6px' }, ...s.urls.map(u => h('a', { class: 'chip info', href: u, target: '_blank', rel: 'noopener noreferrer' }, u.replace(/^https?:\/\//, ''))), h('span', { class: 'chip' }, s.kind === 'proxy' ? 'Weiterleitung → Port ' + s.proxy_port : 'Dateien ' + fmtB(s.size)), s.https ? h('span', { class: 'chip ok' }, 'HTTPS') : null, s.cf_hosts.length ? h('span', { class: 'chip ok' }, 'Cloudflare ✓ HTTPS') : null, s.auth_user ? h('span', { class: 'chip warn' }, 'Passwortschutz') : null, !s.has_index ? h('span', { class: 'chip bad' }, 'Startseite fehlt') : null)),
+      ...(D.sites.length ? D.sites.map(s => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, s.name), h('div', { class: 'row wrap', style: 'gap:6px;margin-top:6px' }, ...s.urls.map(u => h('a', { class: 'chip info', href: u, target: '_blank', rel: 'noopener noreferrer' }, u.replace(/^https?:\/\//, ''))), h('span', { class: 'chip' }, s.kind === 'proxy' ? 'Weiterleitung → Port ' + s.proxy_port : 'Dateien ' + fmtB(s.size)), s.https ? h('span', { class: 'chip ok' }, 'HTTPS') : null, s.cf_hosts.length ? h('span', { class: 'chip ok' }, 'Tunnel ✓ HTTPS') : null, s.auth_user ? h('span', { class: 'chip warn' }, 'Passwortschutz') : null, !s.has_index ? h('span', { class: 'chip bad' }, 'Startseite fehlt') : null)),
         h('div', { class: 'row', style: 'gap:8px' }, s.kind === 'static' ? h('button', { class: 'btn blue sm', onclick: () => webUpdateSite(s.id, () => { sig = ''; load(); }) }, 'Aktualisieren') : null, h('a', { class: 'btn grey sm', href: '#/web/' + s.id }, 'Verwalten')))) : [h('div', { class: 'gmrow' }, h('div', { class: 'hint' }, 'Noch keine Webseite. Lege die erste an, sie bekommt gleich eine Startseite zum Ausprobieren.'))]),
       h('div', { style: 'padding:12px 16px' }, h('button', { class: 'btn blue sm', onclick: newSite }, icon('plus'), 'Neue Webseite'))));
     n.push(tunnelCard());
@@ -21143,36 +21924,6 @@ function cfSteps() {                                          // Anleitung: Clou
     h('li', null, 'Klicke „Weiter zur Übersicht“, dann „Token erstellen“, und kopiere den Token (er wird nur einmal angezeigt, ist etwa 40 Zeichen lang und ist nicht die Konto-ID).'),
     h('li', null, 'Meldet das ServerPanel später „keine Berechtigung“, füge in der ersten Richtlinie zusätzlich „Cloudflare One Connectors“ → Edit hinzu.'));
 }
-function cfConnect(sites, preId, cb, saved) {                  // Domain mit einem Klick über Cloudflare verbinden; ein gespeicherter Token genügt für alle Webseiten
-  const v = { id: preId || (sites[0] && sites[0].id), hostname: '', token: '', remember: true, change: false };
-  const sel = h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)));
-  const area = h('div', { class: 'stack' });
-  let zones = [];
-  const useSaved = () => saved && !v.change;
-  function drawTok() {
-    if (useSaved()) area.replaceChildren(h('div', { class: 'notice ok' }, h('div', { class: 'row wrap', style: 'gap:10px' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('b', null, 'Dein Cloudflare-Token ist gespeichert. '), 'Du musst nichts mehr einfügen, nur die Adresse eintragen.'), h('button', { class: 'btn grey sm', onclick: () => { v.change = true; drawTok(); } }, 'Anderen Token benutzen'))),
-      zones.length ? h('div', { class: 'hint' }, 'Deine Domains bei Cloudflare: ' + zones.join(', ') + '. Die Adresse muss zu einer davon gehören.') : null);
-    else area.replaceChildren(h('div', null, h('b', null, 'So erstellst du den Token (einmalig, etwa 3 Minuten)'), cfSteps(), h('div', { class: 'hint' }, 'Mit „Alle Domains“ genügt dieser eine Token für alle deine Webseiten und Domains.')),
-      h('label', { class: 'field' }, h('span', null, 'Cloudflare-API-Token'), h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Token hier einfügen', oninput: e => { v.token = e.target.value; } })),
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: v.remember, onchange: e => { v.remember = e.target.checked; } }), h('span', null, 'Token auf diesem Server merken (nur für root lesbar), damit ich ihn bei der nächsten Webseite nicht wieder einfügen muss')));
-  }
-  drawTok();
-  if (saved) api('/api/web/cf_zones', {}).then(r => { zones = r.zones || []; drawTok(); }).catch(() => { });
-  const body = h('div', { class: 'stack' }, h('p', null, 'Das ServerPanel richtet bei Cloudflare alles selbst ein: Es legt den Tunnel an, trägt die Adresse in deine Domain ein und startet den Tunnel. Danach ist die Seite unter dieser Adresse mit HTTPS erreichbar, ohne Router-Einstellungen.'),
-    sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), sel) : null,
-    h('label', { class: 'field' }, h('span', null, 'Adresse, unter der die Seite erreichbar sein soll'), h('input', { type: 'text', placeholder: 'www.meine-seite.de', oninput: e => { v.hostname = e.target.value; } })), area);
-  const d = dialog('Domain mit Cloudflare verbinden', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
-    if (!v.hostname.trim() || (!useSaved() && !v.token.trim())) return toast(useSaved() ? 'Bitte die Adresse eingeben.' : 'Bitte Adresse und Token eingeben.', 'bad');
-    try {
-      toast('Wird bei Cloudflare eingerichtet …', 'info');
-      const r = await api('/api/web/cf_connect', { id: v.id, hostname: v.hostname.trim(), token: useSaved() ? '' : v.token.trim(), remember: v.remember });
-      d.close();
-      if (r.healthy) toast('Fertig: ' + r.url.replace('https://', '') + ' ist verbunden und der Tunnel ist online.', 'ok'); else { toast('Eingerichtet, aber der Tunnel meldet sich noch nicht bei Cloudflare.', 'warn'); const dd = dialog('Der Tunnel ist noch nicht online', h('div', { class: 'stack' }, h('p', null, 'Bei Cloudflare ist alles angelegt, aber das Programm auf diesem Server hat sich noch nicht gemeldet (Status: ' + (r.status || 'unbekannt') + '). Meist hilft eine Minute Geduld. Sonst steht der Grund hier:'), h('pre', { class: 'logbox well', style: 'max-height:260px;white-space:pre-wrap;word-break:break-all' }, (r.log && r.log.length ? r.log.join('\n') : 'Keine Meldungen des Tunnel-Dienstes gefunden.')), h('div', { class: 'hint' }, 'Du kannst das Protokoll später unter „Webseiten“ im Bereich „Tunnel“ ansehen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Verstanden')]); }
-      if (cb) cb();
-    } catch (e) { fail(e); }
-  }) }, 'Verbinden')]);
-}
-
 function webUpdateSite(sid, cb) {                               // Knopf „Webseite aktualisieren“: neue ZIP- oder Einzeldatei einspielen
   const fin = h('input', { type: 'file', style: 'display:none' });
   document.body.append(fin);
@@ -21292,10 +22043,11 @@ function ViewWebSite(root, sid) {
         chk(D.nginx.active ? 'ok' : 'bad', D.nginx.active ? 'Webserver läuft' : 'Webserver läuft nicht', D.nginx.active ? 'nginx liefert die Seite aus.' : 'Oft belegt ein anderes Programm Port 80 oder 443.'),
         viaTun ? chk('ok', 'Keine Portfreigabe nötig', 'Besucher kommen über den Tunnel. Port 80 und 443 müssen nicht offen sein.')
           : chk(fwOk ? 'ok' : 'warn', fwOk ? 'Firewall lässt Besucher durch' : 'Firewall blockiert Port 80 oder 443', fwOk ? 'Port 80' + (S1.https ? ' und 443' : '') + ' ist offen.' : 'Von außen kommt niemand auf die Seite. Du kannst die Ports auf der Seite „Webseiten“ freigeben.'),
-        chk(S1.https || S1.cf_hosts.length || S1.quick.on ? 'ok' : 'off', S1.https ? 'HTTPS ist an' : S1.cf_hosts.length ? 'HTTPS über Cloudflare' : S1.quick.on ? 'HTTPS über den Schnelltunnel' : 'Nur unverschlüsselt (HTTP)', S1.https ? 'Zertifikat bis ' + date(S1.cert_end) + '.' : S1.cf_hosts.length || S1.quick.on ? 'Über die Tunnel-Adresse ist die Seite verschlüsselt. Cloudflare kümmert sich um das Zertifikat.' : S1.https_possible ? 'Für Seiten im Internet solltest du HTTPS einschalten.' : 'HTTPS gibt es nur für Namen im Internet.', lnk('Sicherheit', 'sec')),
+        chk(S1.https || S1.cf_hosts.length || S1.quick.on ? 'ok' : 'off', S1.https ? 'HTTPS ist an' : S1.cf_hosts.length ? 'HTTPS über den Tunnel' : S1.quick.on ? 'HTTPS über den Schnelltunnel' : 'Nur unverschlüsselt (HTTP)', S1.https ? 'Zertifikat bis ' + date(S1.cert_end) + '.' : S1.cf_hosts.length || S1.quick.on ? 'Über die Tunnel-Adresse ist die Seite verschlüsselt. Der Anbieter kümmert sich um das Zertifikat.' : S1.https_possible ? 'Für Seiten im Internet solltest du HTTPS einschalten.' : 'HTTPS gibt es nur für Namen im Internet.', lnk('Sicherheit', 'sec')),
         chk(S1.auth_user ? 'ok' : 'off', S1.auth_user ? 'Passwortschutz an' : 'Öffentlich, ohne Passwort', S1.auth_user ? 'Benutzer „' + S1.auth_user + '“.' : 'Jeder, der die Adresse kennt, kann die Seite sehen.', lnk('Sicherheit', 'sec')),
-        S1.cf_hosts.length ? chk(D.tunnel.own.active ? 'ok' : 'warn', 'Mit Cloudflare verbunden', S1.cf_hosts.join(', ') + (D.tunnel.own.active ? ': erreichbar mit HTTPS, ohne Router-Einstellungen.' : ': der Tunnel läuft gerade nicht.'), lnk('Tunnel', 'tun'))
-          : chk(tunnelOn() ? 'ok' : 'off', tunnelOn() ? 'Über einen Tunnel erreichbar' : 'Kein Tunnel', tunnelOn() ? (S1.quick.on ? 'Schnelltunnel an.' : 'Tunnel eingerichtet.') : 'Ohne Router-Einstellungen ins Internet: siehe Tunnel.', lnk('Tunnel', 'tun'))),
+        S1.cf_hosts.length ? chk(D.tunnel.own.active ? 'ok' : 'warn', 'Über einen Tunnel verbunden', S1.cf_hosts.join(', ') + (D.tunnel.own.active ? ': erreichbar mit HTTPS, ohne Router-Einstellungen.' : ': der Tunnel läuft gerade nicht.'), lnk('Verbindungen', 'tun'))
+          : S1.verb.length ? chk('ok', 'Über ein Konto verbunden', S1.verb.map(x => x.host).join(', ') + ': Die Domain zeigt auf diesen Server. Im Router müssen Port 80 und 443 offen sein.', lnk('Verbindungen', 'tun'))
+          : chk(tunnelOn() ? 'ok' : 'off', tunnelOn() ? 'Über einen Tunnel erreichbar' : 'Kein Tunnel', tunnelOn() ? (S1.quick.on ? 'Schnelltunnel an.' : 'Tunnel eingerichtet.') : 'Ohne Router-Einstellungen ins Internet: siehe Tunnel.', lnk('Verbindungen', 'tun'))),
     ];
   }
   function tabFiles() {
@@ -21334,11 +22086,12 @@ function ViewWebSite(root, sid) {
           : S1.https_possible ? (D.certbot ? h('button', { class: 'btn blue sm', onclick: httpsDialog }, 'HTTPS einrichten') : h('button', { class: 'btn blue sm', disabled: !D.apt, onclick: guardClick(async () => { try { toast('certbot wird installiert …', 'info'); await api('/api/web/install', { what: 'certbot' }); toast('certbot ist installiert.', 'ok'); sig = ''; load(true); } catch (e) { fail(e); } }) }, 'Zuerst certbot installieren')) : null))];
   }
   function tabTun() {
-    return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Tunnel dieser Webseite', h('span', { style: 'flex:1 1 100%;font-weight:500;color:var(--ink3);font-size:13px' }, 'Den Tunnel selbst verwaltest du unter „Webseiten“')),
-      h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('div', { class: 'row', style: 'gap:8px;align-items:center' }, S1.cf_hosts.length ? lamp(D.tunnel.own.active ? 'ok' : 'warn') : null, h('b', null, S1.cf_hosts.length ? 'Adressen dieser Webseite über Cloudflare' : 'Noch keine Adresse über Cloudflare')),
-        S1.cf_hosts.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...S1.cf_hosts.map(x => h('a', { class: 'chip ' + (D.tunnel.own.active ? 'ok' : 'warn'), href: 'https://' + x, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x))) : null,
-        h('div', { class: 'hint', style: 'margin-top:6px' }, !D.tunnel.installed ? 'Zuerst muss der Tunnel einmal eingerichtet werden: Seite „Webseiten“, Karte „Tunnel“.' : S1.cf_hosts.length ? (D.tunnel.own.active ? 'Über diese Adressen ist die Seite mit HTTPS erreichbar, ohne Router-Einstellungen.' : 'Der Tunnel-Dienst läuft gerade nicht. Sieh unter „Webseiten“ ins Protokoll des Tunnels.') : 'Eine Adresse deiner Domain mit einem Klick auf diese Webseite zeigen lassen.')),
-        D.tunnel.installed ? h('button', { class: S1.cf_hosts.length ? 'btn grey sm' : 'btn go sm', onclick: () => cfConnect(D.sites, sid, () => { sig = ''; load(false); }, D.tunnel.cf_token) }, S1.cf_hosts.length ? 'Weitere Adresse …' : 'Adresse verbinden …') : h('a', { class: 'btn blue sm', href: '#/web' }, 'Tunnel einrichten')),
+    const vb = S1.verb, tunUp = D.tunnel.konten.filter(k => k.kind === 'tunnel' && k.active).map(k => k.id);
+    return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindungen', h('span', { style: 'flex:1 1 100%;font-weight:500;color:var(--ink3);font-size:13px' }, 'Die Konten selbst verwaltest du unter „Webseiten“')),
+      h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('div', { class: 'row', style: 'gap:8px;align-items:center' }, vb.length ? lamp(vb.every(x => x.kind === 'dns' || tunUp.includes(x.konto)) ? 'ok' : 'warn') : null, h('b', null, vb.length ? 'Adressen dieser Webseite über Konten' : 'Noch keine Adresse über ein Konto')),
+        vb.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...vb.map(x => h('a', { class: 'chip ' + (x.kind === 'dns' || tunUp.includes(x.konto) ? 'ok' : 'warn'), href: (x.kind === 'tunnel' ? 'https://' : 'http://') + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  ·  ' + x.label))) : null,
+        h('div', { class: 'hint', style: 'margin-top:6px' }, vb.length ? 'Tunnel-Adressen sind mit HTTPS erreichbar, ohne Router-Einstellungen. Bei Domain-Anbietern müssen im Router Port 80 und 443 offen sein.' : 'Eine Adresse über Cloudflare, ngrok, Tailscale, IONOS, GoDaddy oder Strato mit dieser Webseite verbinden. Zu jedem Anbieter gibt es eine Anleitung (!).')),
+        h('button', { class: vb.length ? 'btn grey sm' : 'btn go sm', onclick: () => kontoAdd(D, () => { sig = ''; load(false); }, sid) }, vb.length ? 'Weitere Adresse …' : 'Adresse verbinden …')),
       D.tunnel.ext ? h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Eigener Tunnel ist an'), h('div', { class: 'hint' }, 'Deine Seite ist unter 127.0.0.1:' + D.tunnel.port + ' bereit. Dein Tunnel muss dorthin zeigen und den Namen „' + S1.domains[0] + '“ weiterreichen.'))) : null,
       h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Schnelltunnel von Cloudflare'), h('div', { class: 'hint' }, 'Eine zufällige Adresse wie https://irgendwas.trycloudflare.com, ohne Konto und ohne Router-Einstellungen, mit HTTPS. Sie ändert sich nach jedem Neustart des Tunnels und gilt nur zum Ausprobieren oder Teilen.')),
         D.tunnel.installed ? h('div', { class: 'ct sw' }, rocker(S1.quick.on, async on => { try { await api('/api/web/quick', { id: sid, on }); toast(on ? 'Der Tunnel startet, die Adresse erscheint gleich.' : 'Tunnel aus.', 'ok'); sig = ''; load(false); } catch (e) { fail(e); load(false); } }, 'Schnelltunnel')) : h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { toast('Wird heruntergeladen …', 'info'); await api('/api/web/tunnel_install', {}); toast('Das Tunnel-Programm ist installiert.', 'ok'); sig = ''; load(false); } catch (e) { fail(e); } }) }, 'cloudflared installieren')),
@@ -21373,7 +22126,7 @@ function ViewWebSite(root, sid) {
   function draw() {
     const d0 = dirty();
     const sy = window.scrollY, pre0 = box.querySelector('.weblog pre'), preTop = pre0 ? pre0.scrollTop : 0, preEnd = pre0 ? pre0.scrollTop + pre0.clientHeight >= pre0.scrollHeight - 4 : false;
-    const tabs = [['over', 'Übersicht'], ...(S1.kind === 'static' ? [['files', 'Dateien']] : []), ['set', 'Einstellungen'], ['sec', 'Sicherheit'], ['tun', 'Tunnel'], ['log', 'Aufrufe']];
+    const tabs = [['over', 'Übersicht'], ...(S1.kind === 'static' ? [['files', 'Dateien']] : []), ['set', 'Einstellungen'], ['sec', 'Sicherheit'], ['tun', 'Verbindungen'], ['log', 'Aufrufe']];
     n_after = null;
     const body = { over: tabOver, files: tabFiles, set: tabSet, sec: tabSec, tun: tabTun, log: tabLog }[tab]();
     box.replaceChildren(
