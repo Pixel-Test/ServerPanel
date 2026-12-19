@@ -47,5 +47,6 @@ def init_config():
                 CFG.update(json.load(f))
         except (OSError, ValueError):
             pass
+    CFG.pop("grid", None)                               # Rest der entfernten Stromnetz-Überwachung
 
 

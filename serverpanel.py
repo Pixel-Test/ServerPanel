@@ -143,6 +143,7 @@ def init_config():
                 CFG.update(json.load(f))
         except (OSError, ValueError):
             pass
+    CFG.pop("grid", None)                               # Rest der entfernten Stromnetz-Überwachung
 
 
 # Datei: py/anmeldung.py
@@ -852,14 +853,9 @@ def battery_uw(p):
     return v * i / 1e6 if v and i else None
 
 
-PLUG_PROBES = (("/rpc/Switch.GetStatus?id=0", lambda j: j["apower"], lambda j: (j.get("voltage"), j.get("freq"))),                    # Shelly Gen2/3
-               ("/status", lambda j: j["meters"][0]["power"], lambda j: (None, None)),                                              # Shelly Gen1 (meldet keine Spannung)
-               ("/cm?cmnd=Status%208", lambda j: j["StatusSNS"]["ENERGY"]["Power"], lambda j: (j["StatusSNS"]["ENERGY"].get("Voltage"), j["StatusSNS"]["ENERGY"].get("Frequency"))))     # Tasmota
-_PLUG_TL = threading.local()                        # Spannung (V) und Frequenz (Hz) der letzten Abfrage dieses Threads, wenn die Steckdose sie meldet
-
-
-def plug_aux():
-    return getattr(_PLUG_TL, "aux", None) or {"v": None, "hz": None}
+PLUG_PROBES = (("/rpc/Switch.GetStatus?id=0", lambda j: j["apower"]),                    # Shelly Gen2/3
+               ("/status", lambda j: j["meters"][0]["power"]),                                              # Shelly Gen1
+               ("/cm?cmnd=Status%208", lambda j: j["StatusSNS"]["ENERGY"]["Power"]))     # Tasmota
 
 
 def _plug_get(url, path, user, pw, timeout=2):
@@ -893,24 +889,16 @@ def _plug_get(url, path, user, pw, timeout=2):
     return go({"Authorization": auth})
 
 
-def plug_watts(url, first, user="", pw="", quick=False):
-    """-> (Watt oder None, Nummer der passenden Abfrage, Fehler: "auth" = Passwort nötig oder falsch)
-    quick: nur die schon bekannte Abfrage und höchstens eine Sekunde warten (für den Stromnetz-Wächter, der oft fragt)."""
+def plug_watts(url, first, user="", pw=""):
+    """-> (Watt oder None, Nummer der passenden Abfrage, Fehler: "auth" = Passwort nötig oder falsch)"""
     import urllib.error
     order = [first] + [i for i in range(len(PLUG_PROBES)) if i != first] if first is not None else list(range(len(PLUG_PROBES)))
-    if quick and first is not None:
-        order = [first]
     auth_err = False
     for i in order:
-        path, pick, aux = PLUG_PROBES[i]
+        path, pick = PLUG_PROBES[i]
         try:
-            j = _plug_get(url, path, user, pw, 1 if quick else 2)
+            j = _plug_get(url, path, user, pw, 2)
             w = float(pick(j))
-            try:
-                v, hz = aux(j)
-                _PLUG_TL.aux = {"v": float(v) if v is not None else None, "hz": float(hz) if hz is not None else None}
-            except (KeyError, TypeError, ValueError):
-                _PLUG_TL.aux = {"v": None, "hz": None}
             return w, i, None
         except urllib.error.HTTPError as e:
             auth_err |= e.code == 401
@@ -1132,9 +1120,6 @@ class PowerMeter(threading.Thread):
                 now = time.time()
                 dt, self.t_last = min(now - self.t_last, 60), now
                 r = self.measure(cpu, ec)
-                if (ec["plug_url"] or GRID.last_seen) and grid_cfg()["mode"] == "off":          # ist der Wächter an, fragt er die Steckdose selbst (viel öfter)
-                    a = plug_aux()
-                    GRID.feed(a["v"] if self.plug_state == "ok" else None, a["hz"] if self.plug_state == "ok" else None, self.plug_state == "ok", bool(ec["plug_url"]))
                 if r is None:
                     continue
                 w, kind, source, full = r
@@ -1148,1251 +1133,10 @@ class PowerMeter(threading.Thread):
                 audit("system", f"Strom-Messung: {type(e).__name__}: {e}")
 
 
-# Datei: py/stromnetz.py
-# Stromnetz-Wächter: erkennt Ausfälle, Spannungseinbrüche und Schwankungen am Netz (Messung per Steckdose)
-# und fährt den Server bei Bedarf geordnet herunter.
+# Datei: py/stromverlauf.py
+# Stromverbrauch: Verlauf, Zusammenfassung, Öko-Modus, Warnungen der Startseite und Messwerte.
 
-# ---------------------------------------------------------------- Stromnetz-Wächter
-GRID_SENS = {"ruhig": (190.0, 6, 14), "normal": (200.0, 4, 10), "empfindlich": (207.0, 3, 7)}     # Spannung (V), ab wie vielen Störungen warnen, ab wie vielen herunterfahren
-GRID_WINDOW = 600                                                                                # so viele Sekunden zählen Störungen
-GRID_PAT_MAX = 12
-PUSH_ALIVE = 5.0                                                                                  # so lange gilt das Shelly-Skript als „lebt“ (es meldet sich mindestens alle 2 Sekunden)
-GRID_TRAINING = {"text": "Geprüft mit 300 simulierten Netzstörungen nach den Klassen von EN 50160, IEEE 1159 und ENTSO-E und mit 72 Stunden simuliertem Normalbetrieb: 97 % der Vorboten erkannt, im Mittel 33 Sekunden vor dem Ausfall, keine Fehlalarme. Am schwächsten ist der Frequenzabfall (87 %, nur wenige Sekunden Vorlauf). Ein Ausfall ganz ohne Vorbote wird nie erkannt. Das ist eine Simulation, keine Garantie; die Werte lernt der Wächter bei dir weiter."}                                                                      # Ergebnis des Vortrainings mit simulierten Netzstörungen (wird nach dem Training eingetragen)
-GRID_HI = {"ruhig": 260.0, "normal": 253.0, "empfindlich": 250.0}                                # Obergrenze der Spannung (EN 50160 erlaubt +10 %, das sind 253 Volt)
-def classify_event(ref, direction, amp, dur, ramp):
-    """Ordnet eine Störung nach den Klassen der Normen ein (IEEE 1159 / EN 50160, Restspannung und Dauer) und schätzt die Gefahr: 0 harmlos, 1 beobachten, 2 gefährlich.
-    -> (Name, Gefahr)"""
-    word = "kurzer" if dur < 3 else "vorübergehender" if dur < 60 else "dauerhafter"
-    if direction == "down":
-        res = max(0.0, 1 - amp / max(ref, 1.0))                  # Restspannung in Prozent der normalen Spannung
-        if ramp:
-            return ("stetiges Absinken (bis " + str(int(round(res * 100))) + " % Restspannung)", 2 if res < 0.85 else 1 if res < 0.93 else 0)
-        if res < 0.1:
-            return (word + " Ausfall (Unterbrechung)", 2)
-        if res < 0.4:
-            return (word + " tiefer Einbruch (unter 40 % Restspannung)", 2)
-        if res < 0.7:
-            return (word + " mittlerer Einbruch (40 bis 70 %)", 1 if dur < 3 else 2)
-        if res < 0.9:
-            return (word + " flacher Einbruch (70 bis 90 %)" + (", typisch: ein Gerät läuft an" if dur < 10 else ""), 0 if dur < 60 else 1)
-        return (word + " kleine Schwankung (über 90 %)", 0)
-    res = 1 + amp / max(ref, 1.0)
-    if ramp:
-        return ("stetiges Ansteigen (bis " + str(int(round(res * 100))) + " %)", 2 if res > 1.1 else 1 if res > 1.05 else 0)
-    if res > 1.1:
-        return (word + " Überspannung (Swell, über 110 %)", 2 if dur >= 3 else 1)
-    return (word + " Spannungsspitze (bis " + str(int(round(res * 100))) + " %)", 0 if res < 1.06 else 1)
-
-
-GRID_TUNE = {"tr_min": 0.15, "tr_crit": 0.8, "hz_tr_min": 0.01, "hz_tr_crit": 0.04, "horizon": 10, "noise_k": 4.0, "persist": 0.5, "depth": 0.95}      # Stellschrauben der Früherkennung (siehe Vortraining)
-GRID_RATES = {"4hz": 0.25, "1s": 1.0, "adaptiv": 5.0}                                            # Abfrage-Takt der Steckdose in Sekunden (adaptiv: 5 s, bei Verdacht 1 s)
-NUT_RE = re.compile(r"[A-Za-z0-9_.@:-]{1,64}")
-GRID_MIN_UPTIME = 600                                                                            # in den ersten 10 Minuten nach dem Start wird nie automatisch heruntergefahren
-
-
-def grid_cfg():
-    with cfg_lock:
-        g = CFG.get("grid") or {}
-    sens = g.get("sens") if g.get("sens") in GRID_SENS else "normal"
-    try:
-        grace = max(1, min(300, int(g.get("grace", 3))))
-    except (TypeError, ValueError):
-        grace = 3
-    nut = g.get("nut") if isinstance(g.get("nut"), str) and NUT_RE.fullmatch(g.get("nut") or "") else ""
-    return {"mode": g.get("mode") if g.get("mode") in ("off", "warn", "shutdown") else "off", "sens": sens, "usv": bool(g.get("usv")), "grace": grace,
-            "last_trip": g.get("last_trip"), "safe_write": bool(g.get("safe_write")), "rate": g.get("rate") if g.get("rate") in GRID_RATES else "4hz", "nut": nut, "fast": g.get("fast") is not False,
-            "source": "push" if g.get("source") == "push" else "poll", "push_token": str(g.get("push_token") or "")}
-
-
-def _uptime():
-    try:
-        return float(_read("/proc/uptime").split()[0])
-    except (ValueError, IndexError):
-        return 0.0
-
-
-def grid_reread(n=3):
-    """Befragt die Steckdose n-mal kurz hintereinander neu. -> [(Volt, Hertz, antwortet?)]"""
-    ec = eco_cfg()
-    out = []
-    for i in range(n):
-        if i:
-            time.sleep(0.3)
-        if not ec["plug_url"]:
-            out.append((None, None, False))
-            continue
-        w, idx, err = plug_watts(ec["plug_url"], METER.plug_idx if METER else None, ec.get("plug_user", ""), ec.get("plug_pass", ""), quick=True)
-        a = plug_aux()
-        out.append((a["v"], a["hz"], True) if w is not None else (None, None, False))
-    return out
-
-
-def _sysrq(ch):
-    try:
-        with open("/proc/sysrq-trigger", "w") as f:
-            f.write(ch)
-        return True
-    except OSError:
-        return False
-
-
-def grid_gateway_up():
-    """Antwortet der Router (Standard-Gateway) noch? Fällt bei einem Stromausfall im Haus meist gleichzeitig mit der Steckdose aus."""
-    gw = ""
-    for ln in _read("/proc/net/route").splitlines()[1:]:
-        f = ln.split()
-        if len(f) > 2 and f[1] == "00000000" and f[2] != "00000000":
-            try:
-                gw = ".".join(str(int(f[2][i:i + 2], 16)) for i in (6, 4, 2, 0))
-            except ValueError:
-                pass
-            break
-    if not gw:
-        return False
-    return run(["ping", "-c", "1", "-W", "1", gw], timeout=5)[0] == 0
-
-
-def grid_presync():
-    """Schon beim Start des Countdowns alles Zwischengespeicherte auf die Platten schreiben, damit am Ende weniger zu tun ist."""
-    run(["sync"], timeout=120)
-
-
-def grid_poweroff(reason):
-    """Fährt den Server schnell und datensicher herunter. 1) Alles auf die Platten schreiben. 2) Normal herunterfahren: Dienste (zum Beispiel der Minecraft-Server)
-    speichern und beenden sich sauber. 3) Dauert das länger als 25 Sekunden, werden alle Platten sofort auf „nur lesen“ gestellt (dann kann der Strom jederzeit weg,
-    ohne dass Daten kaputtgehen) und der Server wird erzwungen ausgeschaltet."""
-    audit("system", f"Stromnetz-Wächter fährt den Server herunter: {reason}")
-    run(["sync"], timeout=60)
-    rc, out, err = run(["systemctl", "--no-block", "poweroff"], timeout=20)
-    if rc != 0:
-        audit("system", f"Herunterfahren über systemd klappt nicht ({(err or out).strip()[-120:]}). Ich gehe direkt zum harten, aber datensicheren Weg.")
-    else:
-        for _ in range(25):                                          # bis zu 25 Sekunden auf das saubere Herunterfahren warten
-            time.sleep(1)
-    audit("system", "Stromnetz-Wächter: Herunterfahren dauert zu lange, ich sichere die Platten und erzwinge es")
-    run(["sync"], timeout=30)
-    _sysrq("s")
-    _sysrq("u")                                                      # alle Platten auf „nur lesen“: ab jetzt ist ein Stromausfall ungefährlich
-    run(["systemctl", "--force", "--no-block", "poweroff"], timeout=20)
-    time.sleep(5)
-    _sysrq("o")
-
-
-WB_FILES = {"dirty_writeback_centisecs": "100", "dirty_expire_centisecs": "300"}      # Zwischengespeichertes wird nach 1 s geprüft und nach spätestens 3 s geschrieben (Standard: 5 s / 30 s)
-
-
-def grid_writeback(on):
-    """„Daten schneller sichern“: Linux schreibt Zwischengespeichertes viel früher auf die Platte. Bei einem plötzlichen Stromausfall gehen so höchstens die
-    letzten Sekunden verloren statt einer halben Minute. Die alten Werte werden gemerkt und beim Ausschalten wiederhergestellt."""
-    with cfg_lock:
-        g = dict(CFG.get("grid") or {})
-        old = dict(g.get("wb_old") or {})
-    if on:
-        for k, val in WB_FILES.items():
-            p = "/proc/sys/vm/" + k
-            cur = _read(p).strip()
-            if k not in old and cur and cur != val:
-                old[k] = cur
-            _sysw(p, val)
-    else:
-        for k, val in old.items():
-            _sysw("/proc/sys/vm/" + k, val)
-        old = {}
-    with cfg_lock:
-        CFG["grid"] = dict(CFG.get("grid") or {}, wb_old=old)
-        save_config()
-
-
-class GridGuard:
-    """Beobachtet Spannung, Frequenz und Aussetzer der smarten Steckdose und fährt den Server herunter, BEVOR das Netz ganz ausfällt.
-    Wichtig: Ein plötzlicher Ausfall lässt sich ohne Notstrom nicht vorhersagen. Erkannt werden die Vorboten: Spannungseinbruch, starkes Flackern,
-    falsche Frequenz und (mit Notstrom-Modus) das Verschwinden der Steckdose."""
-
-    def __init__(self, shutdown_fn=None, now_fn=time.time, uptime_fn=_uptime, reread_fn=None, gateway_fn=None):
-        self.lock = threading.RLock()
-        self.reread = reread_fn or grid_reread
-        self.presync = grid_presync
-        self.gateway = gateway_fn or grid_gateway_up
-        self.plug_warned = False
-        self.noise_ref = None                                 # gelernte „normale“ Unruhe der Spannung (Volt)
-        self.last_trend = 0.0
-        self.last_early = 0.0
-        self.fast_until = 0.0                                 # bis dahin wird die Steckdose jede Sekunde statt alle 5 Sekunden befragt
-        self.last_presync = 0.0
-        self.shutdown_fn, self.now, self.uptime = shutdown_fn or grid_poweroff, now_fn, uptime_fn
-        self.samples = collections.deque(maxlen=400)          # (Zeit, Volt, Hertz)
-        self.events = collections.deque(maxlen=400)           # (Zeit, Art)
-        self.log = collections.deque(maxlen=30)               # (Zeit, Text) für die Anzeige
-        self.base = None
-        self.down_since = None
-        self.countdown = None                                 # {"at", "reason", "dry"} solange heruntergefahren werden soll
-        self.snooze_until = 0.0
-        self.last_v = self.last_hz = None
-        self.last_seen = 0.0
-        self.calm_since = None
-        self.warned = ""
-        self.learn_path = None                                # wird beim ersten Speichern/Laden aus DATA gebildet
-        self.lv, self.lvar, self.ln = [None] * 24, [None] * 24, [0] * 24      # pro Uhrzeit (0 bis 23 Uhr): normale Spannung, Streuung, Anzahl der Messwerte
-        self.lh, self.lhvar, self.lhn = [None] * 24, [None] * 24, [0] * 24    # pro Uhrzeit: normale Netzfrequenz und ihre Streuung
-        self.pats = []                                        # erkannte Muster (wiederkehrende Störungen): gelernt, mit Häufigkeit, Uhrzeiten und Gefahr
-        self.ep = None                                        # die gerade laufende Störung
-        self.ep_end_t = 0.0
-        self.pat_hit = None                                   # {"pat", "strong"}: die laufende Störung ähnelt einem gefährlichen Muster
-        self.rate = [0.0] * 24                                # pro Uhrzeit: wie viele Störungen in 10 Minuten bei dir normal sind
-        self.ev_win = [0.0, 0]                                # [Beginn, Anzahl] des laufenden 10-Minuten-Fensters
-        self.tn = [None] * 24                                 # pro Uhrzeit: wie stark die Spannung sich bei dir von selbst „neigt“ (Rauschen des Trends)
-        self.fp = 0.0                                         # Fehlalarm-Korrektur in Volt: wächst, wenn du einen Alarm abbrichst
-        self.learn_sec = 0
-        self.learn_saved = 0.0
-        self.ups = None                                       # {"status", "t"} der USV (über NUT)
-        self.ups_bad = 0
-        self.hist = collections.deque(maxlen=140)             # alle 5 Sekunden ein Punkt: [Zeit, Volt, Hertz] für die Anzeige
-        self._hb = None
-        self.obs_min, self.bad_min = set(), set()             # Minuten mit Messung / Minuten mit Störung (24 Stunden): Stabilität in Prozent
-        self.last_ev = None                                   # (Zeit, Art) der letzten Störung
-        self.poll_fail = 0
-        self.last_fast_check = 0.0
-        self._gw = (0.0, True)
-        self._last_summary = None
-        self.push_recent = collections.deque(maxlen=4)        # die letzten Pakete des Shelly-Skripts: (Ankunft, Volt, Hertz)
-        self.push_chg_hz = 0.0                                # wie oft pro Sekunde die Steckdose einen NEUEN Messwert liefert (nicht nur wiederholt)
-        self._last_pv = None
-        self._last_chg = 0.0
-        self.last_push = 0.0                                  # wann das Shelly-Skript zuletzt Daten geschickt hat
-        self.push_n = 0
-        self.push_hz = 0.0
-        self._load_learn()                                    # zuletzt, damit nichts davon wieder überschrieben wird
-        self.poll_ms = 0
-
-    def _hist_add(self, now, v, hz):
-        """Die Messwerte der letzten Minuten in 5-Sekunden-Schritten für die Kurve auf der Startseite."""
-        tb = int(now // 5) * 5
-        b = self._hb
-        if b is not None and b[0] != tb:
-            self.hist.append([b[0], round(b[1] / b[2], 1), round(b[3] / b[4], 2) if b[4] else None])
-            b = self._hb = None
-        if b is None:
-            b = self._hb = [tb, 0.0, 0, 0.0, 0]
-        b[1] += v
-        b[2] += 1
-        if hz is not None:
-            b[3] += hz
-            b[4] += 1
-
-    def stability(self):
-        """Wie viel Prozent der letzten 24 Stunden war das Netz ruhig? None, solange noch zu wenig gemessen wurde."""
-        cut = int(self.now() // 60) - 1440
-        if len(self.obs_min) > 1500:
-            self.obs_min = {m for m in self.obs_min if m > cut}
-            self.bad_min = {m for m in self.bad_min if m > cut}
-        obs = [m for m in self.obs_min if m > cut]
-        if len(obs) < 10:
-            return None, len(obs), 0
-        bad = len([m for m in self.bad_min if m > cut and m in self.obs_min])
-        return int(round(100 * (1 - bad / len(obs)))), len(obs), bad
-
-    def _lpath(self):
-        return os.path.join(DATA, "grid_learn.json")
-
-    def _load_learn(self):
-        try:
-            with open(self._lpath()) as f:
-                j = json.load(f)
-            if all(isinstance(j.get(k), list) and len(j[k]) == 24 for k in ("v", "var", "n")):
-                self.lv, self.lvar, self.ln = j["v"], j["var"], [int(x) for x in j["n"]]
-                self.fp = max(0.0, min(30.0, float(j.get("fp", 0.0))))
-                if isinstance(j.get("pat"), list):
-                    self.pats = [x for x in j["pat"] if isinstance(x, dict) and x.get("dir") in ("down", "up") and isinstance(x.get("hours"), list) and len(x["hours"]) == 24][:GRID_PAT_MAX]
-                for key, attr in (("lh", "lh"), ("lhvar", "lhvar"), ("rate", "rate"), ("tn", "tn")):
-                    if isinstance(j.get(key), list) and len(j[key]) == 24:
-                        setattr(self, attr, j[key])
-                if isinstance(j.get("lhn"), list) and len(j["lhn"]) == 24:
-                    self.lhn = [int(x) for x in j["lhn"]]
-                cut = int(self.now() // 60) - 1440
-                self.obs_min = {int(m) for m in (j.get("obs") or []) if int(m) > cut}
-                self.bad_min = {int(m) for m in (j.get("bad") or []) if int(m) > cut}
-                le = j.get("last_ev")
-                self.last_ev = (float(le[0]), str(le[1])) if isinstance(le, list) and len(le) == 2 else None
-                known = [x for x in self.lv if isinstance(x, (int, float))]
-                if known:
-                    self.base = sum(known) / len(known)
-        except (OSError, ValueError, TypeError):
-            pass
-
-    def save_learn(self):
-        try:
-            tmp = self._lpath() + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"pat": self.pats, "v": self.lv, "var": self.lvar, "n": self.ln, "lh": self.lh, "lhvar": self.lhvar, "lhn": self.lhn, "rate": self.rate, "tn": self.tn, "fp": round(self.fp, 2), "obs": sorted(self.obs_min), "bad": sorted(self.bad_min), "last_ev": list(self.last_ev) if self.last_ev else None}, f)
-            os.replace(tmp, self._lpath())
-        except OSError:
-            pass
-        self.learn_saved = self.now()
-
-    def _hour(self):
-        return time.localtime(self.now()).tm_hour
-
-    def _ready(self, h=None):
-        return self.ln[self._hour() if h is None else h] >= 300 and self.lv[self._hour() if h is None else h] is not None
-
-    def _ref(self):
-        """Die normale Spannung zu dieser Uhrzeit (gelernt), solange noch nichts gelernt ist die langsam mitlaufende Grundspannung."""
-        h = self._hour()
-        return self.lv[h] if self._ready(h) else (self.base or 230.0)
-
-    def _sigma(self):
-        """Wie stark die Spannung zu dieser Uhrzeit normalerweise schwankt (Volt)."""
-        h = self._hour()
-        if self._ready(h) and self.lvar[h] is not None:
-            return min(6.0, max(0.4, self.lvar[h] ** 0.5))
-        return 1.5
-
-    def _learn(self, v, hz=None):
-        """Einmal pro Sekunde, nur bei ruhigem Netz: normale Spannung, Frequenz und Streuung dieser Uhrzeit lernen. Fehlalarm-Korrektur klingt langsam ab."""
-        now = self.now()
-        if int(now) == self.learn_sec:
-            return
-        self.learn_sec = int(now)
-        self.fp = max(0.0, self.fp - 0.5 / 3600)
-        if now - self.ev_win[0] >= 600:                       # alle 10 Minuten: wie viele Störungen waren es in dieser Uhrzeit?
-            if self.ev_win[0]:
-                hh = self._hour()
-                self.rate[hh] = min(20.0, (self.rate[hh] or 0.0) + 0.1 * (self.ev_win[1] - (self.rate[hh] or 0.0)))
-            self.ev_win = [now, 0]
-        if any(now - ts <= 10 for ts, _ in self.events):
-            return
-        h = self._hour()
-        tr = self.trend()
-        if tr is not None:                                    # wie stark „neigt“ sich die Spannung bei dir im Ruhezustand von selbst?
-            self.tn[h] = abs(tr) if self.tn[h] is None else self.tn[h] + 0.02 * (abs(tr) - self.tn[h])
-        if hz is not None and 49.5 <= hz <= 50.5:
-            nh = self.lhn[h]
-            ah = max(0.002, 1.0 / (nh + 1))
-            if self.lh[h] is None:
-                self.lh[h], self.lhvar[h] = hz, 0.0
-            else:
-                dh = hz - self.lh[h]
-                self.lh[h] += ah * dh
-                self.lhvar[h] = (1 - ah) * (self.lhvar[h] or 0.0) + ah * dh * dh
-            self.lhn[h] = nh + 1
-        if self.lv[h] is not None and abs(v - self.lv[h]) > 0.08 * self.lv[h]:
-            return
-        n = self.ln[h]
-        a = max(0.002, 1.0 / (n + 1))
-        if self.lv[h] is None:
-            self.lv[h], self.lvar[h] = v, 0.0
-        else:
-            d = v - self.lv[h]
-            self.lv[h] += a * d
-            self.lvar[h] = (1 - a) * (self.lvar[h] or 0.0) + a * d * d
-        self.ln[h] = n + 1
-        if now - self.learn_saved > 600:
-            self.save_learn()
-
-    def _episode(self, now, v):
-        """Verfolgt eine Störung von Anfang bis Ende (Spannung weicht deutlich vom Normalwert ab). Am Ende wird sie als Muster eingeordnet und gemerkt."""
-        ref, sg = self._ref(), self._sigma()
-        dv = v - ref
-        dev = abs(dv) > max(4 * sg, 4.0)
-        ep = self.ep
-        if ep is None:
-            if dev:
-                self.ep = {"t0": now, "last": now, "ext": dv, "te": now, "ref": ref}
-            return
-        if abs(dv) > abs(ep["ext"]):
-            ep["ext"], ep["te"] = dv, now
-        if dev:
-            ep["last"] = now
-        elif now - ep["last"] >= 5.0 or now - ep["t0"] > 600:
-            self._episode_end(now)
-
-    def _match(self, direction, A, D, ramp):
-        import math
-        best, bd = None, 1.0
-        for p in self.pats:
-            if p["dir"] != direction or bool(p.get("ramp")) != ramp:
-                continue
-            d = abs(math.log(A / max(p["A"], 0.1))) / 0.45 + abs(math.log(max(D, 1.0) / max(p["D"], 1.0))) / 0.9
-            if d < bd:
-                best, bd = p, d
-        return best
-
-    def _episode_end(self, now, bad=False):
-        ep, self.ep = self.ep, None
-        self.ep_end_t = now
-        if not ep:
-            return None
-        A = abs(ep["ext"])
-        if A < 5.0:
-            return None                                       # zu klein, um ein Muster zu sein
-        D = max(1.0, ep["last"] - ep["t0"])
-        direction = "down" if ep["ext"] < 0 else "up"
-        ramp = D >= 20 and (ep["te"] - ep["t0"]) >= 0.7 * D
-        pat = self._match(direction, A, D, ramp)
-        h = time.localtime(ep["t0"]).tm_hour
-        if pat is None:
-            if len(self.pats) >= GRID_PAT_MAX:                # voll: das seltenste, ungefährliche Muster geht
-                cand = sorted((x for x in self.pats if not x.get("bad")), key=lambda x: x["n"])
-                if not cand:
-                    return None
-                self.pats.remove(cand[0])
-            pat = {"dir": direction, "A": A, "D": D, "ramp": ramp, "n": 0, "bad": 0, "hours": [0] * 24, "last": None, "ints": []}
-            self.pats.append(pat)
-        pat["A"] = (pat["A"] * pat["n"] + A) / (pat["n"] + 1)
-        pat["D"] = (pat["D"] * pat["n"] + D) / (pat["n"] + 1)
-        pat["n"] += 1
-        pat["hours"][h] += 1
-        if pat["last"]:
-            pat["ints"] = (pat["ints"] + [int(ep["t0"] - pat["last"])])[-8:]
-        pat["last"] = ep["t0"]
-        pat["wins"] = (pat.get("wins") or [])[-7:] + [[ep["t0"] - 2, now]]
-        if bad:
-            pat["bad"] += 1
-        pat["name"], pat["dg"] = classify_event(ep["ref"], direction, pat["A"], pat["D"], ramp)
-        if pat["n"] >= 3 and not pat["bad"] and pat["dg"] == 0:
-            for a, b in pat["wins"]:                          # bekanntes, harmloses Muster (zum Beispiel ein Gerät, das immer wieder anläuft): zählt nicht als Störung, auch rückwirkend
-                self._forget(a, b)
-        if bad or pat["n"] in (1, 3) or pat["n"] % 5 == 0:
-            self.save_learn()
-        return pat
-
-    def _forget(self, t_a, t_b):
-        keep = [(t, k) for t, k in self.events if not t_a <= t <= t_b]
-        self.events.clear()
-        self.events.extend(keep)
-        left = {int(t // 60) for t, _ in keep}
-        for m in range(int(t_a // 60), int(t_b // 60) + 1):
-            if m not in left:
-                self.bad_min.discard(m)
-
-    def _mark_trip(self):
-        """Eine Abschaltung wurde ausgelöst: Das Muster der laufenden Störung wird als gefährlich gemerkt und sofort gespeichert (der Server fährt gleich herunter)."""
-        if self.ep:
-            self._episode_end(self.now(), bad=True)
-        self.save_learn()
-
-    def _pattern_hit(self):
-        """Ähnelt die laufende Störung einem Muster, nach dem schon einmal abgeschaltet wurde? -> (Muster, stark?) oder None"""
-        ep = self.ep
-        if not ep:
-            return None
-        now = self.now()
-        A_so, el = abs(ep["ext"]), now - ep["t0"]
-        direction = "down" if ep["ext"] < 0 else "up"
-        best = None
-        for p in self.pats:
-            if p.get("bad") and p["dir"] == direction and A_so >= 0.5 * p["A"] and el >= 0.5 * p["D"] and (best is None or p["bad"] > best["bad"]):
-                best = p
-        if not best:
-            return None
-        return best, best["bad"] >= 2 and A_so >= 0.5 * best["A"]
-
-    def _pat_view(self):
-        out = []
-        for p in sorted(self.pats, key=lambda x: (-(x.get("bad") or 0), -x["n"]))[:6]:
-            hrs = sorted(range(24), key=lambda i: -p["hours"][i])[:2]
-            hrs = [h for h in hrs if p["hours"][h]]
-            ints = sorted(p.get("ints") or [])
-            out.append({"name": p.get("name", "Störung"), "dir": p["dir"], "A": round(p["A"], 1), "D": round(p["D"], 1), "n": p["n"], "bad": p.get("bad", 0), "hours": sorted(hrs),
-                        "every": ints[len(ints) // 2] if len(ints) >= 2 else None, "last": int(p["last"]) if p.get("last") else None,
-                        "state": "gefährlich" if p.get("bad") else "harmlos" if (p["n"] >= 3 and p.get("dg", 1) == 0) else "beobachten"})
-        return out
-
-    def reset_learn(self):
-        """Alles Gelernte vergessen (zum Beispiel nach einem Umzug oder einer neuen Steckdose): normale Spannung und Frequenz, Muster, Stabilität, Verlauf."""
-        with self.lock:
-            self.lv, self.lvar, self.ln = [None] * 24, [None] * 24, [0] * 24
-            self.lh, self.lhvar, self.lhn = [None] * 24, [None] * 24, [0] * 24
-            self.rate, self.tn = [0.0] * 24, [None] * 24
-            self.pats, self.ep, self.pat_hit = [], None, None
-            self.fp, self.base, self.noise_ref = 0.0, None, None
-            self.obs_min, self.bad_min, self.last_ev = set(), set(), None
-            self.events.clear()
-            self.samples.clear()
-            self.hist.clear()
-            self._hb = None
-            self.ev_win = [0.0, 0]
-            self.warned, self.last_trend = "", 0.0
-            self._last_summary = None
-            try:
-                os.remove(self._lpath())
-            except OSError:
-                pass
-            with cfg_lock:
-                g = dict(CFG.get("grid") or {})
-                g.pop("last_trip", None)
-                CFG["grid"] = g
-                save_config()
-
-    def _hz_ready(self, h=None):
-        h = self._hour() if h is None else h
-        return self.lhn[h] >= 300 and self.lh[h] is not None
-
-    def _hz_ref(self):
-        h = self._hour()
-        return self.lh[h] if self._hz_ready(h) else 50.0
-
-    def _hz_sigma(self):
-        h = self._hour()
-        if self._hz_ready(h) and self.lhvar[h] is not None:
-            return min(0.1, max(0.01, self.lhvar[h] ** 0.5))
-        return 0.03
-
-    def _thr(self, cfg):
-        """(Warnschwelle, Abschaltschwelle) in Störungen pro 10 Minuten. Wer ein bewegtes Netz hat, bekommt höhere Schwellen als jemand mit einem ruhigen."""
-        r = self.rate[self._hour()] or 0.0
-        return GRID_SENS[cfg["sens"]][1] + int(round(r)), GRID_SENS[cfg["sens"]][2] + int(round(1.5 * r))
-
-    def _tr_min(self):
-        """Ab welcher Steigung (Volt pro Sekunde) gilt ein Trend als echt? Mindestens 0,15, bei einem Netz mit viel Eigenbewegung entsprechend mehr."""
-        tn = self.tn[self._hour()] or 0.0
-        return max(GRID_TUNE["tr_min"], GRID_TUNE["noise_k"] * tn)
-
-    def _fast_bad(self, v, hz):
-        """Ist dieser eine Messwert so schlimm, dass sofort gehandelt werden muss? Gibt den Grund zurück. Die Grenzen richten sich nach dem, was bei dir normal ist."""
-        ref, sg = self._ref(), self._sigma()
-        if v is not None and v < ref - max(40.0 + self.fp, 10 * sg):
-            return f"Schwerer Spannungseinbruch ({v:.0f} Volt, normal sind bei dir {ref:.0f})"
-        if v is not None and v > ref + max(35.0 + self.fp, 10 * sg):
-            return f"Schwere Überspannung ({v:.0f} Volt, normal sind bei dir {ref:.0f})"
-        if hz is not None and not 48.8 <= hz <= 51.2:
-            return f"Die Netzfrequenz ist weit daneben ({hz:.2f} Hertz)"
-        return ""
-
-    def _tick_fast(self):
-        with self.lock:
-            self._fast(grid_cfg())
-
-    def _tick(self):
-        """Prüft nach dem Ablauf des Mini-Countdowns sofort, ob heruntergefahren werden muss (ohne auf den nächsten Messwert zu warten)."""
-        with self.lock:
-            if self.countdown:
-                self._step(grid_cfg())
-
-    def _fast(self, cfg):
-        """Schnellpfad: Ein einziger schwerer Messwert reicht, wenn er sofort noch einmal bestätigt wird (eine frische Abfrage, ein paar Millisekunden). So geht
-        es innerhalb von etwa einer Sekunde nach dem ersten Messwert los, der es zeigt, statt nach 2 bis 3 Sekunden."""
-        now = self.now()
-        if not cfg["fast"] or cfg["mode"] != "shutdown" or self.countdown or now < self.snooze_until or self.uptime() < GRID_MIN_UPTIME:
-            return
-        why = self._fast_bad(self.last_v, self.last_hz)
-        if not why:
-            return
-        confirmed = False
-        if self.push_age() < PUSH_ALIVE and self.push_recent:
-            b = self.push_recent[-1]
-            a = self.push_recent[-2] if len(self.push_recent) >= 2 else None
-            if a and self._fast_bad(a[1], a[2]) and self._fast_bad(b[1], b[2]) and 0.08 <= b[0] - a[0] < 2.5:
-                confirmed = True                                        # zwei schwere Pakete hintereinander: das erste ist schon die Bestätigung, ohne Abfrage
-            elif now - b[0] < 0.2:
-                tm0 = threading.Timer(0.25, self._tick_fast)            # ein einzelnes schweres Paket: ein zweites kommt nur, wenn sich der Wert ändert. Darum nach 0,2 s selbst nachmessen
-                tm0.daemon = True
-                tm0.start()
-                return
-        if not confirmed:
-            if now - self.last_fast_check < 1.0:                         # höchstens einmal pro Sekunde nachmessen
-                return
-            self.last_fast_check = now
-            reads = self._reads(1)
-            if self.countdown or self.now() < self.snooze_until:        # währenddessen hat sich etwas getan
-                return
-            v2, h2, ok = reads[0] if reads else (None, None, False)
-            if not ok or not self._fast_bad(v2, h2):
-                self._note(why + ", aber die sofortige Kontrollmessung bestätigt es nicht.")
-                return
-        self._mark_trip()
-        self.countdown = {"at": now + 0.2, "reason": why + " (Sofort-Auslösung)", "dry": False}
-        tm = threading.Timer(0.25, self._tick)                           # nicht erst auf das nächste Paket warten
-        tm.daemon = True
-        tm.start()
-        self.calm_since = None
-        threading.Thread(target=self.presync, daemon=True).start()
-        self._note(f"{why}. Sofort-Auslösung: Der Server fährt sofort herunter.")
-        notify("grid", f"⚡ {why}. Der Server fährt sofort herunter.", key="grid-fast")
-
-    def _note(self, text):
-        self.log.append((self.now(), text))
-
-    def _reads(self, n):
-        """Frische Messungen holen. Währenddessen wird die Sperre freigegeben, damit die Anzeige und das Abbrechen nie auf das Netzwerk warten müssen."""
-        try:
-            st = self.lock._release_save()
-        except (AttributeError, RuntimeError):
-            return self.reread(n)
-        try:
-            return self.reread(n)
-        finally:
-            self.lock._acquire_restore(st)
-
-    def _gateway_up(self):
-        """Router erreichbar? Das Ergebnis gilt 5 Sekunden (ein Ping dauert bis zu einer Sekunde)."""
-        t = self.now()
-        if t - self._gw[0] > 5:
-            try:
-                st = self.lock._release_save()
-            except (AttributeError, RuntimeError):
-                st = None
-            try:
-                val = bool(self.gateway())
-            finally:
-                if st is not None:
-                    self.lock._acquire_restore(st)
-            self._gw = (t, val)
-        return self._gw[1]
-
-    def _ev(self, kind):
-        t = self.now()
-        if kind == "abweichung" and any(k == kind and t - ts < 2.0 for ts, k in self.events):
-            return
-        for ts, k in reversed(self.events):                   # pro Art höchstens eine Störung pro Sekunde (sonst zählt ein schneller Takt alles mehrfach)
-            if k == kind:
-                if t - ts < (5.0 if kind in ("einbruch", "frequenz", "frequenz-sinkt", "frequenz-steigt", "ueberspannung") else 1.0):          # ein anhaltender Einbruch zählt alle 5 Sekunden einmal
-                    return
-                break
-        self.events.append((t, kind))
-        self.ev_win[1] += 1
-        self.bad_min.add(int(t // 60))
-        if kind != "abweichung":
-            self.last_ev = (t, kind)
-        self.fast_until = t + 60                              # Verdacht: ab jetzt genauer hinsehen
-        if t - self.last_presync > 3:                         # und sofort (dann alle 3 Sekunden wieder) alles Zwischengespeicherte auf die Platten schreiben
-            self.last_presync = t
-            threading.Thread(target=self.presync, daemon=True).start()
-
-    @property
-    def fast(self):
-        return self.now() < self.fast_until
-
-    def _recent(self, sec, minn):
-        """Die Messwerte der letzten sec Sekunden, mindestens aber die letzten minn."""
-        t = self.now()
-        a = [x for x in self.samples if t - x[0] <= sec]
-        b = list(self.samples)[-minn:]
-        return a if len(a) >= len(b) else b
-
-    def _buckets(self, span):
-        """Pro ganzer Sekunde der letzte Messwert (die Steckdose selbst liefert ohnehin nur etwa einmal pro Sekunde einen neuen Wert)."""
-        t, out = self.now(), {}
-        for ts, v, _ in self.samples:
-            if v is not None and t - ts <= span:
-                out[int(ts)] = (ts, v)
-        return [out[k] for k in sorted(out)]
-
-    def _hz_buckets(self, span):
-        t, out = self.now(), {}
-        for ts, _, hz in self.samples:
-            if hz is not None and t - ts <= span:
-                out[int(ts)] = (ts, hz)
-        return [out[k] for k in sorted(out)]
-
-    def hz_trend(self):
-        """Steigung der Netzfrequenz in Hertz pro Sekunde. Die Frequenz ändert sich viel langsamer als die Spannung, deshalb ein längeres Fenster. None, wenn zu wenig Werte da sind."""
-        pts = self._hz_buckets(15)
-        if len(pts) < 6 or pts[-1][0] - pts[0][0] < 5:
-            return None
-        n = len(pts)
-        mt, mv = sum(t for t, _ in pts) / n, sum(v for _, v in pts) / n
-        den = sum((t - mt) ** 2 for t, _ in pts)
-        return sum((t - mt) * (v - mv) for t, v in pts) / den if den else None
-
-    def _fit2(self, pts):
-        """Parabel durch die Messpunkte (Zeit relativ zu jetzt). So erkennt man, ob ein Absinken schneller wird. -> (a, b, c, Abweichung) oder None"""
-        n = len(pts)
-        if n < 7:
-            return None
-        t0 = pts[-1][0]
-        xs = [p[0] - t0 for p in pts]
-        ys = [p[1] for p in pts]
-        S = [sum(x ** k for x in xs) for k in range(5)]
-        T = [sum((x ** k) * y for x, y in zip(xs, ys)) for k in range(3)]
-        M = [[S[0], S[1], S[2], T[0]], [S[1], S[2], S[3], T[1]], [S[2], S[3], S[4], T[2]]]
-        for i in range(3):
-            piv = max(range(i, 3), key=lambda q: abs(M[q][i]))
-            if abs(M[piv][i]) < 1e-9:
-                return None
-            M[i], M[piv] = M[piv], M[i]
-            for q in range(3):
-                if q != i:
-                    f = M[q][i] / M[i][i]
-                    M[q] = [x - f * y for x, y in zip(M[q], M[i])]
-        a, b, c = (M[i][3] / M[i][i] for i in range(3))
-        rms = (sum((a + b * x + c * x * x - y) ** 2 for x, y in zip(xs, ys)) / n) ** 0.5
-        return a, b, c, rms
-
-    def _eta_v(self, limit, down):
-        """Sekunden, bis die Spannung die Grenze erreicht (Gerade und Parabel, der vorsichtigere Wert zählt), und wie sicher das ist (0 bis 100)."""
-        tr = self.trend()
-        v = self.last_v
-        cands, conf = [], None
-        trm = self._tr_min()
-        tr4 = self.trend(4)                                                            # läuft die Bewegung JETZT noch? Nach einem Anstieg, der aufgehört hat, gibt es keine Vorhersage mehr
-        now_ok = tr4 is not None and ((down and tr4 < -trm * 0.5) or (not down and tr4 > trm * 0.5))
-        if now_ok and tr is not None and ((down and tr < -trm and v > limit) or (not down and tr > trm and v < limit)):
-            cands.append((limit - v) / tr)
-        fit = self._fit2(self._buckets(14))
-        if fit:
-            a, b, c, rms = fit
-            conf = int(max(0.0, min(100.0, 100 * (1 - rms / 1.5))))
-            if now_ok and rms <= 1.2 and ((down and c < -0.002 and b < -trm) or (not down and c > 0.002 and b > trm)):      # nur wenn die Spannung JETZT in diese Richtung läuft und die Kurve schneller wird
-                disc = b * b - 4 * c * (a - limit)
-                if disc >= 0:
-                    roots = [(-b + sg * disc ** 0.5) / (2 * c) for sg in (1, -1)]
-                    pos = [x for x in roots if x > 0.5]
-                    if pos:
-                        cands.append(min(pos))
-        cands = [e for e in cands if 0 < e < 300]
-        return (min(cands) if cands else None), conf
-
-    def forecast(self, cfg):
-        """Prognose aus Spannung UND Frequenz, nach unten wie nach oben: Wie weit ist das Netz von den Grenzen weg, und wie lange dauert es bei diesem Trend, sie zu erreichen?
-        -> {"risk": 0..100, "eta": Sekunden bis zur Grenze oder None, "what": "Spannung"/"Frequenz", "dir": "down"/"up", "conf": Sicherheit 0..100 oder None}"""
-        v_crit = GRID_SENS[cfg["sens"]][0]
-        v_hi = GRID_HI[cfg["sens"]]
-        risk, eta, what, dr, conf = 0.0, None, "", "", None
-        if self.last_v is not None and self.base:
-            risk = max(risk, min(1.0, max(0.0, (self.base - self.last_v) / max(1.0, self.base - v_crit))) * 100)
-            risk = max(risk, min(1.0, max(0.0, (self.last_v - self.base) / max(1.0, v_hi - self.base))) * 100)
-            for down, limit in ((True, v_crit), (False, v_hi)):
-                e, cf = self._eta_v(limit, down)
-                if e is not None and (eta is None or e < eta):
-                    eta, what, dr, conf = e, "Spannung", "down" if down else "up", cf
-        if self.last_hz is not None:
-            ref = self._hz_ref()
-            risk = max(risk, min(1.0, max(0.0, (ref - self.last_hz) / 1.0)) * 100, min(1.0, max(0.0, (self.last_hz - ref) / 1.0)) * 100)
-            ht = self.hz_trend()
-            if ht is not None and ht < -GRID_TUNE["hz_tr_min"] and self.last_hz > 49.0:
-                e = (self.last_hz - 49.0) / -ht
-                if e < 300 and (eta is None or e < eta):
-                    eta, what, dr, conf = e, "Frequenz", "down", None
-            if ht is not None and ht > GRID_TUNE["hz_tr_min"] and self.last_hz < 51.0:
-                e = (51.0 - self.last_hz) / ht
-                if e < 300 and (eta is None or e < eta):
-                    eta, what, dr, conf = e, "Frequenz", "up", None
-        risk = max(risk, min(100.0, self.score() / max(1, self._thr(cfg)[1]) * 100))
-        ph = self._pattern_hit()
-        if ph:
-            risk = max(risk, 85 if ph[1] else 70)
-        if eta is not None:
-            risk = max(risk, min(100.0, 100.0 * (1 - eta / 150)))                     # unter 2,5 Minuten bis zur Grenze wird es ernst
-        return {"risk": int(round(risk)), "eta": int(eta) if eta is not None else None, "what": what, "dir": dr, "conf": conf, "pattern": ph[0].get("name") if ph else None}
-
-    def trend(self, span=10):
-        """Steigung der Spannung in Volt pro Sekunde über die letzten Sekunden (Ausgleichsgerade). None, wenn zu wenig Werte da sind."""
-        pts = self._buckets(span)
-        if len(pts) < (5 if span >= 8 else 4) or pts[-1][0] - pts[0][0] < 3:
-            return None
-        n = len(pts)
-        mt, mv = sum(t for t, _ in pts) / n, sum(v for _, v in pts) / n
-        den = sum((t - mt) ** 2 for t, _ in pts)
-        return sum((t - mt) * (v - mv) for t, v in pts) / den if den else None
-
-    def noise(self):
-        vs = [v for _, v in self._buckets(20)]
-        if len(vs) < 10:
-            return None
-        m = sum(vs) / len(vs)
-        return (sum((x - m) ** 2 for x in vs) / len(vs)) ** 0.5
-
-    def _early(self):
-        """Vorboten erkennen, lange bevor es ernst wird: Spannung sinkt langsam ab, Spannung wird unruhig."""
-        now = self.now()
-        if now - self.last_early < 15 or self.last_v is None or not self.base:
-            return
-        tr, nz = self.trend(), self.noise()
-        self.last_trend = tr or 0.0
-        ht = self.hz_trend()
-        trm = self._tr_min()
-        if ht is not None and ht < -GRID_TUNE["hz_tr_min"] and self.last_hz is not None and self.last_hz < 49.85:
-            self.last_early = now
-            self._ev("frequenz-sinkt")                             # die Netzfrequenz sinkt: im Verbundnetz ein Zeichen für Überlastung
-        if ht is not None and ht > GRID_TUNE["hz_tr_min"] and self.last_hz is not None and self.last_hz > 50.15:
-            self.last_early = now
-            self._ev("frequenz-steigt")                            # die Frequenz steigt: zu viel Erzeugung im Netz
-        if tr is not None and tr > trm and self.last_v > self.base * 1.03:
-            self.last_early = now
-            self._ev("ansteigen")                                  # die Spannung steigt und liegt schon spürbar über dem Normalwert
-        if tr is not None and tr < -trm and self.last_v < self.base * 0.97:
-            self.last_early = now
-            self._ev("absinken")                                   # die Spannung sinkt und liegt schon spürbar unter dem Normalwert
-        elif nz is not None:
-            ref = self.noise_ref
-            if ref is not None and nz > max(2.0, GRID_TUNE["noise_k"] * ref) and self.ep is None and self.now() - self.ep_end_t > 25:    # das Rauschen kommt nicht von einer Störung, die wir schon als Muster sehen
-                self.last_early = now
-                self._ev("rauschen")                               # viel unruhiger als sonst
-            elif nz < 1.5:                                         # ruhig: Vergleichswert langsam mitlernen
-                self.noise_ref = nz if ref is None else ref + 0.02 * (nz - ref)
-
-    def score(self):
-        t = self.now()
-        return sum(1 for ts, _ in self.events if t - ts <= GRID_WINDOW)
-
-    def flicker_score(self):
-        """Nur das, was wirklich nach Flackern aussieht (Sprünge, Rauschen, Aussetzer). Ein stetiges Absinken ist kein Flackern."""
-        t = self.now()
-        return sum(1 for ts, k in self.events if t - ts <= GRID_WINDOW and k in ("sprung", "rauschen", "aussetzer", "frequenz", "frequenz-sinkt", "frequenz-steigt"))
-
-    def _crit(self, cfg):
-        """Gibt den Grund zurück, wenn es jetzt ernst ist, sonst ''."""
-        v_crit = GRID_SENS[cfg["sens"]][0]
-        v_hi = GRID_HI[cfg["sens"]]
-        warn, trip = self._thr(cfg)
-        hit = self._pattern_hit()
-        self.pat_hit = hit
-        if hit and hit[1]:
-            return f"Muster erkannt: Das sieht aus wie vor {hit[0]['bad']} früheren Abschaltungen ({hit[0].get('name', 'Störung')})"
-        if self.ups_bad >= 2:
-            lb = self.ups and "LB" in self.ups["status"].split()
-            return "Die USV läuft auf Batterie (Stromausfall)" + (", der Akku ist fast leer" if lb else "")
-        last = self._recent(2.0, 3)
-        vs = [s[1] for s in last if s[1] is not None]
-        if len(vs) >= 3 and all(v < v_crit for v in vs):
-            return f"Die Spannung ist zu niedrig ({vs[-1]:.0f} Volt)"
-        if len(vs) >= 3 and all(v > v_hi for v in vs):
-            return f"Die Spannung ist zu hoch ({vs[-1]:.0f} Volt, erlaubt sind bis {v_hi:.0f})"
-        tr = self.trend()
-        seq = [v for _, v in self._buckets(8)]
-        diffs = [y - x for x, y in zip(seq, seq[1:])]
-        gradual = len(diffs) >= 5 and sum(1 for d in diffs if d < 0) >= 4 and all(-8 <= d <= 0.5 for d in diffs)          # stetiges Absinken, kein plötzlicher Sprung (den fangen die festen Grenzen ab)
-        hz_low = self.last_hz is not None and self.last_hz < 49.8                       # sinkt gleichzeitig die Frequenz, schauen wir weiter voraus
-        horizon = GRID_TUNE["horizon"] + (5 if hz_low else 0)
-        rising = len(diffs) >= 5 and sum(1 for d in diffs if d > 0) >= 4 and all(-0.5 <= d <= 8 for d in diffs)
-        tr4 = self.trend(4)                                                            # die Richtung muss JETZT noch anhalten (eine Treppe aus mehreren Geräten, die schon aufgehört hat, ist kein Absinken)
-        if rising and tr is not None and tr > GRID_TUNE["tr_crit"] and tr4 is not None and tr4 > tr * GRID_TUNE["persist"] and vs and vs[-1] > self.base * (2 - GRID_TUNE["depth"] + 0.02) and vs[-1] + tr * horizon > v_hi:
-            return f"Die Spannung steigt schnell ({vs[-1]:.0f} Volt, in {horizon} Sekunden wären es über {v_hi:.0f})"
-        if gradual and tr is not None and tr < -GRID_TUNE["tr_crit"] and tr4 is not None and tr4 < tr * GRID_TUNE["persist"] and vs and vs[-1] < self.base * GRID_TUNE["depth"] and vs[-1] + tr * horizon < v_crit:
-            return f"Die Spannung sinkt schnell ({vs[-1]:.0f} Volt, in {horizon} Sekunden wären es unter {v_crit:.0f})" + (", dazu sinkt die Netzfrequenz" if hz_low else "")
-        hz = [s[2] for s in self._recent(2.0, 2) if s[2] is not None]
-        if len(hz) >= 2 and all(not 49.0 <= x <= 51.0 for x in hz):
-            return f"Die Netzfrequenz stimmt nicht ({hz[-1]:.2f} Hertz)"
-        hseq = [h for _, h in self._hz_buckets(12)]
-        hd = [y - x for x, y in zip(hseq, hseq[1:])]
-        ht = self.hz_trend()
-        if len(hd) >= 5 and sum(1 for d in hd if d < 0) >= 3 and all(-0.3 <= d <= 0.03 for d in hd) and ht is not None and ht < -GRID_TUNE["hz_tr_crit"] and hseq[-1] < 49.7 and hseq[-1] + ht * 10 < 49.0:
-            return f"Die Netzfrequenz sinkt (jetzt {hseq[-1]:.2f} Hertz, in 10 Sekunden wären es unter 49,0)"
-        if len(hd) >= 5 and sum(1 for d in hd if d > 0) >= 3 and all(-0.03 <= d <= 0.3 for d in hd) and ht is not None and ht > GRID_TUNE["hz_tr_crit"] and hseq[-1] > 50.3 and hseq[-1] + ht * 10 > 51.0:
-            return f"Die Netzfrequenz steigt (jetzt {hseq[-1]:.2f} Hertz, in 10 Sekunden wären es über 51,0)"
-        t = self.now()
-        if self.flicker_score() >= trip and sum(1 for ts, k in self.events if t - ts <= 30 and k in ("sprung", "rauschen", "aussetzer", "frequenz", "frequenz-sinkt", "frequenz-steigt")) >= 2:        # viele Sprünge UND es geht gerade noch weiter
-            return "Das Stromnetz flackert stark"
-        if cfg["usv"] and self.down_since and self.now() - self.down_since >= 60:
-            if not self._gateway_up():
-                return "Die smarte Steckdose und der Router sind seit über einer Minute weg (Stromausfall im Haus)"
-            if not self.plug_warned:                                # nur die Steckdose ist weg, der Router antwortet: eher ein WLAN-Problem, deshalb nur eine Warnung
-                self.plug_warned = True
-                self._note("Die smarte Steckdose ist weg, aber der Router antwortet noch. Das sieht nach einem WLAN-Problem der Steckdose aus, ich fahre nicht herunter.")
-                notify("grid", "⚠️ Die smarte Steckdose antwortet nicht mehr, der Router schon. Ich fahre den Server deshalb nicht herunter.", key="grid-plugonly", min_gap=3600)
-        return ""
-
-    def feed(self, v, hz, plug_ok, plug_expected):
-        """Ein neuer Messwert der Steckdose (alle paar Sekunden)."""
-        cfg = grid_cfg()
-        with self.lock:
-            now = self.now()
-            if plug_expected and not plug_ok:
-                self.down_since = self.down_since or now
-            else:
-                self.plug_warned = False
-                if self.down_since and 3 <= now - self.down_since <= 600 and plug_ok:
-                    self._ev("aussetzer")
-                    self._note(f"Die Steckdose war {int(now - self.down_since)} Sekunden weg")
-                self.down_since = None
-            if v is not None and v < 40:
-                v = None                                      # eine Steckdose, die 0 Volt meldet, hat keinen Wert (kein Netzproblem: der Server liefe sonst nicht)
-            if hz is not None and hz < 30:
-                hz = None                                     # dasselbe bei 0 Hertz: manche Steckdosen melden die Frequenz nicht und schreiben 0
-            if plug_ok and v is not None:
-                prev = self.last_v
-                self.last_v, self.last_hz, self.last_seen = v, hz, now
-                if self.base is None:
-                    self.base = v
-                elif abs(v - self.base) <= 0.08 * self.base:
-                    self.base += 0.002 * (v - self.base)
-                if v < self.base * 0.93:
-                    self._ev("einbruch")
-                if prev is not None and abs(v - prev) > 10:
-                    self._ev("sprung")
-                if v > self.base * 1.06:
-                    self._ev("ueberspannung")                      # über 244 Volt: die Obergrenze (253) rückt näher
-                if hz is not None and ((abs(hz - self._hz_ref()) > max(0.12, 4 * self._hz_sigma())) if self._hz_ready() else not 49.8 <= hz <= 50.2):
-                    self._ev("frequenz")
-                self.samples.append((now, v, hz))
-                self._hist_add(now, v, hz)
-                self.obs_min.add(int(now // 60))
-                if self._ready() and abs(v - self._ref()) > max(5 * self._sigma(), 4.0):
-                    self._ev("abweichung")                         # deutlich neben dem, was bei dir um diese Uhrzeit normal ist (unten wie oben)
-                self._episode(now, v)
-                self._early()
-                self._learn(v, hz)
-                self._fast(cfg)
-            elif plug_ok:
-                self.last_seen = now
-            self._step(cfg)
-
-    def _step(self, cfg):
-        now = self.now()
-        if cfg["mode"] == "off":
-            if self.countdown and not self.countdown["dry"]:
-                self._cancel("Der Wächter wurde ausgeschaltet.")
-            self.warned = ""
-            return
-        reason = self._crit(cfg)
-        warn, trip = self._thr(cfg)
-        if self.countdown:
-            if self.countdown["dry"] and now >= self.countdown["at"]:
-                self._note("Test beendet: Der Server wäre jetzt heruntergefahren worden.")
-                notify("grid", "🧪 Test des Stromnetz-Wächters beendet. Der Server wäre jetzt heruntergefahren worden.", key="grid-test")
-                self.countdown = None
-                return
-            if not self.countdown["dry"]:
-                self.calm_since = None if reason else (self.calm_since or now)
-                if self.calm_since and now - self.calm_since >= 8 and not self.down_since:
-                    self.fp = min(30.0, self.fp + 1.0)               # der Alarm war zumindest nicht nötig: ein wenig gelassener werden
-                    self._cancel("Das Netz hat sich beruhigt.")
-                    return
-                if now >= self.countdown["at"]:
-                    why = self.countdown["reason"]
-                    with cfg_lock:
-                        CFG["grid"] = dict(CFG.get("grid") or {}, last_trip={"t": int(now), "reason": why})
-                        save_config()
-                    self._note("Der Server wird jetzt heruntergefahren.")
-                    notify("grid", f"🔌 Der Server fährt jetzt herunter: {why}.", key="grid-down")
-                    self.countdown = None
-                    self.snooze_until = now + 600                    # der Server fährt gerade herunter: nichts doppelt auslösen
-                    if self.shutdown_fn is grid_poweroff:            # im Hintergrund, damit nichts (Anzeige, Pakete) darauf warten muss
-                        threading.Thread(target=self.shutdown_fn, args=(why,), daemon=True).start()
-                    else:
-                        self.shutdown_fn(why)
-            return
-        if reason:
-            if cfg["mode"] == "shutdown" and now >= self.snooze_until and self.uptime() >= GRID_MIN_UPTIME and self._confirmed(cfg, reason):
-                v = self.last_v
-                severe = (v is not None and (v < 170 or (self.base and v < self.base * 0.75))) or "Akku ist fast leer" in reason
-                self._mark_trip()
-                self.countdown = {"at": now + (0.5 if severe else cfg["grace"]), "reason": reason, "dry": False}
-                self.calm_since = None
-                threading.Thread(target=self.presync, daemon=True).start()
-                self._note(f"{reason}. Der Server fährt in {int(self.countdown['at'] - now)} Sekunden herunter.")
-                notify("grid", f"🔴 {reason}. Der Server fährt in {int(self.countdown['at'] - now)} Sekunden sicher herunter. Abbrechen geht im ServerPanel.", key="grid-trip")
-            elif self.warned != reason:
-                self.warned = reason
-                self._note(reason + (" (nur Warnung)" if cfg["mode"] == "warn" else ""))
-                notify("grid", f"⚠️ {reason}.", key="grid-warn", min_gap=1800)
-        elif self.score() >= warn:
-            if self.warned != "unruhig":
-                self.warned = "unruhig"
-                self._note("Das Stromnetz ist unruhig")
-                notify("grid", "⚠️ Das Stromnetz ist unruhig (Spannung schwankt). Ich beobachte weiter.", key="grid-unruhig", min_gap=3600)
-        else:
-            self.warned = ""
-
-    def _confirmed(self, cfg, reason):
-        """Wie _confirmed_raw, aber das Ergebnis gilt eine Sekunde lang (sonst würde bei jedem Messwert neu nachgemessen)."""
-        t = self.now()
-        c = getattr(self, "_conf_cache", None)
-        if c and c[1] == reason and t - c[0] < 1.0:
-            return c[2]
-        res = self._confirmed_raw(cfg, reason)
-        self._conf_cache = (self.now(), reason, res)
-        return res
-
-    def _confirmed_raw(self, cfg, reason):
-        """Letzte Sicherheitsprüfung, bevor heruntergefahren wird: Die Steckdose wird jetzt noch dreimal frisch befragt. Nur wenn das Problem
-        wirklich noch da ist, geht es los. Ein einzelner Ausreißer oder ein schon vorbeigezogenes Flackern löst nichts aus."""
-        v_crit = GRID_SENS[cfg["sens"]][0]
-        v_hi = GRID_HI[cfg["sens"]]
-        if reason.startswith("Die USV"):
-            return True                                                    # die USV selbst ist die Bestätigung (sie schaltet in Millisekunden um)
-        if reason.startswith("Muster erkannt"):
-            ep = self.ep
-            if not ep:
-                return False
-            reads = self._reads(3)
-            sgn = -1 if ep["ext"] < 0 else 1
-            good = [v for v, _, ok in reads if ok and v is not None and (v - self._ref()) * sgn >= 0.5 * abs(ep["ext"])]
-            return len(good) >= 2                                          # die Abweichung muss jetzt immer noch da sein
-        if reason.startswith("Das Stromnetz flackert"):
-            t = self.now()
-            return sum(1 for ts, _ in self.events if t - ts <= 30) >= 2     # das Flackern muss gerade eben noch passiert sein
-        reads = self._reads(3)
-        if reason.startswith("Die Spannung sinkt"):
-            vs = [v for v, _, ok in reads if ok and v is not None]
-            return len(vs) >= 2 and all(v < self.base * 0.95 for v in vs) and vs[-1] <= vs[0] + 1
-        if reason.startswith("Die Spannung steigt"):
-            vs = [v for v, _, ok in reads if ok and v is not None]
-            return len(vs) >= 2 and all(v > self.base * 1.03 for v in vs) and vs[-1] >= vs[0] - 1
-        if reason.startswith("Die Netzfrequenz sinkt"):
-            hs = [hz for _, hz, ok in reads if ok and hz is not None]
-            return len(hs) >= 2 and all(h < 49.75 for h in hs) and hs[-1] <= hs[0] + 0.02
-        if reason.startswith("Die Netzfrequenz steigt"):
-            hs = [hz for _, hz, ok in reads if ok and hz is not None]
-            return len(hs) >= 2 and all(h > 50.25 for h in hs) and hs[-1] >= hs[0] - 0.02
-        if reason.startswith("Die smarte Steckdose"):
-            return not any(ok for _, _, ok in reads) and not self._gateway_up()   # antwortet sie oder der Router jetzt doch, ist es nur ein Aussetzer
-        bad = 0
-        for v, hz, ok in reads:
-            if not ok:
-                continue
-            if reason.startswith("Die Spannung ist zu niedrig") and v is not None and v < v_crit:
-                bad += 1
-            elif reason.startswith("Die Spannung ist zu hoch") and v is not None and v > v_hi:
-                bad += 1
-            elif reason.startswith("Die Netzfrequenz") and hz is not None and not 49.0 <= hz <= 51.0:
-                bad += 1
-        if bad < 2:
-            self._note(reason + ", aber die Kontrollmessung bestätigt es nicht. Ich warte weiter ab.")
-            return False
-        return True
-
-    def push_age(self):
-        return self.now() - self.last_push if self.last_push else 1e9
-
-    def hold(self):
-        """Das Shelly-Skript sendet nur bei Änderung (und alle 2 Sekunden ein Lebenszeichen). Dazwischen gilt der letzte Wert weiter: Er wird hier als neuer Messpunkt
-        wiederholt, damit alle Zeitfenster des Wächters (2 Sekunden unter der Grenze, Trend, Muster) genau so laufen, als käme das Skript im Dauertakt."""
-        with self.lock:
-            if not self.push_recent or self.push_age() >= PUSH_ALIVE or self.now() - self.last_push < 0.2:
-                return
-            _, v, hz = self.push_recent[-1]
-            self.feed(v, hz, True, True)
-
-    def on_push(self, v, hz):
-        """Ein Messwert vom Shelly-Skript (Push). Zählt für die Anzeige mit und läuft dann wie jeder andere Messwert durch den Wächter."""
-        with self.lock:
-            now = self.now()
-            if self.last_push and now > self.last_push:
-                rate = 1.0 / (now - self.last_push)
-                self.push_hz = rate if not self.push_hz else self.push_hz + 0.2 * (rate - self.push_hz)
-            self.last_push = now
-            self.push_n += 1
-            self.push_recent.append((now, v, hz))
-            if self._last_pv is None or v != self._last_pv:
-                if self._last_chg and now > self._last_chg:
-                    rate = 1.0 / (now - self._last_chg)
-                    self.push_chg_hz = rate if not self.push_chg_hz else self.push_chg_hz + 0.2 * (rate - self.push_chg_hz)
-                self._last_chg, self._last_pv = now, v
-            self.feed(v, hz, True, True)
-
-    def feed_ups(self, status):
-        """Der Zustand der USV (NUT, ups.status): OL = Netzbetrieb, OB = Batterie, LB = Akku fast leer. None = nicht erreichbar."""
-        with self.lock:
-            if status is None:
-                self.ups, self.ups_bad = None, 0
-            else:
-                st = status.split()
-                self.ups = {"status": status, "t": self.now()}
-                self.ups_bad = self.ups_bad + 1 if ("OB" in st or "LB" in st) else 0
-            self._step(grid_cfg())
-
-    def _cancel(self, why):
-        self.countdown = None
-        self._note("Herunterfahren abgebrochen: " + why)
-        notify("grid", "✅ Herunterfahren abgebrochen: " + why, key="grid-cancel", min_gap=30)
-
-    def cancel(self, minutes=30):
-        with self.lock:
-            if self.countdown and self.countdown["dry"]:
-                self.countdown = None
-                self._note("Test abgebrochen.")
-                return True
-            if self.countdown:
-                self.fp = min(30.0, self.fp + 4.0)                  # von Hand abgebrochen = Fehlalarm: der Wächter wird beim Schnellpfad etwas gelassener
-                self.save_learn()
-                self.snooze_until = self.now() + minutes * 60
-                self._cancel(f"von Hand abgebrochen, der Wächter pausiert {minutes} Minuten")
-                return True
-        return False
-
-    def test(self):
-        with self.lock:
-            if self.countdown:
-                return False
-            self.countdown = {"at": self.now() + 15, "reason": "Test", "dry": True}
-            self._note("Test gestartet (der Server wird NICHT heruntergefahren).")
-            return True
-
-    def summary(self):
-        if not self.lock.acquire(timeout=0.5):
-            return dict(self._last_summary) if self._last_summary else {"mode": grid_cfg()["mode"], "state": "ok", "has_v": False, "v": None, "hz": None, "forecast": None, "push": None, "learn": None}
-        try:
-            s = self._summary()
-            self._last_summary = s
-            return s
-        finally:
-            self.lock.release()
-
-    def _summary(self):
-        cfg = grid_cfg()
-        if True:
-            now = self.now()
-            seen = now - self.last_seen < 60
-            cd = self.countdown
-            state = "off" if cfg["mode"] == "off" else "countdown" if cd else "warn" if self.warned else "ok"
-            fc, st3 = self.forecast(cfg), self.stability()
-            return {"mode": cfg["mode"], "sens": cfg["sens"], "usv": cfg["usv"], "grace": cfg["grace"], "safe_write": cfg["safe_write"], "state": state,
-                    "has_v": seen and self.last_v is not None, "v": round(self.last_v, 1) if seen and self.last_v is not None else None,
-                    "hz": round(self.last_hz, 2) if seen and self.last_hz is not None else None, "base": round(self.base, 1) if self.base else None,
-                    "fast": cfg["fast"], "source": cfg["source"], "push": {"age": round(self.push_age(), 1) if self.push_age() < 3600 else None, "hz": round(self.push_hz, 1), "chg": round(self.push_chg_hz, 1), "n": self.push_n}, "learn": {"hz_hours": sum(1 for i in range(24) if self._hz_ready(i)), "rate": round(self.rate[self._hour()], 1), "hours": sum(1 for i in range(24) if self._ready(i)), "ref": round(self._ref(), 1), "sigma": round(self._sigma(), 2), "ready": self._ready(), "fp": round(self.fp, 1)},
-                    "series": [[int(t - now), v, h] for t, v, h in list(self.hist) if now - t <= 600], "v_crit": GRID_SENS[cfg["sens"]][0], "v_hi": GRID_HI[cfg["sens"]], "trend_v": round(self.trend() or 0.0, 3),
-                    "stability": st3[0], "obs_h": round(st3[1] / 60, 1), "bad_min": st3[2], "last_event": [int(self.last_ev[0]), self.last_ev[1]] if self.last_ev else None,
-                    "eta_at": int(now + fc["eta"]) if fc["eta"] is not None else None,
-                    "training": GRID_TRAINING if GRID_TRAINING["text"] else None, "patterns": self._pat_view(), "pat_hit": (self.pat_hit[0].get("name"), self.pat_hit[1]) if self.pat_hit else None,
-                    "forecast": fc, "hz_trend": round(self.hz_trend() or 0.0, 3), "trend": round(self.last_trend, 2), "noise": round(self.noise() or 0, 2), "score": self.score(), "warn_at": self._thr(cfg)[0], "trip_at": self._thr(cfg)[1],
-                    "countdown": max(0, int(cd["at"] - now)) if cd else None, "dry": bool(cd and cd["dry"]), "reason": cd["reason"] if cd else self.warned,
-                    "snoozed": max(0, int(self.snooze_until - now)), "last_trip": cfg["last_trip"], "rate": cfg["rate"], "nut": cfg["nut"], "poll_ms": self.poll_ms,
-                    "ups": self.ups["status"] if self.ups and now - self.ups["t"] < 30 else None, "log": [[int(t), x] for t, x in list(self.log)[-8:]]}
-
-
-GRID = GridGuard()
-PUSH_FAILS = collections.defaultdict(list)
-
-
-def grid_push_accept(ip, token, raw):
-    """Nimmt einen Messwert vom Shelly-Skript entgegen. -> (ok, Fehlertext). Geprüft wird: Push eingeschaltet, Schlüssel richtig, Absender im Heimnetz
-    (und bei einer IP-Adresse der Steckdose genau diese), Inhalt eine kleine, gültige Zahlenangabe."""
-    cfg = grid_cfg()
-    if cfg["source"] != "push" or not cfg["push_token"]:
-        return False, "Das Shelly-Skript ist im ServerPanel nicht eingeschaltet."
-    now = time.time()
-    fl = [t for t in PUSH_FAILS[ip] if now - t < 60]
-    PUSH_FAILS[ip] = fl
-    if len(fl) >= 10:
-        return False, "Zu viele Fehlversuche."
-    if not hmac.compare_digest(str(token or "").encode(), cfg["push_token"].encode()):
-        PUSH_FAILS[ip].append(now)
-        if len(fl) == 0:
-            audit("system", f"Stromnetz-Wächter: Push mit falschem Schlüssel von {ip}")
-        return False, "Falscher Schlüssel."
-    try:
-        a = ipaddress.ip_address(ip.split("%")[0])
-        a = a.ipv4_mapped or a if getattr(a, "ipv4_mapped", None) else a
-        if not (a.is_private or a.is_loopback or a.is_link_local):
-            return False, "Nur aus dem Heimnetz erlaubt."
-    except ValueError:
-        return False, "Ungültiger Absender."
-    host = (urlparse(eco_cfg().get("plug_url") or "").hostname or "")
-    try:
-        plug_ip = ipaddress.ip_address(host)
-        if plug_ip != a and not a.is_loopback:
-            return False, "Das kommt nicht von der eingetragenen Steckdose."
-    except ValueError:
-        pass                                                           # eingetragen ist ein Name, nicht eine IP: dann prüfen wir nur Heimnetz und Schlüssel
-    try:
-        j = json.loads(raw.decode("utf-8", "replace") or "{}")
-        v = float(j["voltage"])
-        hz = float(j["frequency"]) if j.get("frequency") is not None else None
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return False, "Ungültige Daten."
-    if not 0 <= v <= 500 or (hz is not None and not 0 <= hz <= 100):
-        return False, "Werte außerhalb des möglichen Bereichs."
-    GRID.on_push(v, hz)
-    return True, ""
-
-
-def api_grid_push_info(req):
-    cfg = grid_cfg()
-    token = cfg["push_token"]
-    if not token:
-        token = secrets.token_urlsafe(24)
-        with cfg_lock:
-            CFG["grid"] = dict(CFG.get("grid") or {}, push_token=token)
-            save_config()
-    return {"token": token, "tls": TLS_ON, "port": PORT, "ip": server_ip(), "age": GRID.push_age() if GRID.last_push else None, "hz": round(GRID.push_hz, 1), "chg": round(GRID.push_chg_hz, 1), "n": GRID.push_n}
-
-
-def api_grid_push_key(req):
-    token = secrets.token_urlsafe(24)
-    with cfg_lock:
-        CFG["grid"] = dict(CFG.get("grid") or {}, push_token=token)
-        save_config()
-    audit(req.user, "Stromnetz-Wächter: neuer Schlüssel für das Shelly-Skript erzeugt (das Skript muss neu eingetragen werden)")
-    return {"ok": True, "token": token}
-
-
-def grid_watcher():
-    """Fragt die Steckdose (und die USV) ständig ab, solange der Wächter an ist. Das läuft in einem eigenen Thread, unabhängig von der Strom-Messung."""
-    idx, last_ups = None, 0.0
-    while True:
-        try:
-            cfg, ec = grid_cfg(), eco_cfg()
-            if cfg["mode"] == "off" or not (ec["plug_url"] or cfg["nut"]):
-                time.sleep(2)
-                continue
-            t0 = time.time()
-            if cfg["source"] == "push" and GRID.push_age() < PUSH_ALIVE:
-                GRID.hold()                                          # das Shelly-Skript liefert selbst (nur bei Änderung): der letzte Wert gilt weiter
-            elif ec["plug_url"]:
-                w, idx, err = plug_watts(ec["plug_url"], idx, ec.get("plug_user", ""), ec.get("plug_pass", ""), quick=True)
-                a = plug_aux()
-                GRID.poll_ms = int((time.time() - t0) * 1000)
-                GRID.poll_fail = 0 if w is not None else GRID.poll_fail + 1
-                GRID.feed(a["v"] if w is not None else None, a["hz"] if w is not None else None, w is not None, True)
-            if cfg["nut"] and t0 - last_ups >= 1:
-                last_ups = t0
-                rc, out, _ = run(["upsc", cfg["nut"], "ups.status"], timeout=3)
-                GRID.feed_ups(out.strip() if rc == 0 and out.strip() else None)
-            iv = 1.0 if (cfg["rate"] == "adaptiv" and GRID.fast) else GRID_RATES[cfg["rate"]]
-            if cfg["source"] == "push" and GRID.push_age() < PUSH_ALIVE:
-                iv = 0.25
-            elif ec["plug_url"] and GRID.poll_fail >= 3:
-                iv = max(iv, 1.0)                                    # die Steckdose antwortet nicht: nicht auf sie einhämmern
-            time.sleep(max(0.02, iv - (time.time() - t0)))
-        except Exception as e:
-            audit("system", f"Stromnetz-Wächter: {type(e).__name__}: {e}")
-            time.sleep(2)
-
-
-def api_grid_set(req):
-    b = req.body
-    mode, sens = b.get("mode"), b.get("sens")
-    if mode not in ("off", "warn", "shutdown") or sens not in GRID_SENS:
-        raise ApiError("Ungültige Angaben.")
-    try:
-        grace = int(b.get("grace", 3))
-    except (TypeError, ValueError):
-        raise ApiError("Die Wartezeit muss eine Zahl sein.")
-    if not 1 <= grace <= 300:
-        raise ApiError("Die Wartezeit vor dem Herunterfahren muss zwischen 1 und 300 Sekunden liegen.")
-    rate, nut = b.get("rate") or "4hz", str(b.get("nut") or "").strip()
-    if rate not in GRID_RATES:
-        raise ApiError("Diesen Messtakt gibt es nicht.")
-    if nut and not NUT_RE.fullmatch(nut):
-        raise ApiError("Der USV-Name darf nur Buchstaben, Ziffern und . _ - @ : enthalten (zum Beispiel ups@localhost).")
-    with cfg_lock:
-        old = CFG.get("grid") or {}
-        CFG["grid"] = {"mode": mode, "sens": sens, "usv": bool(b.get("usv")), "grace": grace, "last_trip": old.get("last_trip"),
-                       "safe_write": bool(b.get("safe_write")), "wb_old": old.get("wb_old") or {}, "rate": rate, "nut": nut, "fast": b.get("fast") is not False,
-                       "source": "push" if b.get("source") == "push" else "poll", "push_token": old.get("push_token") or secrets.token_urlsafe(24)}
-        save_config()
-    grid_writeback(bool(b.get("safe_write")))
-    audit(req.user, f"Stromnetz-Wächter: {mode}, Empfindlichkeit {sens}, Notstrom-Modus {'AN' if b.get('usv') else 'AUS'}, Wartezeit {grace} s")
-    return {"ok": True}
-
-
-def api_grid(req):
-    return {"grid": GRID.summary(), "plug": bool(eco_cfg().get("plug_url"))}
-
-
-def api_grid_reset(req):
-    if GRID.countdown and not GRID.countdown["dry"]:
-        raise ApiError("Es läuft gerade ein Herunterfahren. Bitte erst abbrechen oder abwarten.")
-    GRID.reset_learn()
-    audit(req.user, "Stromnetz-Wächter: Gelerntes zurückgesetzt")
-    return {"ok": True}
-
-
-def api_grid_cancel(req):
-    if not GRID.cancel():
-        raise ApiError("Es läuft gerade kein Herunterfahren.")
-    audit(req.user, "Stromnetz-Wächter: Herunterfahren von Hand abgebrochen")
-    return {"ok": True}
-
-
-def api_grid_test(req):
-    if not GRID.test():
-        raise ApiError("Es läuft schon ein Herunterfahren oder ein Test.")
-    notify("grid", "🧪 Test des Stromnetz-Wächters gestartet. Der Server wird nicht heruntergefahren.", key="grid-test0")
-    return {"ok": True}
-
+# ---------------------------------------------------------------- Stromverbrauch, Öko-Modus, Warnungen
 
 def api_power_history(req):
     """Verlauf des Stromverbrauchs: Linie über die Zeit, Zusammenfassung und „Wann verbrauchst du viel?“ nach Uhrzeit."""
@@ -2534,7 +1278,6 @@ def power_summary(admin):
                 "total": {"wh": round(tot("wh", allv)), "saved_wh": round(max(0, tot("hdd_wh", allv)) + max(0, tot("cpu_wh", allv))),
                           "hdd_wh": round(max(0, tot("hdd_wh", allv))), "cpu_wh": round(max(0, tot("cpu_wh", allv))),
                           "days": len(days), "eco_h": round(tot("eco_s", allv) / 3600, 1)}}
-    p["grid"] = GRID.summary() if (ec["plug_url"] or GRID.last_seen or grid_cfg()["nut"]) else None
     if admin:
         p["settings"] = {k: ec[k] for k in ("hdd_w", "base_w", "idle_w", "max_w", "plug_url", "plug_user")}
         p["settings"]["plug_pass_set"] = bool(ec.get("plug_pass"))     # das Passwort selbst geht nie zurück ins Browserfenster
@@ -2604,7 +1347,7 @@ def eco_groups():
             g["pci"].append((dev + "/power/control", "auto"))
     if os.path.exists("/sys/module/pcie_aspm/parameters/policy"):
         g["aspm"].append(("/sys/module/pcie_aspm/parameters/policy", "powersave"))
-    if os.path.exists("/proc/sys/vm/dirty_writeback_centisecs") and not bool((CFG.get("grid") or {}).get("safe_write")):
+    if os.path.exists("/proc/sys/vm/dirty_writeback_centisecs"):
         g["writeback"].append(("/proc/sys/vm/dirty_writeback_centisecs", "1500"))
     return g
 
@@ -2751,18 +1494,6 @@ def server_alerts(admin, nas=None):
                 add("nas-deg", "bad", "NAS: eine Platte fehlt oder ist defekt", "Die Daten sind noch da, aber nicht mehr doppelt gesichert. Stecke eine Ersatzplatte an.", "#/nas")
             elif nas.get("pct") is not None and not nas.get("growing"):
                 add("nas-sync", "warn", "NAS gleicht gerade ab", f"Der Abgleich ist bei {nas['pct']:.0f} %. In der Zeit sind die Daten weniger sicher.", "#/nas")
-        try:
-            g = grid_cfg()
-            if g["mode"] != "off":
-                gs = GRID.summary()
-                if gs.get("state") == "countdown":
-                    add("grid", "bad", "Stromnetz-Problem", "Der Server fährt gleich sicher herunter." if not gs.get("dry") else "Test des Stromnetz-Wächters.", "#/server")
-                elif gs.get("state") == "warn":
-                    add("grid", "warn", "Stromnetz unruhig", "Spannung oder Frequenz schwanken. Der Wächter beobachtet es.", "#/server")
-                elif (gs.get("forecast") or {}).get("risk", 0) >= 70:
-                    add("grid", "warn", "Stromausfall könnte drohen", "Die Prognose sieht ein hohes Risiko.", "#/server")
-        except Exception:
-            pass
         sec = sum(1 for x in UPD["pkgs"] if x.get("security"))
         if sec:
             add("upd-sec", "warn", f"{sec} Sicherheitsupdate{'s' if sec > 1 else ''} offen", "Installiere sie unter Server → Updates.", "#/server")
@@ -4100,22 +2831,19 @@ def _fc_exit(*a):
 # ================================================================ EINSTELLUNGEN SICHERN
 SETTINGS_FORMAT = 1
 SET_BACKUP = ("full_system", "compression", "sources", "excludes", "keep", "schedule_enabled", "schedule_time", "sleep_after_backup", "protect_backup")
-SET_GRID = ("mode", "sens", "usv", "grace", "safe_write", "rate", "nut", "fast", "source")
 SET_ECO = ("price", "hdd_w", "base_w", "idle_w", "max_w", "plug_url", "extras")
 
 
 def settings_export():
-    """Alle Einstellungen, die man nach einer Neuinstallation wiederhaben will. Ohne Geheimnisse (Telegram-Schlüssel, Passwort der Steckdose,
-    Schlüssel des Shelly-Skripts), ohne Telegram-Befehle (sie laufen als Administrator) und ohne alles, was an diese Hardware gebunden ist (Backup-Platte, NAS, Ruhemodus-Zeiten)."""
+    """Alle Einstellungen, die man nach einer Neuinstallation wiederhaben will. Ohne Geheimnisse (Telegram-Schlüssel, Passwort der Steckdose), ohne Telegram-Befehle (sie laufen als Administrator) und ohne alles, was an diese Hardware gebunden ist (Backup-Platte, NAS, Ruhemodus-Zeiten)."""
     with cfg_lock:
         c = json.loads(json.dumps(CFG))
-    tg, g, ec = tg_cfg(), grid_cfg(), c.get("eco") or {}
+    tg, ec = tg_cfg(), c.get("eco") or {}
     return {"serverpanel_settings": SETTINGS_FORMAT, "version": VERSION_FULL, "created": int(time.time()), "host": system_info().get("host", ""),
             "backup": {k: c[k] for k in SET_BACKUP if k in c},
             "layout": layout_get(), "health": {"time": (c.get("health") or {}).get("time", "")},
             "watches": c.get("watches") or [], "updates_check": c.get("updates_check", True) is not False, "ping_off": bool(c.get("ping_off")),
             "telegram": {"enabled": tg["enabled"], "disk_pct": tg["disk_pct"], "temp_c": tg["temp_c"], "events": tg["events"]},
-            "grid": {k: g[k] for k in SET_GRID},
             "eco": {k: ec[k] for k in SET_ECO if k in ec}}
 
 
@@ -4173,9 +2901,7 @@ def settings_import(d, user):
     if "ping_off" in d:
         step("Internet-Ping", lambda: api_ping_set(req({"on": not d["ping_off"]})))
     if "telegram" in d:
-        step("Telegram-Meldungen (ohne Zugang)", lambda: api_notify_save(req({k: as_dict(d["telegram"])[k] for k in ("enabled", "disk_pct", "temp_c", "events") if k in d["telegram"]})))
-    if "grid" in d:
-        step("Stromnetz-Wächter", lambda: api_grid_set(req({k: as_dict(d["grid"]).get(k) for k in SET_GRID})))
+        step("Telegram-Meldungen (ohne Zugang)", lambda: api_notify_save(req({k: ({e: v for e, v in as_dict(d["telegram"])[k].items() if e in TG_EVENTS} if k == "events" and isinstance(d["telegram"][k], dict) else as_dict(d["telegram"])[k]) for k in ("enabled", "disk_pct", "temp_c", "events") if k in d["telegram"]})))
     if "eco" in d:
         def f2():
             e = dict(as_dict(d["eco"]))
@@ -4200,7 +2926,7 @@ def api_settings_import(req):
 
 
 # ---- Komplett-Sicherung: alles, was das ServerPanel selbst gespeichert hat, in einer verschlüsselten Datei
-BK_FILES = ("config.json", "energy.json", "powerhist.json", "grid_learn.json", "diskhealth.json", "nas_usage.json", "tls.crt", "tls.key")
+BK_FILES = ("config.json", "energy.json", "powerhist.json", "diskhealth.json", "nas_usage.json", "tls.crt", "tls.key")
 BK_FILE_MAX = 8 * 1024 * 1024
 BK_ITER = 600_000
 
@@ -4242,7 +2968,7 @@ def bk_open(obj, password):
 
 def bk_collect():
     """Schreibt alles Laufende auf die Platte und sammelt die Dateien."""
-    for fn in (lambda: METER and METER.save(), lambda: GRID.save_learn(), health_save):
+    for fn in (lambda: METER and METER.save(), health_save):
         try:
             fn()
         except Exception:
@@ -14831,7 +13557,7 @@ def api_disks_install(req):
 # Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
 
 # ---------------------------------------------------------------- Anordnung der Startseite
-LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "grid", "nas", "proc"]
+LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "nas", "proc"]
 LAYOUT_SIZES = (4, 6, 8, 12)                                          # Breite in Zwölfteln: ein Drittel, halb, zwei Drittel, ganz
 
 
@@ -14845,15 +13571,13 @@ def layout_get():
             order.insert(order.index(prev) + 1 if prev else 0, x)
     sizes = {k: v for k, v in (l.get("sizes") or {}).items() if k in LAYOUT_IDS and v in LAYOUT_SIZES}
     hidden = [x for x in l.get("hidden", []) if x in LAYOUT_IDS]
-    if "grid" not in (l.get("order") or []) and "grid" not in hidden:            # die Karte Netzstabilität ist neu: sie erscheint erst, wenn du sie hinzufügst
-        hidden.append("grid")
     if "nas" not in (l.get("order") or []) and "nas" not in hidden and not nas_cfg()["uuid"]:      # die Karte NAS-Speicher erscheint von selbst, sobald es ein NAS gibt
         hidden.append("nas")
     return {"order": order, "hidden": hidden, "sizes": sizes}
 
 
 def api_layout_add(req):
-    """Legt eine Karte (zum Beispiel die Netzstabilität) auf die Startseite."""
+    """Legt eine Karte auf die Startseite."""
     cid = str(req.body.get("id") or "")
     if cid not in LAYOUT_IDS:
         raise ApiError("Diese Karte gibt es nicht.")
@@ -14886,7 +13610,7 @@ def api_layout_save(req):
 # ================================================================ BENACHRICHTIGUNG per Telegram
 TG_API = os.environ.get("SERVERPANEL_TELEGRAM_API", "https://api.telegram.org")
 TG_TOKEN_RE = re.compile(r"^\d{5,14}:[A-Za-z0-9_-]{30,60}$")
-TG_EVENTS = {"watch": True, "backup_fail": True, "backup_ok": False, "restore": True, "disk": True, "disk_health": True, "grid": True, "service_fail": True, "temp": True, "fan": True, "updates": True, "net": True, "game": True, "game_join": False, "login_fail": True, "login_ok": False}
+TG_EVENTS = {"watch": True, "backup_fail": True, "backup_ok": False, "restore": True, "disk": True, "disk_health": True, "service_fail": True, "temp": True, "fan": True, "updates": True, "net": True, "game": True, "game_join": False, "login_fail": True, "login_ok": False}
 tg_last_sent = {}
 tg_lock = threading.Lock()
 
@@ -16587,13 +15311,6 @@ def api_me(req):
 ROUTES = {
     ("GET", "/api/me"): (api_me, "user"),
     ("POST", "/api/ping/set"): (api_ping_set, "admin"),
-    ("GET", "/api/grid"): (api_grid, "admin"),
-    ("POST", "/api/grid/set"): (api_grid_set, "admin"),
-    ("POST", "/api/grid/reset"): (api_grid_reset, "admin"),
-    ("POST", "/api/grid/cancel"): (api_grid_cancel, "admin"),
-    ("POST", "/api/grid/test"): (api_grid_test, "admin"),
-    ("GET", "/api/grid/push-info"): (api_grid_push_info, "admin"),
-    ("POST", "/api/grid/push-key"): (api_grid_push_key, "admin"),
     ("GET", "/api/nas"): (api_nas, "admin"),
     ("POST", "/api/nas/install"): (api_nas_install, "admin"),
     ("POST", "/api/nas/ports"): (api_nas_ports, "admin"),
@@ -16811,19 +15528,6 @@ class Handler(BaseHTTPRequestHandler):
             if not u.path.startswith("/api/"):
                 return self._json(404, {"error": "Nicht gefunden"})
 
-            if method == "POST" and u.path == "/api/grid/push":
-                try:
-                    n = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    n = -1
-                if n < 0 or n > 2000:
-                    self.close_connection = True
-                    return self._json(413, {"error": "Anfrage zu groß oder ungültig."})
-                raw = self.rfile.read(n) if n else b""
-                tok = (parse_qs(u.query).get("t") or [""])[0] or self.headers.get("X-Grid-Token", "")
-                ok, why = grid_push_accept(self.client_address[0], tok, raw)
-                return self._json(200, {"ok": True}) if ok else self._json(403, {"error": why})
-
             body = {}
             if method == "POST":
                 if self.headers.get("Transfer-Encoding"):
@@ -16917,7 +15621,6 @@ def serve():
         threading.Thread(target=eco_apply, args=(True,), daemon=True).start()
     threading.Thread(target=apply_spindown, daemon=True).start()
     threading.Thread(target=nas_watcher, daemon=True).start()
-    threading.Thread(target=grid_watcher, daemon=True).start()
     threading.Thread(target=updates_watcher, daemon=True).start()
     threading.Thread(target=selfupdate_watcher, daemon=True).start()
     threading.Thread(target=gm_watcher, daemon=True).start()
@@ -16928,11 +15631,6 @@ def serve():
     PING.start()
     nas_usage_load()
     threading.Thread(target=nas_startup, daemon=True).start()                                    # einmal nach dem Start (die Platten laufen dann ohnehin)
-    if grid_cfg()["safe_write"]:
-        grid_writeback(True)                              # nach einem Neustart sind die Kernel-Werte wieder die alten
-    lt = grid_cfg()["last_trip"]
-    if lt and time.time() - lt.get("t", 0) < 6 * 3600:
-        notify("grid", f"🟢 Der Server läuft wieder. Er wurde vom Stromnetz-Wächter heruntergefahren: {lt.get('reason', '')}.", key="grid-back")
     threading.Thread(target=smart_sleeper, daemon=True).start()
     health_load()
     threading.Thread(target=health_poller, daemon=True).start()
@@ -18380,8 +17078,6 @@ function ViewOverview(root) {
   const ecoSw = admin ? rocker(false, async on => { await api('/api/eco', { on }); toast(on ? 'Öko-Modus ist an.' : 'Öko-Modus ist aus.', 'ok'); poll(); }, 'Öko-Modus') : null;
   const pwSet = admin ? h('button', { class: 'btn grey sm', onclick: () => openPower() }, 'Einstellungen') : null;
   const pwHist = h('button', { class: 'btn grey sm', onclick: () => openPowerHistory() }, icon('gauge'), 'Verlauf');
-  const gridBanner = h('div');
-  root.prepend(gridBanner);
   pwBig.style.cursor = 'pointer'; pwBig.title = 'Klicken: Verlauf anzeigen'; pwBig.onclick = () => openPowerHistory();
   const pwrPlate = h('div', { class: 'plate s12', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus', h('span', { class: 'r row', style: 'gap:8px' }, pwHist, pwSet)),
     h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr;gap:26px' },
@@ -18523,7 +17219,6 @@ function ViewOverview(root) {
       h('p', { class: 'hint' }, pw.sensors.length ? 'Gefundene Strom-Sensoren: ' + pw.sensors.join(', ') + '.' : 'Es wurde kein Strom-Sensor im Server gefunden (kein Intel-/AMD-Zähler, kein Akku). Mit einer smarten Steckdose (Shelly, Tasmota) misst du den ganzen Server genau.'),
       inp('Adresse der smarten Steckdose (Shelly oder Tasmota, optional)', 'plug_url', 'Zum Beispiel http://192.168.178.50 – misst den ganzen Server. Mit Steckdose brauchst du keine Schätzwerte, die Felder darunter verschwinden dann.', { inputmode: 'url', placeholder: 'http://192.168.178.50', oninput: e => { v.plug_url = e.target.value; syncPlug(); } }),
       plugAuth,
-      h('div', { class: 'notice info' }, h('b', null, 'Stromnetz-Überwachung: '), 'Spannung, Frequenz und das sichere Herunterfahren bei Netzproblemen stellst du unter „Server“ ein. ', h('a', { href: '#/server', onclick: () => { document.querySelectorAll('dialog[open]').forEach(x => x.close()); } }, 'Dorthin wechseln')),
       h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr' }, inp('Strompreis in € pro kWh', 'price'), inp('Ersparnis pro schlafender Festplatte (Watt)', 'hdd_w', 'Üblich sind 3 bis 6 Watt.')),
       noPlug,
       h('div', { class: 'hint', style: 'margin-top:4px' }, 'Zusätzliche Sparmaßnahmen im Öko-Modus (Prozessor-Energiesparen und Festplatten-Schlaf sind immer dabei):'),
@@ -18535,99 +17230,6 @@ function ViewOverview(root) {
       const num = k => v[k] == null ? '' : String(v[k]).replace(',', '.');
       try { await api('/api/eco', { extras: v.extras, price: num('price'), hdd_w: num('hdd_w'), base_w: num('base_w'), idle_w: num('idle_w'), max_w: num('max_w'), plug_url: (v.plug_url || '').trim(), plug_user: v.plug_user, plug_pass: v.plug_pass }); d.close(); toast('Gespeichert.', 'ok'); poll(); } catch (e) { fail(e); }
     } }, 'Speichern')]);
-  }
-  // Netzstabilität: kurz und einfach. Oben der Zustand, darunter die Prognose und eine kleine Kurve. Alles Weitere steht unter „Details“.
-  let gridOn = false;
-  const gStat = h('div', { class: 'row wrap', style: 'gap:12px;align-items:center' }), gForecast = h('div', { class: 'stack', style: 'gap:3px' }), gChartBox = h('div'),
-    gDet = h('div', { class: 'stack advb', style: 'gap:10px' }), gHowBody = h('div', { class: 'stack advb', style: 'gap:8px' });
-  // Aufgeklappt oder zu: Der Wunsch des Nutzers wird gemerkt (auch über ein Neuladen der Seite) und bei jedem Aktualisieren wiederhergestellt, egal was die Seite zwischendurch tut.
-  const gOpen = {};
-  const gOpenSave = () => {};
-  const gSum = (text, key, box) => h('summary', { onclick: () => { gOpen[key] = !box.open; gOpenSave(); } }, text);   // beim Klick: der neue Zustand ist das Gegenteil des jetzigen
-  const gHow = h('details', { class: 'adv', open: !!gOpen.how });
-  gHow.append(gSum('So funktioniert es', 'how', gHow), gHowBody);
-  const gOuter = h('details', { class: 'adv', open: !!gOpen.det });
-  gOuter.append(gSum('Details', 'det', gOuter), gDet);
-  let gDetSig = '', gDetKv = {};
-  const gridPlate = h('div', { class: 'plate s12', id: 'p-grid' }, h('div', { class: 'pt' }, 'Netzstabilität', admin ? h('span', { class: 'r' }, h('a', { class: 'btn grey sm', href: '#/server' }, 'Einstellungen')) : null),
-    h('div', { class: 'stack', style: 'gap:14px' }, h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1.5fr;gap:26px;align-items:center' }, h('div', { class: 'stack', style: 'gap:10px' }, gStat, gForecast), gChartBox),
-      gOuter));
-  const EVT = { einbruch: 'Spannungseinbruch', sprung: 'Spannungssprung', frequenz: 'Frequenz auffällig', 'frequenz-sinkt': 'Frequenz sinkt', absinken: 'Spannung sinkt', rauschen: 'Spannung unruhig', aussetzer: 'Steckdose war kurz weg', ueberspannung: 'Überspannung', ansteigen: 'Spannung steigt', 'frequenz-steigt': 'Frequenz steigt', abweichung: 'Abweichung vom Normalwert' };
-  function gridSvg(gr) {
-    const pts = (gr.series || []).filter(p => p[1] != null);
-    if (pts.length < 3) return h('div', { class: 'hint' }, 'Die Kurve füllt sich gerade (alle 5 Sekunden kommt ein Punkt dazu).');
-    const W = 600, H = 150, past = 600, fut = 120, T = past + fut, lim = gr.v_crit, vnow = pts[pts.length - 1][1], base = (gr.learn && gr.learn.ref) || gr.base || 230, vs = pts.map(p => p[1]);
-    const vhi = gr.v_hi || 253, lo = Math.min(lim - 8, Math.min(...vs) - 4), hi = Math.max(base + 12, Math.max(...vs) + 4, Math.max(...vs) > base + 8 ? vhi + 4 : 0);
-    const X = sec => (past + sec) / T * W, Y = v => H - 6 - (v - lo) / (hi - lo) * (H - 14);
-    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Spannung der letzten 10 Minuten mit Hochrechnung' });
-    const ln = (x1, y1, x2, y2, col, dash, w) => { const l = svgEl('line', { x1, y1, x2, y2, 'vector-effect': 'non-scaling-stroke' }); l.style.stroke = col; l.style.strokeWidth = w || '1'; if (dash) l.style.strokeDasharray = dash; return l; };
-    svg.append(ln(0, Y(base), W, Y(base), 'var(--line2)'), ln(X(0), 0, X(0), H, 'var(--line)', '3 3'), ln(0, Y(lim), W, Y(lim), 'var(--bad)', '6 4', '1.5'));
-    if (vhi <= hi) svg.append(ln(0, Y(vhi), W, Y(vhi), 'var(--bad)', '6 4', '1.5'));
-    const pl = svgEl('polyline', { points: pts.map(p => X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' '), fill: 'none', 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
-    pl.style.stroke = 'var(--info)'; pl.style.strokeWidth = '2.4'; svg.append(pl);
-    const tr = gr.trend_v || 0, fcz = gr.forecast || {}, dots = [];
-    if (fcz.eta != null && tr > 0.02 && vnow < vhi) {                   // Hochrechnung nach oben (nur bei einer echten Prognose)
-      const secEnd = Math.min(fut, (hi - vnow) / tr);
-      svg.append(ln(X(0), Y(vnow), X(secEnd), Y(vnow + tr * secEnd), 'var(--warn)', '2 4', '2.2'));
-      const cross = (vhi - vnow) / tr;
-      if (cross > 0 && cross <= fut && vhi <= hi) dots.push([X(cross), Y(vhi)]);
-    }
-    if (fcz.eta != null && tr < -0.02) {                                // Hochrechnung nach unten
-      const secEnd = tr * fut + vnow < lo ? (lo - vnow) / tr : fut;
-      svg.append(ln(X(0), Y(vnow), X(secEnd), Y(vnow + tr * secEnd), 'var(--warn)', '2 4', '2.2'));
-      const cross = (lim - vnow) / tr;
-      if (cross > 0 && cross <= fut) dots.push([X(cross), Y(lim)]);
-    }
-    // Beschriftung und Punkte als normale Elemente über der Kurve: im gestreckten SVG würden sie verzerrt aussehen
-    const pct = (x, tot) => (x / tot * 100).toFixed(1) + '%';
-    const lab = (t, st) => h('span', { class: 'ax', style: st }, t);
-    return h('div', { class: 'chart', style: 'height:110px' }, svg,
-      lab('Grenze ' + nf(lim, 0) + ' V', 'right:6px;top:calc(' + pct(Y(lim), H) + ' - 16px)'),
-      vhi <= hi ? lab('Obergrenze ' + nf(vhi, 0) + ' V', 'right:6px;top:calc(' + pct(Y(vhi), H) + ' - 16px)') : lab(nf(hi, 0) + ' V', 'top:0;left:4px'),
-      lab('vor 10 Min', 'bottom:0;left:4px'), lab('jetzt', 'bottom:0;left:calc(' + pct(X(0), W) + ' - 4px);transform:translateX(-100%)'), lab('Hochrechnung', 'bottom:0;right:6px'),
-      ...dots.map(([x, y]) => h('span', { style: 'position:absolute;width:10px;height:10px;border-radius:50%;background:var(--bad);left:' + pct(x, W) + ';top:' + pct(y, H) + ';transform:translate(-50%,-50%)' })));
-  }
-  function drawGrid(gr) {
-    if (!gr || gr.mode === 'off') return;
-    const fc = gr.forecast || {}, st = gr.state, risk = fc.risk || 0;
-    const kind = st === 'countdown' ? 'bad' : st === 'warn' || risk >= 35 ? 'warn' : 'ok';
-    const sub = [gr.has_v ? nf(gr.v, 0) + ' V' + (gr.hz ? ' · ' + nf(gr.hz, 2) + ' Hz' : '') : null, gr.stability != null ? gr.stability + ' % ruhig' : null].filter(Boolean).join(' · ');
-    gStat.replaceChildren(lamp(kind), h('b', { style: 'font-size:22px;line-height:1.1' }, st === 'countdown' ? 'Gefahr' : st === 'warn' ? 'Unruhig' : risk >= 35 ? 'Wird schwächer' : 'Stabil'), h('span', { class: 'hint' }, sub));
-    const nodes = [], dur = sec => sec >= 90 ? Math.round(sec / 60) + ' Min' : sec + ' Sek', clock = t => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const sure = fc.conf == null ? '' : ' · Sicherheit ' + (fc.conf >= 75 ? 'hoch' : fc.conf >= 40 ? 'mittel' : 'niedrig');
-    if (fc.eta != null) {
-      nodes.push(h('div', { class: 'nm' }, 'Prognose: Grenze in etwa ' + dur(fc.eta)));
-      nodes.push(h('div', { class: 'hint' }, fc.what === 'Spannung'
-        ? (fc.dir === 'up' ? 'Spannung steigt um ' + nf(gr.trend_v, 2) + ' V/s, Obergrenze ' + nf(gr.v_hi, 0) + ' V' : 'Spannung sinkt um ' + nf(-gr.trend_v, 2) + ' V/s, Grenze ' + nf(gr.v_crit, 0) + ' V') + ' · gegen ' + clock(gr.eta_at) + ' Uhr' + sure
-        : 'Frequenz ' + (fc.dir === 'up' ? 'steigt' : 'sinkt') + ' um ' + nf(Math.abs(gr.hz_trend) * 60, 2) + ' Hz pro Minute · gegen ' + clock(gr.eta_at) + ' Uhr'));
-    } else nodes.push(h('div', { class: 'nm' }, risk >= 35 ? 'Prognose: angespannt, kein klarer Trend' : 'Prognose: kein Ausfall in Sicht'));
-    if (fc.pattern) nodes.push(h('div', { class: 'notice warn', style: 'padding:6px 10px' }, h('b', null, 'Muster erkannt: '), 'wie vor einer früheren Abschaltung'));
-    gForecast.replaceChildren(...nodes);
-    gChartBox.replaceChildren(gridSvg(gr));
-    const dur2 = d => d >= 90 ? Math.round(d / 60) + ' Min' : Math.round(d) + ' s';
-    const kvp = [];
-    if (gr.stability != null) kvp.push(['Stabilität (24 Std)', gr.stability + ' % ruhig, ' + gr.bad_min + ' unruhige Minuten']);
-    if (gr.learn && gr.learn.ready) kvp.push(['Normal bei dir', nf(gr.learn.ref, 0) + ' V ± ' + nf(gr.learn.sigma, 1)]);
-    kvp.push(['Gelernt', (gr.learn ? gr.learn.hours : 0) + ' von 24 Stunden']);
-    kvp.push(['Letzte Auffälligkeit', gr.last_event ? (EVT[gr.last_event[1]] || gr.last_event[1]) + ', ' + ago(gr.last_event[0]) : 'keine seit dem Start']);
-    if (gr.ups) kvp.push(['USV', /OB|LB/.test(gr.ups) ? 'läuft auf Batterie' : 'Netzbetrieb']);
-    const ddm = {};
-    const det = [h('dl', { class: 'kv' }, ...kvp.flatMap(([k, v]) => { ddm[k] = h('dd', null, v); return [h('dt', null, k), ddm[k]]; }))];
-    const pl = (gr.patterns || []).filter(p => p.n >= 2 || p.bad);
-    if (pl.length) det.push(h('div', { class: 'nm' }, 'Erkannte Muster'), h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Muster'), h('th', null, 'Stärke'), h('th', null, 'Wie oft'), h('th', null, 'Urteil'))),
-      h('tbody', null, ...pl.map(p => h('tr', null,
-        h('td', null, p.name.replace(/\s*\(.*?\)/g, '').replace(/, typisch:.*$/, '')),
-        h('td', null, nf(p.A, 0) + ' V, ' + dur2(p.D)),
-        h('td', null, p.n + '×' + (p.hours.length ? ', um ' + p.hours.join('/') + ' Uhr' : '') + (p.every ? ', alle ' + (p.every >= 5400 ? nf(p.every / 3600, 1) + ' Std' : Math.round(p.every / 60) + ' Min') : '') + (p.bad ? ', ' + p.bad + '× vor Abschaltung' : '')),
-        h('td', null, h('span', { class: 'chip ' + (p.state === 'gefährlich' ? 'bad' : p.state === 'harmlos' ? 'ok' : 'warn'), style: 'font-size:12px;padding:1px 8px' }, p.state)))))));
-    if (gOuter.open !== !!gOpen.det) gOuter.open = !!gOpen.det;       // so wie der Nutzer es zuletzt gewollt hat
-    if (gHow.open !== !!gOpen.how) gHow.open = !!gOpen.how;
-    gHowBody.replaceChildren(h('div', { class: 'hint' }, 'Eine Gerade und eine Kurve durch die letzten Sekunden zeigen, wann die Grenze erreicht wird. Das ist eine Hochrechnung, kein Versprechen. Ein plötzlicher Ausfall lässt sich nicht vorhersagen.'),
-      ...(gr.training ? [h('div', { class: 'hint' }, 'Vortraining: ' + gr.training.text)] : []));
-    det.push(gHow);
-    const sig = JSON.stringify([kvp.map(x => x[0]), pl, !!gr.training]);   // nur neu aufbauen, wenn sich die Muster oder die Zeilen ändern. Die Werte werden an Ort und Stelle ausgetauscht: so bleibt der Text beim Lesen ruhig und markierbar
-    if (sig !== gDetSig) { gDetSig = sig; gDetKv = ddm; gDet.replaceChildren(...det); }
-    else kvp.forEach(([k, v]) => { const d = gDetKv[k]; if (d && d.textContent !== v) d.textContent = v; });
   }
   // NAS-Speicher: Platz insgesamt und wie viel jeder Benutzer belegt
   let nasOn = false;
@@ -18654,14 +17256,14 @@ function ViewOverview(root) {
     h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Programm'), h('th', { class: 'hide-s' }, 'Benutzer'), h('th', null, 'Prozessor'), h('th', { class: 'r' }, 'Speicher'))), procBody));
 
   // ---- Überwachung (eigene Wächter) und Anordnung der Startseite
-  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', grid: 'Netzstabilität', nas: 'NAS-Speicher', proc: 'Prozesse' };
-  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, grid: 12, nas: 12, proc: 12 };
+  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', nas: 'NAS-Speicher', proc: 'Prozesse' };
+  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, nas: 12, proc: 12 };
   const SIZE_NAMES = [[0, 'Standard'], [4, 'Klein (⅓)'], [6, 'Mittel (½)'], [8, 'Groß (⅔)'], [12, 'Ganze Breite']];
-  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, grid: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, grid: 12, nas: 12, proc: 12 }]];
+  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, nas: 12, proc: 12 }]];
   const KINDS = [['port', 'Port eines Servers'], ['http', 'Webseite'], ['service', 'Dienst (systemd)'], ['process', 'Programm']];
   const kindsNow = () => KINDS.concat(S.me.games ? [['game', 'Spiele-Server']] : []);
   const KIND_TXT = { port: 'Server-Port', http: 'Webseite', service: 'Dienst', process: 'Programm', game: 'Spiele-Server' };
-  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'grid', 'nas', 'proc'];
+  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'nas', 'proc'];
   let W = { items: [], now: 0, max: 40, layout: { order: DEFAULT_ORDER.slice(), hidden: [], sizes: {} } }, editMode = false, layoutSig = '';
   const strip = x => { const o = { id: x.id, name: x.name, kind: x.kind }; for (const k of ['host', 'port', 'url', 'target']) if (x[k] != null) o[k] = x[k]; o.notify = x.notify !== false; return o; };
   const sinceTxt = s => { const d = Math.max(0, (W.now || Math.floor(Date.now() / 1000)) - s); return d < 60 ? 'gerade eben' : fmtDur(d); };
@@ -18672,7 +17274,7 @@ function ViewOverview(root) {
   const hlBox = h('div', { class: 'stack', style: 'gap:14px' });
   const hlGo = h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details');
   const healthPlate = h('div', { class: 'plate s12', id: 'p-health' }, h('div', { class: 'pt' }, 'Festplatten-Zustand', h('span', { class: 'r' }, hlGo)), hlBox);
-  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, grid: gridPlate, nas: nasPlate, proc: procPlate };
+  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, nas: nasPlate, proc: procPlate };
   Object.keys(plates).forEach(k => plates[k].dataset.lid = k);
   const gridEl = h('div', { class: 'grid' });
   const arrBtn = h('button', { class: 'btn grey sm', onclick: () => openArrange() }, icon('edit'), 'Startseite anpassen');
@@ -18685,7 +17287,7 @@ function ViewOverview(root) {
     const { order, hidden } = W.layout; const nodes = [];
     order.forEach(id => {
       const p = plates[id]; if (!p) return;
-      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'grid' && !gridOn) || (id === 'nas' && !nasOn)) return;
+      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'nas' && !nasOn)) return;
       ['s4', 's5', 's6', 's7', 's8', 's12'].forEach(c => p.classList.remove(c)); p.classList.add('s' + sizeOf(id));
       nodes.push(p);
     });
@@ -18703,7 +17305,7 @@ function ViewOverview(root) {
         const sel = h('select', { 'aria-label': 'Breite: ' + TITLES[id], onchange: async e => { const v = +e.target.value; const s = Object.assign({}, W.layout.sizes || {}); if (v) s[id] = v; else delete s[id]; W.layout.sizes = s; await apply(); } },
           ...SIZE_NAMES.map(([v, t]) => h('option', { value: v, selected: (sizes[id] || 0) === v }, v === 0 ? 'Standard (' + DEFAULT_SIZE[id] + '/12)' : t)));
         const row = h('div', { class: 'row arrrow', draggable: true, style: hid ? 'opacity:.55' : '' },
-          h('span', { class: 'hint', title: 'Zum Verschieben ziehen' }, '⠿'), h('span', { class: 'nm grow' }, TITLES[id], id === 'grid' && !gridOn ? h('span', { class: 'hint' }, 'Erst unter „Server“ einrichten, dann erscheint sie') : null),
+          h('span', { class: 'hint', title: 'Zum Verschieben ziehen' }, '⠿'), h('span', { class: 'nm grow' }, TITLES[id]),
           h('span', { class: 'arrctl' }, sel,
           h('button', { class: 'btn grey sm ib', type: 'button', 'aria-label': 'Nach oben: ' + TITLES[id], disabled: idx === 0, onclick: async () => { if (moveIn(W.layout.order, id, -1)) await apply(); } }, icon('up')),
           h('button', { class: 'btn grey sm ib', type: 'button', 'aria-label': 'Nach unten: ' + TITLES[id], disabled: idx === order.length - 1, onclick: async () => { if (moveIn(W.layout.order, id, 1)) await apply(); } }, icon('down')),
@@ -18916,13 +17518,6 @@ function ViewOverview(root) {
         ...(dt.gpu ? [chip('ok', '✓ Grafikkarten-Sensor')] : []),
         ...(dt.battery ? [chip('ok', '✓ Akku-Sensor')] : []),
         ...(pw.plug === 'auth' ? [chip('bad', '✗ Steckdose: Passwort fehlt oder stimmt nicht')] : pw.plug === 'fail' ? [chip('bad', '✗ Steckdose antwortet nicht')] : [])]));
-      const gr = pw.grid;
-      const on = !!gr && gr.mode !== 'off';
-      if (on !== gridOn) { gridOn = on; arrange(); }
-      drawGrid(gr);
-      gridBanner.replaceChildren(...(gr && gr.state === 'countdown' ? [h('div', { class: 'notice bad', style: 'margin-bottom:14px' }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:220px' },
-        h('b', null, gr.dry ? 'Test des Stromnetz-Wächters: ' : 'Stromnetz-Problem: '), (gr.reason || '') + '. ', gr.dry ? 'Der Server wird NICHT heruntergefahren.' : 'Der Server fährt in ' + gr.countdown + ' Sekunden sicher herunter. Alle Daten werden schon jetzt auf die Platten geschrieben.'),
-        admin ? h('button', { class: 'btn stop', onclick: guardClick(async () => { try { await api('/api/grid/cancel', {}); toast('Abgebrochen.', 'ok'); poll(); } catch (e) { fail(e); } }) }, gr.dry ? 'Test beenden' : 'Abbrechen (pausiert 30 Minuten)') : null))] : []));
       pwDay.textContent = 'Heute bisher: ' + fmtWh(eco.today.wh) + ' (' + fmtEur(eco.today.wh, eco.price) + ')';
       const mo = eco.month || {}, mt = [];
       if (mo.forecast_wh) mt.push('Hochrechnung: ' + fmtEur(mo.forecast_wh, eco.price) + ' pro Monat');
@@ -20133,7 +18728,6 @@ function ViewNetwork(root) {
 /* Datei: web/js/server.js – Oberfläche, Seite Server: Updates, Einstellungen sichern, Telegram, Selbst-Update, Entfernen. */
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
-  const gridStat = h('div', { class: 'stack', style: 'gap:10px' }), gridBox = h('div', { class: 'stack' });
   const updBox = h('div', { class: 'stack' }), setBox = h('div', { class: 'stack' }), fanBox = h('div', { class: 'stack' }), verBox = h('div', { class: 'stack' });
   const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), logBox = h('div', { class: 'logbox well', style: 'max-height:360px' });
   const srvOpen = {};                                           // nur in dieser Ansicht gemerkt: nach Neu laden oder erneutem Aufrufen ist alles zugeklappt
@@ -20143,7 +18737,7 @@ function ViewServer(root) {
     det.addEventListener('toggle', () => { srvOpen[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), grid: fold('grid', 'Stromnetz-Überwachung', 'p-grid', gridStat, gridBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
+  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
     games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', logBox) };
   const sum = (k, t) => { F[k].sum.textContent = t; };
   sum('set', 'Komplett-Sicherung mit Passwort');
@@ -20168,7 +18762,7 @@ function ViewServer(root) {
           h('button', { class: 'btn stop', onclick: async () => { if (await confirmBox('Server herunterfahren?', 'Der Server schaltet sich aus. Du musst ihn danach von Hand wieder einschalten.', 'Herunterfahren')) try { const r = await api('/api/system/power', { action: 'poweroff' }); toast(r.note || 'Der Server fährt herunter …'); } catch (e) { fail(e); } } }, 'Herunterfahren')),
         h('div', { class: 'sp' }), h('button', { class: 'btn grey', onclick: logout }, icon('out'), 'Abmelden'),
         h('div', { class: 'row', style: 'margin-top:14px' }, rocker(true, async on => { await api('/api/ping/set', { on }); toast(on ? 'Der Ping ins Internet wird gemessen.' : 'Der Ping ins Internet ist aus.', 'ok'); }, 'Internet-Ping messen'), h('span', null, h('span', { class: 'nm' }, 'Internet-Ping messen'), h('span', { class: 'hint' }, ' Alle 10 Sekunden ein kleines Paket an 1.1.1.1 und 8.8.8.8, damit du auf der Startseite siehst, wie gut die Verbindung ist.')))),
-      h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.grid.el, F.hdd.el,
+      h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.hdd.el,
       h('div', { class: 's12 grp' }, 'Wartung'), F.games.el, F.ver.el, F.upd.el, F.set.el,
       h('div', { class: 's12 grp' }, 'Meldungen und Protokoll'), F.tg.el, F.log.el));
   async function tryCmd(c) {
@@ -20209,7 +18803,7 @@ function ViewServer(root) {
           h('div', { class: 'row wrap' }, h('button', { class: 'btn blue', onclick: guard(async () => { try { const r = await api('/api/notify/find', {}); toast('Verbunden mit ' + r.chat_name + '.', 'ok'); await loadTg(); } catch (e) { fail(e); } }) }, 'Empfänger suchen'), h('button', { class: 'btn grey', onclick: async () => { if (await confirmBox('Verbindung entfernen?', 'Der Schlüssel wird vom Server gelöscht.', 'Entfernen')) { await api('/api/notify/forget', {}); loadTg(); } } }, 'Abbrechen und Schlüssel löschen')));
       } else {
         const groups = [['Überwachung und Backup', [['watch', 'Eine Überwachungskarte geht offline oder kommt zurück'], ['backup_fail', 'Ein Backup ist fehlgeschlagen'], ['backup_ok', 'Ein Backup war erfolgreich'], ['restore', 'Eine Wiederherstellung ist fertig oder gescheitert']]],
-          ['Server', [['disk', 'Eine Festplatte ist fast voll'], ['disk_health', 'Eine Festplatte wird schlechter oder geht kaputt'], ['service_fail', 'Ein Dienst ist gestört'], ['temp', 'Der Server wird zu heiß'], ['fan', 'Ein Lüfter steht still oder dreht zu langsam'], ['grid', 'Das Stromnetz ist instabil (Stromnetz-Wächter)'], ['updates', 'Es gibt Updates (vor allem Sicherheitsupdates)'], ['net', 'Das Netzwerkkabel ist ab oder die Verbindung ist weg'], ['game', 'Ein Spielserver ist abgestürzt oder eine Sicherung ist fehlgeschlagen'], ['game_join', 'Jemand tritt einem Spielserver bei']]],
+          ['Server', [['disk', 'Eine Festplatte ist fast voll'], ['disk_health', 'Eine Festplatte wird schlechter oder geht kaputt'], ['service_fail', 'Ein Dienst ist gestört'], ['temp', 'Der Server wird zu heiß'], ['fan', 'Ein Lüfter steht still oder dreht zu langsam'], ['updates', 'Es gibt Updates (vor allem Sicherheitsupdates)'], ['net', 'Das Netzwerkkabel ist ab oder die Verbindung ist weg'], ['game', 'Ein Spielserver ist abgestürzt oder eine Sicherung ist fehlgeschlagen'], ['game_join', 'Jemand tritt einem Spielserver bei']]],
           ['Sicherheit', [['login_fail', 'Mehrere falsche Anmeldungen am ServerPanel'], ['login_ok', 'Jemand meldet sich am ServerPanel an']]]];
         const save = async (patch) => { try { await api('/api/notify/save', Object.assign({ enabled: d.enabled, events: d.events, disk_pct: d.disk_pct, temp_c: d.temp_c }, patch)); } catch (e) { fail(e); loadTg(); } };
         const sel = (label, key, vals, unit) => h('label', { class: 'field', style: 'max-width:300px' }, h('span', null, label), h('select', { 'aria-label': label, onchange: async e => { d[key] = +e.target.value; await save({ [key]: d[key] }); toast('Gespeichert.', 'ok'); } }, ...vals.map(v => h('option', { value: v, selected: d[key] === v }, v + ' ' + unit))));
@@ -20253,92 +18847,6 @@ function ViewServer(root) {
       sum('hdd', !hd.length ? 'keine drehende Platte' : hd.length + (hd.length === 1 ? ' Platte' : ' Platten') + ' · ' + (hs ? hs + ' schlafen' : 'alle laufen'));
     } catch (e) { fail(e); }
   }
-  const chipG = (cls, txt) => h('span', { class: 'chip ' + cls }, txt);
-  let noV = 0;
-  async function statGrid() {
-    try {
-      const d = await api('/api/grid'), gr = d.grid, kids = [];
-      if (gr.state === 'countdown') kids.push(h('div', { class: 'notice bad' }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:220px' }, h('b', null, gr.dry ? 'Test: ' : 'Stromnetz-Problem: '), (gr.reason || '') + '. ', gr.dry ? 'Der Server wird NICHT heruntergefahren.' : 'Der Server fährt in ' + gr.countdown + ' Sekunden sicher herunter.'),
-        h('button', { class: 'btn stop', onclick: guardClick(async () => { try { await api('/api/grid/cancel', {}); toast('Abgebrochen.', 'ok'); statGrid(); } catch (e) { fail(e); } }) }, gr.dry ? 'Test beenden' : 'Abbrechen (pausiert 30 Minuten)'))));
-      noV = d.plug && !gr.has_v ? noV + 1 : 0;
-      if (noV >= 3) kids.push(h('div', { class: 'notice warn' }, 'Deine Steckdose meldet im Moment keine Spannung. Shelly Gen2/3 (Plus Plug, Plug S Gen3) und Tasmota mit Energiemessung können das, Shelly Gen1 nicht. Ohne Spannung erkenne ich nur Aussetzer der Steckdose.'));
-      const chips = [];
-      if (gr.has_v) chips.push(chipG(gr.v < 200 || gr.v > 255 || (gr.hz && (gr.hz < 49.5 || gr.hz > 50.5)) ? 'bad' : gr.v < 210 || gr.v > 250 || (gr.hz && (gr.hz < 49.8 || gr.hz > 50.2)) ? 'warn' : 'ok', 'Netz: ' + nf(gr.v, 0) + ' Volt' + (gr.hz ? ', ' + nf(gr.hz, 2) + ' Hz' : '')));
-      else if (gr.mode !== 'off') chips.push(chipG('warn', 'Keine Spannung von der Steckdose'));
-      if (gr.mode !== 'off' && gr.forecast) chips.push(chipG(gr.forecast.risk >= 70 ? 'bad' : gr.forecast.risk >= 35 ? 'warn' : 'ok', 'Prognose: ' + (gr.forecast.eta != null ? gr.forecast.what + ' erreicht die Grenze in etwa ' + (gr.forecast.eta >= 90 ? Math.round(gr.forecast.eta / 60) + ' Min' : gr.forecast.eta + ' Sek') : gr.forecast.risk >= 35 ? 'Netz wird schwächer' : 'Netz stabil') + ' · Risiko ' + gr.forecast.risk + ' %'));
-      if (gr.source === 'push' && gr.mode !== 'off') chips.push(chipG(gr.push && gr.push.age != null && gr.push.age < 4 ? 'ok' : 'warn', gr.push && gr.push.age != null && gr.push.age < 4 ? 'Shelly-Skript sendet' : 'Shelly-Skript: keine Daten (ich frage selbst ab)'));
-      if (gr.ups) chips.push(chipG(/OB|LB/.test(gr.ups) ? 'bad' : 'ok', 'USV: ' + (/OB|LB/.test(gr.ups) ? 'läuft auf Batterie' : 'Netzbetrieb')));
-      chips.push(chipG(gr.mode === 'off' ? '' : gr.state === 'countdown' ? 'bad' : gr.state === 'warn' ? 'warn' : 'ok', gr.mode === 'off' ? 'Wächter ist aus' : gr.state === 'countdown' ? 'Wächter: Herunterfahren!' : gr.state === 'warn' ? 'Wächter: Netz unruhig' : 'Wächter: Netz ruhig'));
-      kids.push(h('div', { class: 'chips' }, ...chips));
-      if (gr.log && gr.log.length) kids.push(h('div', { class: 'hint' }, 'Zuletzt: ' + gr.log.slice(-3).map(x => fmtShort(x[0]) + ' ' + x[1]).join(' · ')));
-      gridStat.replaceChildren(...kids);
-      sum('grid', gr.mode === 'off' ? 'aus' : (gr.mode === 'warn' ? 'Nur melden' : 'Sicher herunterfahren') + ' · ' + (gr.state === 'countdown' ? 'Herunterfahren!' : gr.state === 'warn' ? 'Netz unruhig' : 'Netz ruhig') + (gr.has_v ? ' · ' + nf(gr.v, 0) + ' V' : ''));
-    } catch (e) { /* beim nächsten Mal wieder */ }
-  }
-  async function loadGrid() {
-    let gdata;
-    try { gdata = await api('/api/grid'); } catch (e) { fail(e); return; }
-    const gr0 = gdata.grid || { mode: 'off', sens: 'normal', usv: false, has_v: false };
-    const lr = gr0.learn || {};
-    const gv = { source: gr0.source || 'poll', mode: gr0.mode, sens: gr0.sens, usv: gr0.usv, safe_write: !!gr0.safe_write, rate: gr0.rate || '4hz', nut: gr0.nut || '' };
-    const gsel = (label, key, opts) => h('label', { class: 'field' }, h('span', null, label), h('select', { 'aria-label': label, onchange: e => { gv[key] = e.target.value; if (key === 'source') drawPush(); } }, ...opts.map(([a, b]) => h('option', { value: a, selected: a === gv[key] }, b))));
-    const pushBox = h('div', { class: 'stack', style: 'display:none' });
-      const drawPush = async () => {
-        pushBox.style.display = gv.source === 'push' ? '' : 'none';
-        if (gv.source !== 'push') return;
-        let info; try { info = await api('/api/grid/push-info'); } catch (e) { pushBox.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
-        const host = h('input', { type: 'text', value: location.hostname + ':' + (location.port || (location.protocol === 'https:' ? '443' : '80')), 'aria-label': 'Adresse des ServerPanels', spellcheck: 'false' });
-        const area = h('textarea', { readonly: true, rows: 9, spellcheck: 'false', style: 'font-family:ui-monospace,Consolas,monospace;font-size:13px;width:100%' });
-        const script = () => ['// ServerPanel Stromnetz-Wächter: meldet Spannung und Frequenz in dem Moment, in dem sie sich ändern.',
-        '// Nur ein Zusatz für schnellere Erkennung. Ohne dieses Skript fragt das ServerPanel die Steckdose selbst ab.',
-        'let TARGET_URL = "' + (location.protocol === 'https:' ? 'https' : 'http') + '://' + host.value.trim() + '/api/grid/push?t=' + info.token + '";',
-        'let CHECK_MS = 50;      // Sicherheitsnetz: so oft wird zusätzlich selbst nachgesehen (das Ereignis unten kommt ohnehin sofort)',
-        'let LIFESIGN = 2;       // ohne Änderung alle 2 Sekunden ein Lebenszeichen', '',
-        'let cur = { v: null, f: null };   // aktuelle Werte', 'let sent = { v: null, f: null };  // zuletzt gesendete Werte', 'let busy = false, again = false, quiet = 0;', '',
-        'function send() {', '  if (cur.v === null) return;', '  if (busy) { again = true; return; }   // läuft gerade eine Übertragung: danach sofort die neuesten Werte', '  busy = true; again = false; quiet = 0;',
-        '  sent.v = cur.v; sent.f = cur.f;', '  let data = { voltage: cur.v };', '  if (cur.f !== null) data.frequency = cur.f;',
-        '  Shelly.call("HTTP.POST", {', '    url: TARGET_URL,', '    body: JSON.stringify(data),', '    content_type: "application/json",', '    timeout: 1' + (location.protocol === 'https:' ? ',' : ''), ...(location.protocol === 'https:' ? ['    ssl_ca: "*" // das ServerPanel nutzt ein selbst erstelltes Zertifikat'] : []),
-        '  }, function () {', '    busy = false;', '    if (again) send();', '  });', '}', '',
-        'function update(v, f) {              // nur senden, wenn sich wirklich etwas geändert hat', '  if (typeof v === "number") cur.v = v;', '  if (typeof f === "number") cur.f = f;',
-        '  if (cur.v !== sent.v || cur.f !== sent.f) send();', '}', '',
-        '// 1) Ereignis: die Steckdose meldet selbst, sobald sich ein Wert ändert (schnellster Weg, kostet nichts)',
-        'Shelly.addStatusHandler(function (e) {', '  if (e.component === "switch:0" && e.delta) update(e.delta.voltage, e.delta.freq);', '});', '',
-        '// 2) Sicherheitsnetz: regelmäßig selbst nachsehen, falls ein Ereignis ausbleibt', 'let st = Shelly.getComponentStatus("switch", 0);', 'if (st) update(st.voltage, st.freq);',
-        'let ticks = 0;', 'Timer.set(CHECK_MS, true, function () {', '  let s = Shelly.getComponentStatus("switch", 0);', '  if (s) update(s.voltage, s.freq);',
-        '  ticks++;', '  if (ticks * CHECK_MS >= 1000) { ticks = 0; quiet++; if (quiet >= LIFESIGN && !busy) send(); }   // Lebenszeichen', '});'].join('\n');
-      const fill = () => { area.value = script(); }; host.addEventListener('input', fill); fill();
-        const stat = h('div', { class: 'hint' });
-        const upd = async () => { try { const i = await api('/api/grid/push-info'); stat.textContent = i.age != null && i.age < 4 ? '✓ Das Skript sendet gerade (' + nf(i.hz, 1) + ' Pakete pro Sekunde). Neue Werte liefert die Steckdose etwa ' + nf(i.chg, 1) + '-mal pro Sekunde. Dazwischen kommt nur das Lebenszeichen.' : i.n ? 'Das Skript hat zuletzt vor ' + fmtDur(Math.round(i.age)) + ' gesendet. Das ServerPanel fragt die Steckdose solange selbst ab.' : 'Es ist noch nichts angekommen. (Erst speichern, dann das Skript auf dem Shelly starten.)'; } catch (e) { /* egal */ } };
-        upd(); const tm = setInterval(() => { if (!pushBox.isConnected) clearInterval(tm); else upd(); }, 2000);
-        pushBox.replaceChildren(
-          h('div', { class: 'hint' }, 'Nur für Shelly Gen2/Gen3. Das Skript sitzt auf der Steckdose und meldet die Werte in dem Moment, in dem sie sich ändern. Gesendet wird nur bei einer Änderung, dazu alle 2 Sekunden ein Lebenszeichen. Fällt es aus, fragt das ServerPanel wieder selbst ab.'),
-          h('ol', { class: 'hint', style: 'margin:0;padding-left:20px' }, ...['Unten auf „Speichern“ klicken.', 'Auf der Shelly-Webseite: Skripte, Skript erstellen.', 'Das Skript hier kopieren und dort einfügen.', 'Speichern, Starten und „Beim Start ausführen“ einschalten.'].map(t => h('li', null, t))),
-          h('label', { class: 'field' }, h('span', null, 'Adresse dieses ServerPanels'), host), area,
-          h('div', { class: 'row wrap' }, h('button', { class: 'btn blue sm', onclick: async () => { try { await navigator.clipboard.writeText(area.value); toast('Skript kopiert.', 'ok'); } catch (e) { area.select(); toast('Bitte mit Strg+C kopieren.'); } } }, 'Skript kopieren'),
-            h('button', { class: 'btn grey sm', onclick: async () => { if (await confirmBox('Neuen Schlüssel erzeugen?', 'Das Skript auf der Steckdose funktioniert dann nicht mehr, bis du das neue Skript dort einträgst.', 'Neuen Schlüssel erzeugen', 'blue')) { try { await api('/api/grid/push-key', {}); toast('Neuer Schlüssel erzeugt.', 'ok'); drawPush(); } catch (e) { fail(e); } } } }, 'Neuen Schlüssel erzeugen')),
-          stat, h('div', { class: 'hint' }, 'Im Skript steckt dein geheimer Schlüssel. Zeig es niemandem.'));
-      };
-      const adv = h('details', { class: 'adv' }, h('summary', null, 'Weitere Einstellungen'), h('div', { class: 'stack advb' },
-      gsel('Empfindlichkeit', 'sens', [['ruhig', 'Gelassen'], ['normal', 'Normal'], ['empfindlich', 'Empfindlich (mehr Fehlalarme möglich)']]),
-      gsel('Woher kommen die Messwerte?', 'source', [['poll', 'Das ServerPanel fragt die Steckdose ab (geht mit jeder)'], ['push', 'Shelly-Skript auf der Steckdose (nur Shelly, schneller)']]), pushBox,
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: gv.safe_write, onchange: e => { gv.safe_write = e.target.checked; } }), h('span', null, h('b', null, 'Daten schneller sichern. '), 'Schreibt Zwischengespeichertes nach 3 statt 30 Sekunden auf die Platte. Das schützt bei einem plötzlichen Stromausfall am besten.')),
-      h('div', { class: 'nm' }, 'Mit USV (Notstrom)'),
-      h('label', { class: 'field' }, h('span', null, 'Name der USV (NUT)'), h('input', { type: 'text', value: gv.nut, placeholder: 'zum Beispiel ups@localhost', autocomplete: 'off', oninput: e => { gv.nut = e.target.value; } }), h('span', { class: 'hint' }, 'Nur mit USV reagiert der Server in Millisekunden: Sie meldet den Stromausfall, das ServerPanel fährt in Ruhe herunter.' + (gr0.nut ? ' Gerade meldet sie: ' + (gr0.ups || 'keine Antwort') + '.' : ''))),
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: gv.usv, onchange: e => { gv.usv = e.target.checked; } }), h('span', null, h('b', null, 'Steckdose hängt nicht an der USV. '), 'Ist sie länger als eine Minute weg und der Router auch, gilt das als Stromausfall.')),
-      h('div', { class: 'hint' }, lr.hours != null ? 'Lernstand: ' + lr.hours + ' von 24 Stunden' + (lr.ready ? ' · normal bei dir: ' + nf(lr.ref, 0) + ' Volt' : '') + '. Der Wächter lernt dein Netz und wird nach jedem von Hand abgebrochenen Alarm gelassener.' : 'Der Wächter lernt dein Netz, sobald Messwerte da sind.'),
-      h('div', { class: 'row wrap' }, h('button', { class: 'btn grey sm', onclick: async () => {
-        if (await confirmBox('Gelerntes zurücksetzen?', 'Der Wächter vergisst, was bei dir normal ist: die Spannung und Frequenz zu jeder Uhrzeit, die erkannten Muster, die Stabilität und den Verlauf. Er fängt von vorn an zu lernen. Das brauchst du zum Beispiel nach einem Umzug oder wenn die Steckdose an einen anderen Ort kommt. Deine Einstellungen bleiben.', 'Zurücksetzen')) { try { await api('/api/grid/reset', {}); toast('Alles Gelernte ist zurückgesetzt. Der Wächter lernt jetzt von vorn.', 'ok'); loadGrid(); statGrid(); } catch (e) { fail(e); } } } }, 'Gelerntes zurücksetzen'),
-        h('span', { class: 'hint' }, 'Zum Beispiel nach einem Umzug.'))));
-    gridBox.replaceChildren(
-      h('div', { class: 'hint' }, 'Beobachtet Spannung und Frequenz deiner Steckdose. Bei Gefahr fährt der Server sofort sicher herunter. Ein ganz plötzlicher Stromausfall lässt sich ohne USV nicht verhindern.'),
-      gsel('Was soll passieren?', 'mode', [['off', 'Nichts (aus)'], ['warn', 'Nur melden'], ['shutdown', 'Melden und sicher herunterfahren']]), adv,
-      h('div', { class: 'row wrap' }, h('button', { class: 'btn go', onclick: guardClick(async () => {
-        try { await api('/api/grid/set', { mode: gv.mode, sens: gv.sens, usv: gv.usv, safe_write: gv.safe_write, rate: gv.rate, nut: gv.nut.trim(), fast: true, source: gv.source }); toast('Gespeichert.', 'ok'); loadGrid(); statGrid(); } catch (e) { fail(e); }
-      }) }, 'Speichern'),
-        h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/grid/test', {}); toast('Test läuft 15 Sekunden. Der Server wird NICHT heruntergefahren.', 'ok'); statGrid(); } catch (e) { fail(e); } }) }, 'Testen'),
-        gdata.grid.mode !== 'off' ? h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/layout/add', { id: 'grid' }); toast('Die Karte „Netzstabilität“ ist jetzt auf der Startseite.', 'ok'); } catch (e) { fail(e); } }) }, 'Auf die Startseite legen') : null));
-    drawPush(); statGrid();
-  }
   function drawSet() {
     const file = h('input', { type: 'file', accept: '.spbak,.json,application/json', hidden: true, 'aria-label': 'Sicherungsdatei auswählen' });
     const save = (name, obj) => { const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: 'application/json' })), download: name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); };
@@ -20379,7 +18887,7 @@ function ViewServer(root) {
       } catch (e) { fail(e); }
     });
     setBox.replaceChildren(
-      h('p', { class: 'hint' }, 'Die Komplett-Sicherung speichert alles, was das ServerPanel selbst weiß: alle Einstellungen, Telegram-Zugang und -Befehle, Backup-Plan, NAS-Einstellungen, Überwachungskarten, Stromnetz-Wächter, Lüftersteuerung samt allem Gelernten, den Stromverbrauch und den Platten-Verlauf und das Sicherheitszertifikat. Nach einer Neuinstallation spielst du sie ein, und alles ist wieder da, ohne etwas neu einzurichten.'),
+      h('p', { class: 'hint' }, 'Die Komplett-Sicherung speichert alles, was das ServerPanel selbst weiß: alle Einstellungen, Telegram-Zugang und -Befehle, Backup-Plan, NAS-Einstellungen, Überwachungskarten, Lüftersteuerung samt allem Gelernten, den Stromverbrauch und den Platten-Verlauf und das Sicherheitszertifikat. Nach einer Neuinstallation spielst du sie ein, und alles ist wieder da, ohne etwas neu einzurichten.'),
       h('p', { class: 'hint' }, 'Weil darin Schlüssel und Zugänge stecken, wird die Datei mit einem Passwort verschlüsselt. Ohne das Passwort kann niemand sie lesen, und du auch nicht: Merke es dir gut. Nicht gesichert werden Linux-Benutzer mit ihren Passwörtern, die Passwörter der NAS-Benutzer, die Daten auf den Platten und installierte Programme.'),
       h('div', { class: 'row wrap' }, h('button', { class: 'btn blue', onclick: guardClick(async () => {
         const pw = await pwDialog('Komplett-Sicherung erstellen', 'Wähle ein Passwort für die Datei (mindestens 8 Zeichen). Du brauchst es beim Einspielen.', true, 'Sicherung erstellen');
@@ -20562,8 +19070,8 @@ function ViewServer(root) {
       sum('log', d.log.length ? d.log[d.log.length - 1].replace(/^\d{4}-\d\d-\d\d /, '').slice(0, 70) : 'noch nichts passiert');
     } catch (e) { fail(e); }
   }
-  load(); loadHdd(); loadTg(); loadGrid(); loadUpd(); drawSet(); loadFan(); loadVer();
-  return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); if (!anyDialogOpen()) statGrid(); }, interval: 5000 };
+  load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();
+  return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); }, interval: 5000 };
 }
 
 /* Datei: web/js/anmeldung_rahmen.js – Oberfläche: Anmeldeseite und Rahmen (Menü) um alle Seiten. */

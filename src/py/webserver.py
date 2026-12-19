@@ -24,13 +24,6 @@ def api_me(req):
 ROUTES = {
     ("GET", "/api/me"): (api_me, "user"),
     ("POST", "/api/ping/set"): (api_ping_set, "admin"),
-    ("GET", "/api/grid"): (api_grid, "admin"),
-    ("POST", "/api/grid/set"): (api_grid_set, "admin"),
-    ("POST", "/api/grid/reset"): (api_grid_reset, "admin"),
-    ("POST", "/api/grid/cancel"): (api_grid_cancel, "admin"),
-    ("POST", "/api/grid/test"): (api_grid_test, "admin"),
-    ("GET", "/api/grid/push-info"): (api_grid_push_info, "admin"),
-    ("POST", "/api/grid/push-key"): (api_grid_push_key, "admin"),
     ("GET", "/api/nas"): (api_nas, "admin"),
     ("POST", "/api/nas/install"): (api_nas_install, "admin"),
     ("POST", "/api/nas/ports"): (api_nas_ports, "admin"),
@@ -248,19 +241,6 @@ class Handler(BaseHTTPRequestHandler):
             if not u.path.startswith("/api/"):
                 return self._json(404, {"error": "Nicht gefunden"})
 
-            if method == "POST" and u.path == "/api/grid/push":
-                try:
-                    n = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    n = -1
-                if n < 0 or n > 2000:
-                    self.close_connection = True
-                    return self._json(413, {"error": "Anfrage zu groß oder ungültig."})
-                raw = self.rfile.read(n) if n else b""
-                tok = (parse_qs(u.query).get("t") or [""])[0] or self.headers.get("X-Grid-Token", "")
-                ok, why = grid_push_accept(self.client_address[0], tok, raw)
-                return self._json(200, {"ok": True}) if ok else self._json(403, {"error": why})
-
             body = {}
             if method == "POST":
                 if self.headers.get("Transfer-Encoding"):
@@ -354,7 +334,6 @@ def serve():
         threading.Thread(target=eco_apply, args=(True,), daemon=True).start()
     threading.Thread(target=apply_spindown, daemon=True).start()
     threading.Thread(target=nas_watcher, daemon=True).start()
-    threading.Thread(target=grid_watcher, daemon=True).start()
     threading.Thread(target=updates_watcher, daemon=True).start()
     threading.Thread(target=selfupdate_watcher, daemon=True).start()
     threading.Thread(target=gm_watcher, daemon=True).start()
@@ -365,11 +344,6 @@ def serve():
     PING.start()
     nas_usage_load()
     threading.Thread(target=nas_startup, daemon=True).start()                                    # einmal nach dem Start (die Platten laufen dann ohnehin)
-    if grid_cfg()["safe_write"]:
-        grid_writeback(True)                              # nach einem Neustart sind die Kernel-Werte wieder die alten
-    lt = grid_cfg()["last_trip"]
-    if lt and time.time() - lt.get("t", 0) < 6 * 3600:
-        notify("grid", f"🟢 Der Server läuft wieder. Er wurde vom Stromnetz-Wächter heruntergefahren: {lt.get('reason', '')}.", key="grid-back")
     threading.Thread(target=smart_sleeper, daemon=True).start()
     health_load()
     threading.Thread(target=health_poller, daemon=True).start()

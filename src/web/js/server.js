@@ -1,7 +1,6 @@
 /* Datei: web/js/server.js – Oberfläche, Seite Server: Updates, Einstellungen sichern, Telegram, Selbst-Update, Entfernen. */
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
-  const gridStat = h('div', { class: 'stack', style: 'gap:10px' }), gridBox = h('div', { class: 'stack' });
   const updBox = h('div', { class: 'stack' }), setBox = h('div', { class: 'stack' }), fanBox = h('div', { class: 'stack' }), verBox = h('div', { class: 'stack' });
   const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), logBox = h('div', { class: 'logbox well', style: 'max-height:360px' });
   const srvOpen = {};                                           // nur in dieser Ansicht gemerkt: nach Neu laden oder erneutem Aufrufen ist alles zugeklappt
@@ -11,7 +10,7 @@ function ViewServer(root) {
     det.addEventListener('toggle', () => { srvOpen[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), grid: fold('grid', 'Stromnetz-Überwachung', 'p-grid', gridStat, gridBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
+  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
     games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', logBox) };
   const sum = (k, t) => { F[k].sum.textContent = t; };
   sum('set', 'Komplett-Sicherung mit Passwort');
@@ -36,7 +35,7 @@ function ViewServer(root) {
           h('button', { class: 'btn stop', onclick: async () => { if (await confirmBox('Server herunterfahren?', 'Der Server schaltet sich aus. Du musst ihn danach von Hand wieder einschalten.', 'Herunterfahren')) try { const r = await api('/api/system/power', { action: 'poweroff' }); toast(r.note || 'Der Server fährt herunter …'); } catch (e) { fail(e); } } }, 'Herunterfahren')),
         h('div', { class: 'sp' }), h('button', { class: 'btn grey', onclick: logout }, icon('out'), 'Abmelden'),
         h('div', { class: 'row', style: 'margin-top:14px' }, rocker(true, async on => { await api('/api/ping/set', { on }); toast(on ? 'Der Ping ins Internet wird gemessen.' : 'Der Ping ins Internet ist aus.', 'ok'); }, 'Internet-Ping messen'), h('span', null, h('span', { class: 'nm' }, 'Internet-Ping messen'), h('span', { class: 'hint' }, ' Alle 10 Sekunden ein kleines Paket an 1.1.1.1 und 8.8.8.8, damit du auf der Startseite siehst, wie gut die Verbindung ist.')))),
-      h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.grid.el, F.hdd.el,
+      h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.hdd.el,
       h('div', { class: 's12 grp' }, 'Wartung'), F.games.el, F.ver.el, F.upd.el, F.set.el,
       h('div', { class: 's12 grp' }, 'Meldungen und Protokoll'), F.tg.el, F.log.el));
   async function tryCmd(c) {
@@ -77,7 +76,7 @@ function ViewServer(root) {
           h('div', { class: 'row wrap' }, h('button', { class: 'btn blue', onclick: guard(async () => { try { const r = await api('/api/notify/find', {}); toast('Verbunden mit ' + r.chat_name + '.', 'ok'); await loadTg(); } catch (e) { fail(e); } }) }, 'Empfänger suchen'), h('button', { class: 'btn grey', onclick: async () => { if (await confirmBox('Verbindung entfernen?', 'Der Schlüssel wird vom Server gelöscht.', 'Entfernen')) { await api('/api/notify/forget', {}); loadTg(); } } }, 'Abbrechen und Schlüssel löschen')));
       } else {
         const groups = [['Überwachung und Backup', [['watch', 'Eine Überwachungskarte geht offline oder kommt zurück'], ['backup_fail', 'Ein Backup ist fehlgeschlagen'], ['backup_ok', 'Ein Backup war erfolgreich'], ['restore', 'Eine Wiederherstellung ist fertig oder gescheitert']]],
-          ['Server', [['disk', 'Eine Festplatte ist fast voll'], ['disk_health', 'Eine Festplatte wird schlechter oder geht kaputt'], ['service_fail', 'Ein Dienst ist gestört'], ['temp', 'Der Server wird zu heiß'], ['fan', 'Ein Lüfter steht still oder dreht zu langsam'], ['grid', 'Das Stromnetz ist instabil (Stromnetz-Wächter)'], ['updates', 'Es gibt Updates (vor allem Sicherheitsupdates)'], ['net', 'Das Netzwerkkabel ist ab oder die Verbindung ist weg'], ['game', 'Ein Spielserver ist abgestürzt oder eine Sicherung ist fehlgeschlagen'], ['game_join', 'Jemand tritt einem Spielserver bei']]],
+          ['Server', [['disk', 'Eine Festplatte ist fast voll'], ['disk_health', 'Eine Festplatte wird schlechter oder geht kaputt'], ['service_fail', 'Ein Dienst ist gestört'], ['temp', 'Der Server wird zu heiß'], ['fan', 'Ein Lüfter steht still oder dreht zu langsam'], ['updates', 'Es gibt Updates (vor allem Sicherheitsupdates)'], ['net', 'Das Netzwerkkabel ist ab oder die Verbindung ist weg'], ['game', 'Ein Spielserver ist abgestürzt oder eine Sicherung ist fehlgeschlagen'], ['game_join', 'Jemand tritt einem Spielserver bei']]],
           ['Sicherheit', [['login_fail', 'Mehrere falsche Anmeldungen am ServerPanel'], ['login_ok', 'Jemand meldet sich am ServerPanel an']]]];
         const save = async (patch) => { try { await api('/api/notify/save', Object.assign({ enabled: d.enabled, events: d.events, disk_pct: d.disk_pct, temp_c: d.temp_c }, patch)); } catch (e) { fail(e); loadTg(); } };
         const sel = (label, key, vals, unit) => h('label', { class: 'field', style: 'max-width:300px' }, h('span', null, label), h('select', { 'aria-label': label, onchange: async e => { d[key] = +e.target.value; await save({ [key]: d[key] }); toast('Gespeichert.', 'ok'); } }, ...vals.map(v => h('option', { value: v, selected: d[key] === v }, v + ' ' + unit))));
@@ -121,92 +120,6 @@ function ViewServer(root) {
       sum('hdd', !hd.length ? 'keine drehende Platte' : hd.length + (hd.length === 1 ? ' Platte' : ' Platten') + ' · ' + (hs ? hs + ' schlafen' : 'alle laufen'));
     } catch (e) { fail(e); }
   }
-  const chipG = (cls, txt) => h('span', { class: 'chip ' + cls }, txt);
-  let noV = 0;
-  async function statGrid() {
-    try {
-      const d = await api('/api/grid'), gr = d.grid, kids = [];
-      if (gr.state === 'countdown') kids.push(h('div', { class: 'notice bad' }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:220px' }, h('b', null, gr.dry ? 'Test: ' : 'Stromnetz-Problem: '), (gr.reason || '') + '. ', gr.dry ? 'Der Server wird NICHT heruntergefahren.' : 'Der Server fährt in ' + gr.countdown + ' Sekunden sicher herunter.'),
-        h('button', { class: 'btn stop', onclick: guardClick(async () => { try { await api('/api/grid/cancel', {}); toast('Abgebrochen.', 'ok'); statGrid(); } catch (e) { fail(e); } }) }, gr.dry ? 'Test beenden' : 'Abbrechen (pausiert 30 Minuten)'))));
-      noV = d.plug && !gr.has_v ? noV + 1 : 0;
-      if (noV >= 3) kids.push(h('div', { class: 'notice warn' }, 'Deine Steckdose meldet im Moment keine Spannung. Shelly Gen2/3 (Plus Plug, Plug S Gen3) und Tasmota mit Energiemessung können das, Shelly Gen1 nicht. Ohne Spannung erkenne ich nur Aussetzer der Steckdose.'));
-      const chips = [];
-      if (gr.has_v) chips.push(chipG(gr.v < 200 || gr.v > 255 || (gr.hz && (gr.hz < 49.5 || gr.hz > 50.5)) ? 'bad' : gr.v < 210 || gr.v > 250 || (gr.hz && (gr.hz < 49.8 || gr.hz > 50.2)) ? 'warn' : 'ok', 'Netz: ' + nf(gr.v, 0) + ' Volt' + (gr.hz ? ', ' + nf(gr.hz, 2) + ' Hz' : '')));
-      else if (gr.mode !== 'off') chips.push(chipG('warn', 'Keine Spannung von der Steckdose'));
-      if (gr.mode !== 'off' && gr.forecast) chips.push(chipG(gr.forecast.risk >= 70 ? 'bad' : gr.forecast.risk >= 35 ? 'warn' : 'ok', 'Prognose: ' + (gr.forecast.eta != null ? gr.forecast.what + ' erreicht die Grenze in etwa ' + (gr.forecast.eta >= 90 ? Math.round(gr.forecast.eta / 60) + ' Min' : gr.forecast.eta + ' Sek') : gr.forecast.risk >= 35 ? 'Netz wird schwächer' : 'Netz stabil') + ' · Risiko ' + gr.forecast.risk + ' %'));
-      if (gr.source === 'push' && gr.mode !== 'off') chips.push(chipG(gr.push && gr.push.age != null && gr.push.age < 4 ? 'ok' : 'warn', gr.push && gr.push.age != null && gr.push.age < 4 ? 'Shelly-Skript sendet' : 'Shelly-Skript: keine Daten (ich frage selbst ab)'));
-      if (gr.ups) chips.push(chipG(/OB|LB/.test(gr.ups) ? 'bad' : 'ok', 'USV: ' + (/OB|LB/.test(gr.ups) ? 'läuft auf Batterie' : 'Netzbetrieb')));
-      chips.push(chipG(gr.mode === 'off' ? '' : gr.state === 'countdown' ? 'bad' : gr.state === 'warn' ? 'warn' : 'ok', gr.mode === 'off' ? 'Wächter ist aus' : gr.state === 'countdown' ? 'Wächter: Herunterfahren!' : gr.state === 'warn' ? 'Wächter: Netz unruhig' : 'Wächter: Netz ruhig'));
-      kids.push(h('div', { class: 'chips' }, ...chips));
-      if (gr.log && gr.log.length) kids.push(h('div', { class: 'hint' }, 'Zuletzt: ' + gr.log.slice(-3).map(x => fmtShort(x[0]) + ' ' + x[1]).join(' · ')));
-      gridStat.replaceChildren(...kids);
-      sum('grid', gr.mode === 'off' ? 'aus' : (gr.mode === 'warn' ? 'Nur melden' : 'Sicher herunterfahren') + ' · ' + (gr.state === 'countdown' ? 'Herunterfahren!' : gr.state === 'warn' ? 'Netz unruhig' : 'Netz ruhig') + (gr.has_v ? ' · ' + nf(gr.v, 0) + ' V' : ''));
-    } catch (e) { /* beim nächsten Mal wieder */ }
-  }
-  async function loadGrid() {
-    let gdata;
-    try { gdata = await api('/api/grid'); } catch (e) { fail(e); return; }
-    const gr0 = gdata.grid || { mode: 'off', sens: 'normal', usv: false, has_v: false };
-    const lr = gr0.learn || {};
-    const gv = { source: gr0.source || 'poll', mode: gr0.mode, sens: gr0.sens, usv: gr0.usv, safe_write: !!gr0.safe_write, rate: gr0.rate || '4hz', nut: gr0.nut || '' };
-    const gsel = (label, key, opts) => h('label', { class: 'field' }, h('span', null, label), h('select', { 'aria-label': label, onchange: e => { gv[key] = e.target.value; if (key === 'source') drawPush(); } }, ...opts.map(([a, b]) => h('option', { value: a, selected: a === gv[key] }, b))));
-    const pushBox = h('div', { class: 'stack', style: 'display:none' });
-      const drawPush = async () => {
-        pushBox.style.display = gv.source === 'push' ? '' : 'none';
-        if (gv.source !== 'push') return;
-        let info; try { info = await api('/api/grid/push-info'); } catch (e) { pushBox.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
-        const host = h('input', { type: 'text', value: location.hostname + ':' + (location.port || (location.protocol === 'https:' ? '443' : '80')), 'aria-label': 'Adresse des ServerPanels', spellcheck: 'false' });
-        const area = h('textarea', { readonly: true, rows: 9, spellcheck: 'false', style: 'font-family:ui-monospace,Consolas,monospace;font-size:13px;width:100%' });
-        const script = () => ['// ServerPanel Stromnetz-Wächter: meldet Spannung und Frequenz in dem Moment, in dem sie sich ändern.',
-        '// Nur ein Zusatz für schnellere Erkennung. Ohne dieses Skript fragt das ServerPanel die Steckdose selbst ab.',
-        'let TARGET_URL = "' + (location.protocol === 'https:' ? 'https' : 'http') + '://' + host.value.trim() + '/api/grid/push?t=' + info.token + '";',
-        'let CHECK_MS = 50;      // Sicherheitsnetz: so oft wird zusätzlich selbst nachgesehen (das Ereignis unten kommt ohnehin sofort)',
-        'let LIFESIGN = 2;       // ohne Änderung alle 2 Sekunden ein Lebenszeichen', '',
-        'let cur = { v: null, f: null };   // aktuelle Werte', 'let sent = { v: null, f: null };  // zuletzt gesendete Werte', 'let busy = false, again = false, quiet = 0;', '',
-        'function send() {', '  if (cur.v === null) return;', '  if (busy) { again = true; return; }   // läuft gerade eine Übertragung: danach sofort die neuesten Werte', '  busy = true; again = false; quiet = 0;',
-        '  sent.v = cur.v; sent.f = cur.f;', '  let data = { voltage: cur.v };', '  if (cur.f !== null) data.frequency = cur.f;',
-        '  Shelly.call("HTTP.POST", {', '    url: TARGET_URL,', '    body: JSON.stringify(data),', '    content_type: "application/json",', '    timeout: 1' + (location.protocol === 'https:' ? ',' : ''), ...(location.protocol === 'https:' ? ['    ssl_ca: "*" // das ServerPanel nutzt ein selbst erstelltes Zertifikat'] : []),
-        '  }, function () {', '    busy = false;', '    if (again) send();', '  });', '}', '',
-        'function update(v, f) {              // nur senden, wenn sich wirklich etwas geändert hat', '  if (typeof v === "number") cur.v = v;', '  if (typeof f === "number") cur.f = f;',
-        '  if (cur.v !== sent.v || cur.f !== sent.f) send();', '}', '',
-        '// 1) Ereignis: die Steckdose meldet selbst, sobald sich ein Wert ändert (schnellster Weg, kostet nichts)',
-        'Shelly.addStatusHandler(function (e) {', '  if (e.component === "switch:0" && e.delta) update(e.delta.voltage, e.delta.freq);', '});', '',
-        '// 2) Sicherheitsnetz: regelmäßig selbst nachsehen, falls ein Ereignis ausbleibt', 'let st = Shelly.getComponentStatus("switch", 0);', 'if (st) update(st.voltage, st.freq);',
-        'let ticks = 0;', 'Timer.set(CHECK_MS, true, function () {', '  let s = Shelly.getComponentStatus("switch", 0);', '  if (s) update(s.voltage, s.freq);',
-        '  ticks++;', '  if (ticks * CHECK_MS >= 1000) { ticks = 0; quiet++; if (quiet >= LIFESIGN && !busy) send(); }   // Lebenszeichen', '});'].join('\n');
-      const fill = () => { area.value = script(); }; host.addEventListener('input', fill); fill();
-        const stat = h('div', { class: 'hint' });
-        const upd = async () => { try { const i = await api('/api/grid/push-info'); stat.textContent = i.age != null && i.age < 4 ? '✓ Das Skript sendet gerade (' + nf(i.hz, 1) + ' Pakete pro Sekunde). Neue Werte liefert die Steckdose etwa ' + nf(i.chg, 1) + '-mal pro Sekunde. Dazwischen kommt nur das Lebenszeichen.' : i.n ? 'Das Skript hat zuletzt vor ' + fmtDur(Math.round(i.age)) + ' gesendet. Das ServerPanel fragt die Steckdose solange selbst ab.' : 'Es ist noch nichts angekommen. (Erst speichern, dann das Skript auf dem Shelly starten.)'; } catch (e) { /* egal */ } };
-        upd(); const tm = setInterval(() => { if (!pushBox.isConnected) clearInterval(tm); else upd(); }, 2000);
-        pushBox.replaceChildren(
-          h('div', { class: 'hint' }, 'Nur für Shelly Gen2/Gen3. Das Skript sitzt auf der Steckdose und meldet die Werte in dem Moment, in dem sie sich ändern. Gesendet wird nur bei einer Änderung, dazu alle 2 Sekunden ein Lebenszeichen. Fällt es aus, fragt das ServerPanel wieder selbst ab.'),
-          h('ol', { class: 'hint', style: 'margin:0;padding-left:20px' }, ...['Unten auf „Speichern“ klicken.', 'Auf der Shelly-Webseite: Skripte, Skript erstellen.', 'Das Skript hier kopieren und dort einfügen.', 'Speichern, Starten und „Beim Start ausführen“ einschalten.'].map(t => h('li', null, t))),
-          h('label', { class: 'field' }, h('span', null, 'Adresse dieses ServerPanels'), host), area,
-          h('div', { class: 'row wrap' }, h('button', { class: 'btn blue sm', onclick: async () => { try { await navigator.clipboard.writeText(area.value); toast('Skript kopiert.', 'ok'); } catch (e) { area.select(); toast('Bitte mit Strg+C kopieren.'); } } }, 'Skript kopieren'),
-            h('button', { class: 'btn grey sm', onclick: async () => { if (await confirmBox('Neuen Schlüssel erzeugen?', 'Das Skript auf der Steckdose funktioniert dann nicht mehr, bis du das neue Skript dort einträgst.', 'Neuen Schlüssel erzeugen', 'blue')) { try { await api('/api/grid/push-key', {}); toast('Neuer Schlüssel erzeugt.', 'ok'); drawPush(); } catch (e) { fail(e); } } } }, 'Neuen Schlüssel erzeugen')),
-          stat, h('div', { class: 'hint' }, 'Im Skript steckt dein geheimer Schlüssel. Zeig es niemandem.'));
-      };
-      const adv = h('details', { class: 'adv' }, h('summary', null, 'Weitere Einstellungen'), h('div', { class: 'stack advb' },
-      gsel('Empfindlichkeit', 'sens', [['ruhig', 'Gelassen'], ['normal', 'Normal'], ['empfindlich', 'Empfindlich (mehr Fehlalarme möglich)']]),
-      gsel('Woher kommen die Messwerte?', 'source', [['poll', 'Das ServerPanel fragt die Steckdose ab (geht mit jeder)'], ['push', 'Shelly-Skript auf der Steckdose (nur Shelly, schneller)']]), pushBox,
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: gv.safe_write, onchange: e => { gv.safe_write = e.target.checked; } }), h('span', null, h('b', null, 'Daten schneller sichern. '), 'Schreibt Zwischengespeichertes nach 3 statt 30 Sekunden auf die Platte. Das schützt bei einem plötzlichen Stromausfall am besten.')),
-      h('div', { class: 'nm' }, 'Mit USV (Notstrom)'),
-      h('label', { class: 'field' }, h('span', null, 'Name der USV (NUT)'), h('input', { type: 'text', value: gv.nut, placeholder: 'zum Beispiel ups@localhost', autocomplete: 'off', oninput: e => { gv.nut = e.target.value; } }), h('span', { class: 'hint' }, 'Nur mit USV reagiert der Server in Millisekunden: Sie meldet den Stromausfall, das ServerPanel fährt in Ruhe herunter.' + (gr0.nut ? ' Gerade meldet sie: ' + (gr0.ups || 'keine Antwort') + '.' : ''))),
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: gv.usv, onchange: e => { gv.usv = e.target.checked; } }), h('span', null, h('b', null, 'Steckdose hängt nicht an der USV. '), 'Ist sie länger als eine Minute weg und der Router auch, gilt das als Stromausfall.')),
-      h('div', { class: 'hint' }, lr.hours != null ? 'Lernstand: ' + lr.hours + ' von 24 Stunden' + (lr.ready ? ' · normal bei dir: ' + nf(lr.ref, 0) + ' Volt' : '') + '. Der Wächter lernt dein Netz und wird nach jedem von Hand abgebrochenen Alarm gelassener.' : 'Der Wächter lernt dein Netz, sobald Messwerte da sind.'),
-      h('div', { class: 'row wrap' }, h('button', { class: 'btn grey sm', onclick: async () => {
-        if (await confirmBox('Gelerntes zurücksetzen?', 'Der Wächter vergisst, was bei dir normal ist: die Spannung und Frequenz zu jeder Uhrzeit, die erkannten Muster, die Stabilität und den Verlauf. Er fängt von vorn an zu lernen. Das brauchst du zum Beispiel nach einem Umzug oder wenn die Steckdose an einen anderen Ort kommt. Deine Einstellungen bleiben.', 'Zurücksetzen')) { try { await api('/api/grid/reset', {}); toast('Alles Gelernte ist zurückgesetzt. Der Wächter lernt jetzt von vorn.', 'ok'); loadGrid(); statGrid(); } catch (e) { fail(e); } } } }, 'Gelerntes zurücksetzen'),
-        h('span', { class: 'hint' }, 'Zum Beispiel nach einem Umzug.'))));
-    gridBox.replaceChildren(
-      h('div', { class: 'hint' }, 'Beobachtet Spannung und Frequenz deiner Steckdose. Bei Gefahr fährt der Server sofort sicher herunter. Ein ganz plötzlicher Stromausfall lässt sich ohne USV nicht verhindern.'),
-      gsel('Was soll passieren?', 'mode', [['off', 'Nichts (aus)'], ['warn', 'Nur melden'], ['shutdown', 'Melden und sicher herunterfahren']]), adv,
-      h('div', { class: 'row wrap' }, h('button', { class: 'btn go', onclick: guardClick(async () => {
-        try { await api('/api/grid/set', { mode: gv.mode, sens: gv.sens, usv: gv.usv, safe_write: gv.safe_write, rate: gv.rate, nut: gv.nut.trim(), fast: true, source: gv.source }); toast('Gespeichert.', 'ok'); loadGrid(); statGrid(); } catch (e) { fail(e); }
-      }) }, 'Speichern'),
-        h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/grid/test', {}); toast('Test läuft 15 Sekunden. Der Server wird NICHT heruntergefahren.', 'ok'); statGrid(); } catch (e) { fail(e); } }) }, 'Testen'),
-        gdata.grid.mode !== 'off' ? h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/layout/add', { id: 'grid' }); toast('Die Karte „Netzstabilität“ ist jetzt auf der Startseite.', 'ok'); } catch (e) { fail(e); } }) }, 'Auf die Startseite legen') : null));
-    drawPush(); statGrid();
-  }
   function drawSet() {
     const file = h('input', { type: 'file', accept: '.spbak,.json,application/json', hidden: true, 'aria-label': 'Sicherungsdatei auswählen' });
     const save = (name, obj) => { const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: 'application/json' })), download: name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); };
@@ -247,7 +160,7 @@ function ViewServer(root) {
       } catch (e) { fail(e); }
     });
     setBox.replaceChildren(
-      h('p', { class: 'hint' }, 'Die Komplett-Sicherung speichert alles, was das ServerPanel selbst weiß: alle Einstellungen, Telegram-Zugang und -Befehle, Backup-Plan, NAS-Einstellungen, Überwachungskarten, Stromnetz-Wächter, Lüftersteuerung samt allem Gelernten, den Stromverbrauch und den Platten-Verlauf und das Sicherheitszertifikat. Nach einer Neuinstallation spielst du sie ein, und alles ist wieder da, ohne etwas neu einzurichten.'),
+      h('p', { class: 'hint' }, 'Die Komplett-Sicherung speichert alles, was das ServerPanel selbst weiß: alle Einstellungen, Telegram-Zugang und -Befehle, Backup-Plan, NAS-Einstellungen, Überwachungskarten, Lüftersteuerung samt allem Gelernten, den Stromverbrauch und den Platten-Verlauf und das Sicherheitszertifikat. Nach einer Neuinstallation spielst du sie ein, und alles ist wieder da, ohne etwas neu einzurichten.'),
       h('p', { class: 'hint' }, 'Weil darin Schlüssel und Zugänge stecken, wird die Datei mit einem Passwort verschlüsselt. Ohne das Passwort kann niemand sie lesen, und du auch nicht: Merke es dir gut. Nicht gesichert werden Linux-Benutzer mit ihren Passwörtern, die Passwörter der NAS-Benutzer, die Daten auf den Platten und installierte Programme.'),
       h('div', { class: 'row wrap' }, h('button', { class: 'btn blue', onclick: guardClick(async () => {
         const pw = await pwDialog('Komplett-Sicherung erstellen', 'Wähle ein Passwort für die Datei (mindestens 8 Zeichen). Du brauchst es beim Einspielen.', true, 'Sicherung erstellen');
@@ -430,7 +343,7 @@ function ViewServer(root) {
       sum('log', d.log.length ? d.log[d.log.length - 1].replace(/^\d{4}-\d\d-\d\d /, '').slice(0, 70) : 'noch nichts passiert');
     } catch (e) { fail(e); }
   }
-  load(); loadHdd(); loadTg(); loadGrid(); loadUpd(); drawSet(); loadFan(); loadVer();
-  return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); if (!anyDialogOpen()) statGrid(); }, interval: 5000 };
+  load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();
+  return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); }, interval: 5000 };
 }
 

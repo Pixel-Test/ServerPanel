@@ -8,7 +8,7 @@ py/einstellungen.py
 py/anmeldung.py
 py/messwerte.py
 py/strom.py
-py/stromnetz.py
+py/stromverlauf.py
 py/benutzer.py
 py/dateirechte.py
 py/dienste.py

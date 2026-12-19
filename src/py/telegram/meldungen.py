@@ -5,7 +5,7 @@
 # ================================================================ BENACHRICHTIGUNG per Telegram
 TG_API = os.environ.get("SERVERPANEL_TELEGRAM_API", "https://api.telegram.org")
 TG_TOKEN_RE = re.compile(r"^\d{5,14}:[A-Za-z0-9_-]{30,60}$")
-TG_EVENTS = {"watch": True, "backup_fail": True, "backup_ok": False, "restore": True, "disk": True, "disk_health": True, "grid": True, "service_fail": True, "temp": True, "fan": True, "updates": True, "net": True, "game": True, "game_join": False, "login_fail": True, "login_ok": False}
+TG_EVENTS = {"watch": True, "backup_fail": True, "backup_ok": False, "restore": True, "disk": True, "disk_health": True, "service_fail": True, "temp": True, "fan": True, "updates": True, "net": True, "game": True, "game_join": False, "login_fail": True, "login_ok": False}
 tg_last_sent = {}
 tg_lock = threading.Lock()
 

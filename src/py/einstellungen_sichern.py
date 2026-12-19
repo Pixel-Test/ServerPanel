@@ -5,22 +5,19 @@
 # ================================================================ EINSTELLUNGEN SICHERN
 SETTINGS_FORMAT = 1
 SET_BACKUP = ("full_system", "compression", "sources", "excludes", "keep", "schedule_enabled", "schedule_time", "sleep_after_backup", "protect_backup")
-SET_GRID = ("mode", "sens", "usv", "grace", "safe_write", "rate", "nut", "fast", "source")
 SET_ECO = ("price", "hdd_w", "base_w", "idle_w", "max_w", "plug_url", "extras")
 
 
 def settings_export():
-    """Alle Einstellungen, die man nach einer Neuinstallation wiederhaben will. Ohne Geheimnisse (Telegram-Schlüssel, Passwort der Steckdose,
-    Schlüssel des Shelly-Skripts), ohne Telegram-Befehle (sie laufen als Administrator) und ohne alles, was an diese Hardware gebunden ist (Backup-Platte, NAS, Ruhemodus-Zeiten)."""
+    """Alle Einstellungen, die man nach einer Neuinstallation wiederhaben will. Ohne Geheimnisse (Telegram-Schlüssel, Passwort der Steckdose), ohne Telegram-Befehle (sie laufen als Administrator) und ohne alles, was an diese Hardware gebunden ist (Backup-Platte, NAS, Ruhemodus-Zeiten)."""
     with cfg_lock:
         c = json.loads(json.dumps(CFG))
-    tg, g, ec = tg_cfg(), grid_cfg(), c.get("eco") or {}
+    tg, ec = tg_cfg(), c.get("eco") or {}
     return {"serverpanel_settings": SETTINGS_FORMAT, "version": VERSION_FULL, "created": int(time.time()), "host": system_info().get("host", ""),
             "backup": {k: c[k] for k in SET_BACKUP if k in c},
             "layout": layout_get(), "health": {"time": (c.get("health") or {}).get("time", "")},
             "watches": c.get("watches") or [], "updates_check": c.get("updates_check", True) is not False, "ping_off": bool(c.get("ping_off")),
             "telegram": {"enabled": tg["enabled"], "disk_pct": tg["disk_pct"], "temp_c": tg["temp_c"], "events": tg["events"]},
-            "grid": {k: g[k] for k in SET_GRID},
             "eco": {k: ec[k] for k in SET_ECO if k in ec}}
 
 
@@ -78,9 +75,7 @@ def settings_import(d, user):
     if "ping_off" in d:
         step("Internet-Ping", lambda: api_ping_set(req({"on": not d["ping_off"]})))
     if "telegram" in d:
-        step("Telegram-Meldungen (ohne Zugang)", lambda: api_notify_save(req({k: as_dict(d["telegram"])[k] for k in ("enabled", "disk_pct", "temp_c", "events") if k in d["telegram"]})))
-    if "grid" in d:
-        step("Stromnetz-Wächter", lambda: api_grid_set(req({k: as_dict(d["grid"]).get(k) for k in SET_GRID})))
+        step("Telegram-Meldungen (ohne Zugang)", lambda: api_notify_save(req({k: ({e: v for e, v in as_dict(d["telegram"])[k].items() if e in TG_EVENTS} if k == "events" and isinstance(d["telegram"][k], dict) else as_dict(d["telegram"])[k]) for k in ("enabled", "disk_pct", "temp_c", "events") if k in d["telegram"]})))
     if "eco" in d:
         def f2():
             e = dict(as_dict(d["eco"]))
@@ -105,7 +100,7 @@ def api_settings_import(req):
 
 
 # ---- Komplett-Sicherung: alles, was das ServerPanel selbst gespeichert hat, in einer verschlüsselten Datei
-BK_FILES = ("config.json", "energy.json", "powerhist.json", "grid_learn.json", "diskhealth.json", "nas_usage.json", "tls.crt", "tls.key")
+BK_FILES = ("config.json", "energy.json", "powerhist.json", "diskhealth.json", "nas_usage.json", "tls.crt", "tls.key")
 BK_FILE_MAX = 8 * 1024 * 1024
 BK_ITER = 600_000
 
@@ -147,7 +142,7 @@ def bk_open(obj, password):
 
 def bk_collect():
     """Schreibt alles Laufende auf die Platte und sammelt die Dateien."""
-    for fn in (lambda: METER and METER.save(), lambda: GRID.save_learn(), health_save):
+    for fn in (lambda: METER and METER.save(), health_save):
         try:
             fn()
         except Exception:

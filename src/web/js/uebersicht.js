@@ -56,8 +56,6 @@ function ViewOverview(root) {
   const ecoSw = admin ? rocker(false, async on => { await api('/api/eco', { on }); toast(on ? 'Öko-Modus ist an.' : 'Öko-Modus ist aus.', 'ok'); poll(); }, 'Öko-Modus') : null;
   const pwSet = admin ? h('button', { class: 'btn grey sm', onclick: () => openPower() }, 'Einstellungen') : null;
   const pwHist = h('button', { class: 'btn grey sm', onclick: () => openPowerHistory() }, icon('gauge'), 'Verlauf');
-  const gridBanner = h('div');
-  root.prepend(gridBanner);
   pwBig.style.cursor = 'pointer'; pwBig.title = 'Klicken: Verlauf anzeigen'; pwBig.onclick = () => openPowerHistory();
   const pwrPlate = h('div', { class: 'plate s12', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus', h('span', { class: 'r row', style: 'gap:8px' }, pwHist, pwSet)),
     h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr;gap:26px' },
@@ -199,7 +197,6 @@ function ViewOverview(root) {
       h('p', { class: 'hint' }, pw.sensors.length ? 'Gefundene Strom-Sensoren: ' + pw.sensors.join(', ') + '.' : 'Es wurde kein Strom-Sensor im Server gefunden (kein Intel-/AMD-Zähler, kein Akku). Mit einer smarten Steckdose (Shelly, Tasmota) misst du den ganzen Server genau.'),
       inp('Adresse der smarten Steckdose (Shelly oder Tasmota, optional)', 'plug_url', 'Zum Beispiel http://192.168.178.50 – misst den ganzen Server. Mit Steckdose brauchst du keine Schätzwerte, die Felder darunter verschwinden dann.', { inputmode: 'url', placeholder: 'http://192.168.178.50', oninput: e => { v.plug_url = e.target.value; syncPlug(); } }),
       plugAuth,
-      h('div', { class: 'notice info' }, h('b', null, 'Stromnetz-Überwachung: '), 'Spannung, Frequenz und das sichere Herunterfahren bei Netzproblemen stellst du unter „Server“ ein. ', h('a', { href: '#/server', onclick: () => { document.querySelectorAll('dialog[open]').forEach(x => x.close()); } }, 'Dorthin wechseln')),
       h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr' }, inp('Strompreis in € pro kWh', 'price'), inp('Ersparnis pro schlafender Festplatte (Watt)', 'hdd_w', 'Üblich sind 3 bis 6 Watt.')),
       noPlug,
       h('div', { class: 'hint', style: 'margin-top:4px' }, 'Zusätzliche Sparmaßnahmen im Öko-Modus (Prozessor-Energiesparen und Festplatten-Schlaf sind immer dabei):'),
@@ -211,99 +208,6 @@ function ViewOverview(root) {
       const num = k => v[k] == null ? '' : String(v[k]).replace(',', '.');
       try { await api('/api/eco', { extras: v.extras, price: num('price'), hdd_w: num('hdd_w'), base_w: num('base_w'), idle_w: num('idle_w'), max_w: num('max_w'), plug_url: (v.plug_url || '').trim(), plug_user: v.plug_user, plug_pass: v.plug_pass }); d.close(); toast('Gespeichert.', 'ok'); poll(); } catch (e) { fail(e); }
     } }, 'Speichern')]);
-  }
-  // Netzstabilität: kurz und einfach. Oben der Zustand, darunter die Prognose und eine kleine Kurve. Alles Weitere steht unter „Details“.
-  let gridOn = false;
-  const gStat = h('div', { class: 'row wrap', style: 'gap:12px;align-items:center' }), gForecast = h('div', { class: 'stack', style: 'gap:3px' }), gChartBox = h('div'),
-    gDet = h('div', { class: 'stack advb', style: 'gap:10px' }), gHowBody = h('div', { class: 'stack advb', style: 'gap:8px' });
-  // Aufgeklappt oder zu: Der Wunsch des Nutzers wird gemerkt (auch über ein Neuladen der Seite) und bei jedem Aktualisieren wiederhergestellt, egal was die Seite zwischendurch tut.
-  const gOpen = {};
-  const gOpenSave = () => {};
-  const gSum = (text, key, box) => h('summary', { onclick: () => { gOpen[key] = !box.open; gOpenSave(); } }, text);   // beim Klick: der neue Zustand ist das Gegenteil des jetzigen
-  const gHow = h('details', { class: 'adv', open: !!gOpen.how });
-  gHow.append(gSum('So funktioniert es', 'how', gHow), gHowBody);
-  const gOuter = h('details', { class: 'adv', open: !!gOpen.det });
-  gOuter.append(gSum('Details', 'det', gOuter), gDet);
-  let gDetSig = '', gDetKv = {};
-  const gridPlate = h('div', { class: 'plate s12', id: 'p-grid' }, h('div', { class: 'pt' }, 'Netzstabilität', admin ? h('span', { class: 'r' }, h('a', { class: 'btn grey sm', href: '#/server' }, 'Einstellungen')) : null),
-    h('div', { class: 'stack', style: 'gap:14px' }, h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1.5fr;gap:26px;align-items:center' }, h('div', { class: 'stack', style: 'gap:10px' }, gStat, gForecast), gChartBox),
-      gOuter));
-  const EVT = { einbruch: 'Spannungseinbruch', sprung: 'Spannungssprung', frequenz: 'Frequenz auffällig', 'frequenz-sinkt': 'Frequenz sinkt', absinken: 'Spannung sinkt', rauschen: 'Spannung unruhig', aussetzer: 'Steckdose war kurz weg', ueberspannung: 'Überspannung', ansteigen: 'Spannung steigt', 'frequenz-steigt': 'Frequenz steigt', abweichung: 'Abweichung vom Normalwert' };
-  function gridSvg(gr) {
-    const pts = (gr.series || []).filter(p => p[1] != null);
-    if (pts.length < 3) return h('div', { class: 'hint' }, 'Die Kurve füllt sich gerade (alle 5 Sekunden kommt ein Punkt dazu).');
-    const W = 600, H = 150, past = 600, fut = 120, T = past + fut, lim = gr.v_crit, vnow = pts[pts.length - 1][1], base = (gr.learn && gr.learn.ref) || gr.base || 230, vs = pts.map(p => p[1]);
-    const vhi = gr.v_hi || 253, lo = Math.min(lim - 8, Math.min(...vs) - 4), hi = Math.max(base + 12, Math.max(...vs) + 4, Math.max(...vs) > base + 8 ? vhi + 4 : 0);
-    const X = sec => (past + sec) / T * W, Y = v => H - 6 - (v - lo) / (hi - lo) * (H - 14);
-    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Spannung der letzten 10 Minuten mit Hochrechnung' });
-    const ln = (x1, y1, x2, y2, col, dash, w) => { const l = svgEl('line', { x1, y1, x2, y2, 'vector-effect': 'non-scaling-stroke' }); l.style.stroke = col; l.style.strokeWidth = w || '1'; if (dash) l.style.strokeDasharray = dash; return l; };
-    svg.append(ln(0, Y(base), W, Y(base), 'var(--line2)'), ln(X(0), 0, X(0), H, 'var(--line)', '3 3'), ln(0, Y(lim), W, Y(lim), 'var(--bad)', '6 4', '1.5'));
-    if (vhi <= hi) svg.append(ln(0, Y(vhi), W, Y(vhi), 'var(--bad)', '6 4', '1.5'));
-    const pl = svgEl('polyline', { points: pts.map(p => X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' '), fill: 'none', 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
-    pl.style.stroke = 'var(--info)'; pl.style.strokeWidth = '2.4'; svg.append(pl);
-    const tr = gr.trend_v || 0, fcz = gr.forecast || {}, dots = [];
-    if (fcz.eta != null && tr > 0.02 && vnow < vhi) {                   // Hochrechnung nach oben (nur bei einer echten Prognose)
-      const secEnd = Math.min(fut, (hi - vnow) / tr);
-      svg.append(ln(X(0), Y(vnow), X(secEnd), Y(vnow + tr * secEnd), 'var(--warn)', '2 4', '2.2'));
-      const cross = (vhi - vnow) / tr;
-      if (cross > 0 && cross <= fut && vhi <= hi) dots.push([X(cross), Y(vhi)]);
-    }
-    if (fcz.eta != null && tr < -0.02) {                                // Hochrechnung nach unten
-      const secEnd = tr * fut + vnow < lo ? (lo - vnow) / tr : fut;
-      svg.append(ln(X(0), Y(vnow), X(secEnd), Y(vnow + tr * secEnd), 'var(--warn)', '2 4', '2.2'));
-      const cross = (lim - vnow) / tr;
-      if (cross > 0 && cross <= fut) dots.push([X(cross), Y(lim)]);
-    }
-    // Beschriftung und Punkte als normale Elemente über der Kurve: im gestreckten SVG würden sie verzerrt aussehen
-    const pct = (x, tot) => (x / tot * 100).toFixed(1) + '%';
-    const lab = (t, st) => h('span', { class: 'ax', style: st }, t);
-    return h('div', { class: 'chart', style: 'height:110px' }, svg,
-      lab('Grenze ' + nf(lim, 0) + ' V', 'right:6px;top:calc(' + pct(Y(lim), H) + ' - 16px)'),
-      vhi <= hi ? lab('Obergrenze ' + nf(vhi, 0) + ' V', 'right:6px;top:calc(' + pct(Y(vhi), H) + ' - 16px)') : lab(nf(hi, 0) + ' V', 'top:0;left:4px'),
-      lab('vor 10 Min', 'bottom:0;left:4px'), lab('jetzt', 'bottom:0;left:calc(' + pct(X(0), W) + ' - 4px);transform:translateX(-100%)'), lab('Hochrechnung', 'bottom:0;right:6px'),
-      ...dots.map(([x, y]) => h('span', { style: 'position:absolute;width:10px;height:10px;border-radius:50%;background:var(--bad);left:' + pct(x, W) + ';top:' + pct(y, H) + ';transform:translate(-50%,-50%)' })));
-  }
-  function drawGrid(gr) {
-    if (!gr || gr.mode === 'off') return;
-    const fc = gr.forecast || {}, st = gr.state, risk = fc.risk || 0;
-    const kind = st === 'countdown' ? 'bad' : st === 'warn' || risk >= 35 ? 'warn' : 'ok';
-    const sub = [gr.has_v ? nf(gr.v, 0) + ' V' + (gr.hz ? ' · ' + nf(gr.hz, 2) + ' Hz' : '') : null, gr.stability != null ? gr.stability + ' % ruhig' : null].filter(Boolean).join(' · ');
-    gStat.replaceChildren(lamp(kind), h('b', { style: 'font-size:22px;line-height:1.1' }, st === 'countdown' ? 'Gefahr' : st === 'warn' ? 'Unruhig' : risk >= 35 ? 'Wird schwächer' : 'Stabil'), h('span', { class: 'hint' }, sub));
-    const nodes = [], dur = sec => sec >= 90 ? Math.round(sec / 60) + ' Min' : sec + ' Sek', clock = t => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const sure = fc.conf == null ? '' : ' · Sicherheit ' + (fc.conf >= 75 ? 'hoch' : fc.conf >= 40 ? 'mittel' : 'niedrig');
-    if (fc.eta != null) {
-      nodes.push(h('div', { class: 'nm' }, 'Prognose: Grenze in etwa ' + dur(fc.eta)));
-      nodes.push(h('div', { class: 'hint' }, fc.what === 'Spannung'
-        ? (fc.dir === 'up' ? 'Spannung steigt um ' + nf(gr.trend_v, 2) + ' V/s, Obergrenze ' + nf(gr.v_hi, 0) + ' V' : 'Spannung sinkt um ' + nf(-gr.trend_v, 2) + ' V/s, Grenze ' + nf(gr.v_crit, 0) + ' V') + ' · gegen ' + clock(gr.eta_at) + ' Uhr' + sure
-        : 'Frequenz ' + (fc.dir === 'up' ? 'steigt' : 'sinkt') + ' um ' + nf(Math.abs(gr.hz_trend) * 60, 2) + ' Hz pro Minute · gegen ' + clock(gr.eta_at) + ' Uhr'));
-    } else nodes.push(h('div', { class: 'nm' }, risk >= 35 ? 'Prognose: angespannt, kein klarer Trend' : 'Prognose: kein Ausfall in Sicht'));
-    if (fc.pattern) nodes.push(h('div', { class: 'notice warn', style: 'padding:6px 10px' }, h('b', null, 'Muster erkannt: '), 'wie vor einer früheren Abschaltung'));
-    gForecast.replaceChildren(...nodes);
-    gChartBox.replaceChildren(gridSvg(gr));
-    const dur2 = d => d >= 90 ? Math.round(d / 60) + ' Min' : Math.round(d) + ' s';
-    const kvp = [];
-    if (gr.stability != null) kvp.push(['Stabilität (24 Std)', gr.stability + ' % ruhig, ' + gr.bad_min + ' unruhige Minuten']);
-    if (gr.learn && gr.learn.ready) kvp.push(['Normal bei dir', nf(gr.learn.ref, 0) + ' V ± ' + nf(gr.learn.sigma, 1)]);
-    kvp.push(['Gelernt', (gr.learn ? gr.learn.hours : 0) + ' von 24 Stunden']);
-    kvp.push(['Letzte Auffälligkeit', gr.last_event ? (EVT[gr.last_event[1]] || gr.last_event[1]) + ', ' + ago(gr.last_event[0]) : 'keine seit dem Start']);
-    if (gr.ups) kvp.push(['USV', /OB|LB/.test(gr.ups) ? 'läuft auf Batterie' : 'Netzbetrieb']);
-    const ddm = {};
-    const det = [h('dl', { class: 'kv' }, ...kvp.flatMap(([k, v]) => { ddm[k] = h('dd', null, v); return [h('dt', null, k), ddm[k]]; }))];
-    const pl = (gr.patterns || []).filter(p => p.n >= 2 || p.bad);
-    if (pl.length) det.push(h('div', { class: 'nm' }, 'Erkannte Muster'), h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Muster'), h('th', null, 'Stärke'), h('th', null, 'Wie oft'), h('th', null, 'Urteil'))),
-      h('tbody', null, ...pl.map(p => h('tr', null,
-        h('td', null, p.name.replace(/\s*\(.*?\)/g, '').replace(/, typisch:.*$/, '')),
-        h('td', null, nf(p.A, 0) + ' V, ' + dur2(p.D)),
-        h('td', null, p.n + '×' + (p.hours.length ? ', um ' + p.hours.join('/') + ' Uhr' : '') + (p.every ? ', alle ' + (p.every >= 5400 ? nf(p.every / 3600, 1) + ' Std' : Math.round(p.every / 60) + ' Min') : '') + (p.bad ? ', ' + p.bad + '× vor Abschaltung' : '')),
-        h('td', null, h('span', { class: 'chip ' + (p.state === 'gefährlich' ? 'bad' : p.state === 'harmlos' ? 'ok' : 'warn'), style: 'font-size:12px;padding:1px 8px' }, p.state)))))));
-    if (gOuter.open !== !!gOpen.det) gOuter.open = !!gOpen.det;       // so wie der Nutzer es zuletzt gewollt hat
-    if (gHow.open !== !!gOpen.how) gHow.open = !!gOpen.how;
-    gHowBody.replaceChildren(h('div', { class: 'hint' }, 'Eine Gerade und eine Kurve durch die letzten Sekunden zeigen, wann die Grenze erreicht wird. Das ist eine Hochrechnung, kein Versprechen. Ein plötzlicher Ausfall lässt sich nicht vorhersagen.'),
-      ...(gr.training ? [h('div', { class: 'hint' }, 'Vortraining: ' + gr.training.text)] : []));
-    det.push(gHow);
-    const sig = JSON.stringify([kvp.map(x => x[0]), pl, !!gr.training]);   // nur neu aufbauen, wenn sich die Muster oder die Zeilen ändern. Die Werte werden an Ort und Stelle ausgetauscht: so bleibt der Text beim Lesen ruhig und markierbar
-    if (sig !== gDetSig) { gDetSig = sig; gDetKv = ddm; gDet.replaceChildren(...det); }
-    else kvp.forEach(([k, v]) => { const d = gDetKv[k]; if (d && d.textContent !== v) d.textContent = v; });
   }
   // NAS-Speicher: Platz insgesamt und wie viel jeder Benutzer belegt
   let nasOn = false;
@@ -330,14 +234,14 @@ function ViewOverview(root) {
     h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Programm'), h('th', { class: 'hide-s' }, 'Benutzer'), h('th', null, 'Prozessor'), h('th', { class: 'r' }, 'Speicher'))), procBody));
 
   // ---- Überwachung (eigene Wächter) und Anordnung der Startseite
-  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', grid: 'Netzstabilität', nas: 'NAS-Speicher', proc: 'Prozesse' };
-  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, grid: 12, nas: 12, proc: 12 };
+  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', nas: 'NAS-Speicher', proc: 'Prozesse' };
+  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, nas: 12, proc: 12 };
   const SIZE_NAMES = [[0, 'Standard'], [4, 'Klein (⅓)'], [6, 'Mittel (½)'], [8, 'Groß (⅔)'], [12, 'Ganze Breite']];
-  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, grid: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, grid: 12, nas: 12, proc: 12 }]];
+  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, nas: 12, proc: 12 }]];
   const KINDS = [['port', 'Port eines Servers'], ['http', 'Webseite'], ['service', 'Dienst (systemd)'], ['process', 'Programm']];
   const kindsNow = () => KINDS.concat(S.me.games ? [['game', 'Spiele-Server']] : []);
   const KIND_TXT = { port: 'Server-Port', http: 'Webseite', service: 'Dienst', process: 'Programm', game: 'Spiele-Server' };
-  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'grid', 'nas', 'proc'];
+  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'nas', 'proc'];
   let W = { items: [], now: 0, max: 40, layout: { order: DEFAULT_ORDER.slice(), hidden: [], sizes: {} } }, editMode = false, layoutSig = '';
   const strip = x => { const o = { id: x.id, name: x.name, kind: x.kind }; for (const k of ['host', 'port', 'url', 'target']) if (x[k] != null) o[k] = x[k]; o.notify = x.notify !== false; return o; };
   const sinceTxt = s => { const d = Math.max(0, (W.now || Math.floor(Date.now() / 1000)) - s); return d < 60 ? 'gerade eben' : fmtDur(d); };
@@ -348,7 +252,7 @@ function ViewOverview(root) {
   const hlBox = h('div', { class: 'stack', style: 'gap:14px' });
   const hlGo = h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details');
   const healthPlate = h('div', { class: 'plate s12', id: 'p-health' }, h('div', { class: 'pt' }, 'Festplatten-Zustand', h('span', { class: 'r' }, hlGo)), hlBox);
-  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, grid: gridPlate, nas: nasPlate, proc: procPlate };
+  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, nas: nasPlate, proc: procPlate };
   Object.keys(plates).forEach(k => plates[k].dataset.lid = k);
   const gridEl = h('div', { class: 'grid' });
   const arrBtn = h('button', { class: 'btn grey sm', onclick: () => openArrange() }, icon('edit'), 'Startseite anpassen');
@@ -361,7 +265,7 @@ function ViewOverview(root) {
     const { order, hidden } = W.layout; const nodes = [];
     order.forEach(id => {
       const p = plates[id]; if (!p) return;
-      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'grid' && !gridOn) || (id === 'nas' && !nasOn)) return;
+      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'nas' && !nasOn)) return;
       ['s4', 's5', 's6', 's7', 's8', 's12'].forEach(c => p.classList.remove(c)); p.classList.add('s' + sizeOf(id));
       nodes.push(p);
     });
@@ -379,7 +283,7 @@ function ViewOverview(root) {
         const sel = h('select', { 'aria-label': 'Breite: ' + TITLES[id], onchange: async e => { const v = +e.target.value; const s = Object.assign({}, W.layout.sizes || {}); if (v) s[id] = v; else delete s[id]; W.layout.sizes = s; await apply(); } },
           ...SIZE_NAMES.map(([v, t]) => h('option', { value: v, selected: (sizes[id] || 0) === v }, v === 0 ? 'Standard (' + DEFAULT_SIZE[id] + '/12)' : t)));
         const row = h('div', { class: 'row arrrow', draggable: true, style: hid ? 'opacity:.55' : '' },
-          h('span', { class: 'hint', title: 'Zum Verschieben ziehen' }, '⠿'), h('span', { class: 'nm grow' }, TITLES[id], id === 'grid' && !gridOn ? h('span', { class: 'hint' }, 'Erst unter „Server“ einrichten, dann erscheint sie') : null),
+          h('span', { class: 'hint', title: 'Zum Verschieben ziehen' }, '⠿'), h('span', { class: 'nm grow' }, TITLES[id]),
           h('span', { class: 'arrctl' }, sel,
           h('button', { class: 'btn grey sm ib', type: 'button', 'aria-label': 'Nach oben: ' + TITLES[id], disabled: idx === 0, onclick: async () => { if (moveIn(W.layout.order, id, -1)) await apply(); } }, icon('up')),
           h('button', { class: 'btn grey sm ib', type: 'button', 'aria-label': 'Nach unten: ' + TITLES[id], disabled: idx === order.length - 1, onclick: async () => { if (moveIn(W.layout.order, id, 1)) await apply(); } }, icon('down')),
@@ -592,13 +496,6 @@ function ViewOverview(root) {
         ...(dt.gpu ? [chip('ok', '✓ Grafikkarten-Sensor')] : []),
         ...(dt.battery ? [chip('ok', '✓ Akku-Sensor')] : []),
         ...(pw.plug === 'auth' ? [chip('bad', '✗ Steckdose: Passwort fehlt oder stimmt nicht')] : pw.plug === 'fail' ? [chip('bad', '✗ Steckdose antwortet nicht')] : [])]));
-      const gr = pw.grid;
-      const on = !!gr && gr.mode !== 'off';
-      if (on !== gridOn) { gridOn = on; arrange(); }
-      drawGrid(gr);
-      gridBanner.replaceChildren(...(gr && gr.state === 'countdown' ? [h('div', { class: 'notice bad', style: 'margin-bottom:14px' }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:220px' },
-        h('b', null, gr.dry ? 'Test des Stromnetz-Wächters: ' : 'Stromnetz-Problem: '), (gr.reason || '') + '. ', gr.dry ? 'Der Server wird NICHT heruntergefahren.' : 'Der Server fährt in ' + gr.countdown + ' Sekunden sicher herunter. Alle Daten werden schon jetzt auf die Platten geschrieben.'),
-        admin ? h('button', { class: 'btn stop', onclick: guardClick(async () => { try { await api('/api/grid/cancel', {}); toast('Abgebrochen.', 'ok'); poll(); } catch (e) { fail(e); } }) }, gr.dry ? 'Test beenden' : 'Abbrechen (pausiert 30 Minuten)') : null))] : []));
       pwDay.textContent = 'Heute bisher: ' + fmtWh(eco.today.wh) + ' (' + fmtEur(eco.today.wh, eco.price) + ')';
       const mo = eco.month || {}, mt = [];
       if (mo.forecast_wh) mt.push('Hochrechnung: ' + fmtEur(mo.forecast_wh, eco.price) + ' pro Monat');
