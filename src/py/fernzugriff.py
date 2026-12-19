@@ -6,6 +6,10 @@ NB_BIN = "/usr/local/bin/netbird"
 NB_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{8,200}$")
 NB_URL_RE = re.compile(r"^https://[A-Za-z0-9]([A-Za-z0-9.\-]{0,200}[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~\-/]{0,100})?$")
 NB_LOCK = threading.Lock()
+NB_LOGIN = {"state": "idle", "url": "", "msg": "", "t": 0.0, "proc": None}      # Anmeldung mit dem NetBird-Konto (SSO): idle / waiting / ok / fail
+NB_LOGIN_URL = re.compile(r"https://[^\s\"'<>]{8,400}")
+NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
 
 
 def nb_bin():
@@ -46,9 +50,83 @@ def nb_sshd():
     return False
 
 
+def nb_login_run(b, env):
+    """Läuft im Hintergrund: „netbird up“ ohne Schlüssel, liest den Anmelde-Link aus der Ausgabe und wartet, bis der Nutzer sich angemeldet hat."""
+    try:
+        proc = subprocess.Popen([b, "up"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
+    except OSError as e:
+        with NB_LOCK:
+            NB_LOGIN.update(state="fail", msg="NetBird ließ sich nicht starten: " + str(e)[:100], proc=None)
+        return
+    with NB_LOCK:
+        NB_LOGIN["proc"] = proc
+    killer = threading.Timer(NB_LOGIN_MAX, lambda: proc.poll() is None and proc.kill())
+    killer.daemon = True
+    killer.start()
+    tail = []
+    try:
+        for line in proc.stdout:
+            line = NB_ANSI.sub("", line).strip()
+            if not line:
+                continue
+            tail = (tail + [line])[-3:]
+            m = NB_LOGIN_URL.search(line)
+            if m:
+                with NB_LOCK:
+                    if not NB_LOGIN["url"]:
+                        NB_LOGIN["url"] = m.group(0).rstrip(".,)")
+        rc = proc.wait()
+    finally:
+        killer.cancel()
+    with NB_LOCK:
+        cancelled = NB_LOGIN["state"] != "waiting"
+        if not cancelled:
+            if rc == 0:
+                NB_LOGIN.update(state="ok", url="", msg="")
+            else:
+                NB_LOGIN.update(state="fail", url="", msg=("Die Anmeldung hat nicht geklappt oder dauerte zu lange. " + " ".join(tail))[:200])
+        NB_LOGIN["proc"] = None
+
+
+def api_nb_login(req):
+    """Startet die Anmeldung mit dem NetBird-Konto. Der Link wird nur hier (nur Administratoren) angezeigt, nie gespeichert oder protokolliert."""
+    b = nb_bin()
+    if not b:
+        raise ApiError("NetBird ist nicht installiert.")
+    url = str((req.body or {}).get("url") or "").strip()
+    if url and not NB_URL_RE.match(url):
+        raise ApiError("Die Adresse des Management-Servers muss mit https:// beginnen.")
+    env = dict(os.environ)
+    env.pop("NB_SETUP_KEY", None)
+    if url:
+        env["NB_MANAGEMENT_URL"] = url
+    with NB_LOCK:
+        if NB_LOGIN["state"] == "waiting":
+            raise ApiError("Eine Anmeldung läuft schon. Öffne den Link weiter unten oder brich sie ab.")
+        NB_LOGIN.update(state="waiting", url="", msg="", t=time.time(), proc=None)
+    threading.Thread(target=nb_login_run, args=(b, env), daemon=True).start()
+    audit(req.user, "Fernzugriff: Anmeldung mit NetBird-Konto gestartet" + (" (eigener Management-Server)" if url else ""))
+    return {"ok": True}
+
+
+def api_nb_login_cancel(req):
+    with NB_LOCK:
+        proc = NB_LOGIN["proc"]
+        NB_LOGIN.update(state="idle", url="", msg="")
+    if proc and proc.poll() is None:
+        proc.kill()
+    audit(req.user, "Fernzugriff: Anmeldung abgebrochen")
+    return {"ok": True}
+
+
+def nb_login_view():
+    with NB_LOCK:
+        return {"state": NB_LOGIN["state"], "url": NB_LOGIN["url"] if NB_LOGIN["state"] == "waiting" else "", "msg": NB_LOGIN["msg"], "left": max(0, int(NB_LOGIN_MAX - (time.time() - NB_LOGIN["t"]))) if NB_LOGIN["state"] == "waiting" else 0}
+
+
 def api_nb(req):
     st = nb_status()
-    return {"installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
+    return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
 
 
 def fw_cfg_enabled():

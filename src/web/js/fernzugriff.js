@@ -8,11 +8,11 @@ function ViewRemote(root) {
     const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
     const d = dialog('Anleitung: Fernzugriff einrichten', h('div', { class: 'stack' },
       h('ol', { style: 'padding-left:20px;margin:0' },
-        li(h('b', null, 'Setup-Key holen: '), 'Auf app.netbird.io anmelden (Google oder GitHub), „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht ein Befehl: netbird up --setup-key XXXX… Kopiere nur den Key nach --setup-key. Den Rest des Befehls brauchst du nicht.'),
-        li(h('b', null, 'Hier im Panel: '), '„Installieren“, den Key einfügen, „Verbinden“. Danach erscheint eine Adresse wie 100.x.x.x.'),
+        li(h('b', null, 'Anmelden: '), 'Hier im Panel „NetBird installieren“, dann „Mit NetBird-Konto anmelden“. Es erscheint ein Link. Öffne ihn, melde dich bei NetBird an (Google, GitHub …) und bestätige das Gerät. Danach erscheint hier eine Adresse wie 100.x.x.x. Einen Key brauchst du dafür nicht.'),
+        li(h('b', null, 'Alternativ mit Setup-Key: '), 'Auf app.netbird.io „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht netbird up --setup-key XXXX… Kopiere nur den Key. Im Panel unter „Manuell mit Setup-Key“ einfügen.'),
         li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
         li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
-      h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile den Setup-Key mit niemandem.')),
+      h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile Links und Setup-Keys mit niemandem.')),
       [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
   }
   root.append(head('Fernzugriff', 'Mit NetBird (Open Source, WireGuard) erreichst du den Server von unterwegs, auch die Konsole per SSH. Im Router wird nichts freigegeben, nur deine eigenen Geräte im NetBird-Netz kommen drauf.', helpBtn), box);
@@ -24,6 +24,13 @@ function ViewRemote(root) {
       const r = await api('/api/nb'); const s = JSON.stringify(r);
       if (s !== sig && !anyDialogOpen()) { sig = s; D = r; render(); }
     } catch (e) { if (!D) box.replaceChildren(h('div', { class: 'hint' }, e.message)); }
+  }
+  let fastT = null;
+  async function startLogin() {                                      // Hauptweg: Anmeldung mit dem NetBird-Konto, kein Key nötig
+    try { await api('/api/nb/login', {}); } catch (e) { fail(e); return; }
+    sig = ''; await load();
+    clearInterval(fastT);
+    fastT = setInterval(async () => { if (!document.getElementById('main') || !D || !D.login || D.login.state !== 'waiting') { clearInterval(fastT); sig = ''; load(); return; } await load(); }, 2500);
   }
   function connectDialog() {
     const key = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Setup-Key', 'aria-label': 'Setup-Key' });
@@ -45,7 +52,16 @@ function ViewRemote(root) {
       const up = !!(st && st.daemon && st.mgm && st.ip);
       nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindung', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, D.version || '')),
         row(up ? 'Verbunden' : 'Nicht verbunden', up ? 'Adresse im NetBird-Netz: ' + st.ip + (st.fqdn ? ' (' + st.fqdn + ')' : '') + ' · Geräte online: ' + st.peers_up + ' von ' + st.peers_total : (st && !st.daemon ? 'Der NetBird-Dienst antwortet nicht: ' + (st.text || '') : 'Verbinde den Server mit deinem NetBird-Netz.'),
-          up ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Verbindung trennen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Trennen')) return; try { await api('/api/nb/down', {}); toast('Getrennt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Trennen') : h('button', { class: 'btn blue sm', onclick: connectDialog }, 'Verbinden'))));
+          up ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Verbindung trennen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Trennen')) return; try { await api('/api/nb/down', {}); toast('Getrennt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Trennen') : D.login && D.login.state === 'waiting' ? null : h('button', { class: 'btn blue sm', onclick: guardClick(startLogin) }, 'Mit NetBird-Konto anmelden'))));
+      if (!up) {
+        const lg = D.login || {};
+        if (lg.state === 'waiting') nodes.push(h('div', { class: 'notice' }, h('b', null, 'Anmeldung läuft. '), lg.url ? 'Öffne diesen Link, melde dich bei NetBird an und bestätige das Gerät. Diese Seite erkennt die Verbindung selbst.' : 'Der Anmelde-Link wird geholt …',
+          lg.url ? h('div', { class: 'row wrap', style: 'gap:8px;margin-top:10px' }, h('a', { class: 'btn go sm', href: lg.url, target: '_blank', rel: 'noopener noreferrer' }, 'Anmeldeseite öffnen'), copyBtn(lg.url)) : h('div', { style: 'margin-top:8px' }, h('span', { class: 'spin' })),
+          h('div', { class: 'hint', style: 'margin-top:8px' }, 'Der Link gilt nur für dich und wird nicht gespeichert. Teile ihn mit niemandem. Er verfällt nach etwa ' + Math.ceil(lg.left / 60) + ' Minuten.'),
+          h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { await api('/api/nb/login/cancel', {}); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Abbrechen'))));
+        else if (lg.state === 'fail') nodes.push(h('div', { class: 'notice warn' }, lg.msg || 'Die Anmeldung hat nicht geklappt.'));
+        nodes.push(h('details', { class: 'gmgroup' }, h('summary', { class: 'gh', style: 'cursor:pointer' }, 'Manuell mit Setup-Key'), row('Setup-Key', 'Für Fälle ohne Browser oder mit eigenem Management-Server: Key in der NetBird-Verwaltung anlegen und hier einfügen.', h('button', { class: 'btn grey sm', onclick: connectDialog }, 'Mit Setup-Key verbinden'))));
+      }
       if (up) {
         const proto = D.tls ? 'https' : 'http';
         const url = proto + '://' + st.ip + ':' + D.port, ssh = 'ssh BENUTZER@' + st.ip;

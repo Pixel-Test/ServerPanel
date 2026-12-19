@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110185                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110186                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -3876,6 +3876,10 @@ NB_BIN = "/usr/local/bin/netbird"
 NB_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{8,200}$")
 NB_URL_RE = re.compile(r"^https://[A-Za-z0-9]([A-Za-z0-9.\-]{0,200}[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~\-/]{0,100})?$")
 NB_LOCK = threading.Lock()
+NB_LOGIN = {"state": "idle", "url": "", "msg": "", "t": 0.0, "proc": None}      # Anmeldung mit dem NetBird-Konto (SSO): idle / waiting / ok / fail
+NB_LOGIN_URL = re.compile(r"https://[^\s\"'<>]{8,400}")
+NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
 
 
 def nb_bin():
@@ -3916,9 +3920,83 @@ def nb_sshd():
     return False
 
 
+def nb_login_run(b, env):
+    """Läuft im Hintergrund: „netbird up“ ohne Schlüssel, liest den Anmelde-Link aus der Ausgabe und wartet, bis der Nutzer sich angemeldet hat."""
+    try:
+        proc = subprocess.Popen([b, "up"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
+    except OSError as e:
+        with NB_LOCK:
+            NB_LOGIN.update(state="fail", msg="NetBird ließ sich nicht starten: " + str(e)[:100], proc=None)
+        return
+    with NB_LOCK:
+        NB_LOGIN["proc"] = proc
+    killer = threading.Timer(NB_LOGIN_MAX, lambda: proc.poll() is None and proc.kill())
+    killer.daemon = True
+    killer.start()
+    tail = []
+    try:
+        for line in proc.stdout:
+            line = NB_ANSI.sub("", line).strip()
+            if not line:
+                continue
+            tail = (tail + [line])[-3:]
+            m = NB_LOGIN_URL.search(line)
+            if m:
+                with NB_LOCK:
+                    if not NB_LOGIN["url"]:
+                        NB_LOGIN["url"] = m.group(0).rstrip(".,)")
+        rc = proc.wait()
+    finally:
+        killer.cancel()
+    with NB_LOCK:
+        cancelled = NB_LOGIN["state"] != "waiting"
+        if not cancelled:
+            if rc == 0:
+                NB_LOGIN.update(state="ok", url="", msg="")
+            else:
+                NB_LOGIN.update(state="fail", url="", msg=("Die Anmeldung hat nicht geklappt oder dauerte zu lange. " + " ".join(tail))[:200])
+        NB_LOGIN["proc"] = None
+
+
+def api_nb_login(req):
+    """Startet die Anmeldung mit dem NetBird-Konto. Der Link wird nur hier (nur Administratoren) angezeigt, nie gespeichert oder protokolliert."""
+    b = nb_bin()
+    if not b:
+        raise ApiError("NetBird ist nicht installiert.")
+    url = str((req.body or {}).get("url") or "").strip()
+    if url and not NB_URL_RE.match(url):
+        raise ApiError("Die Adresse des Management-Servers muss mit https:// beginnen.")
+    env = dict(os.environ)
+    env.pop("NB_SETUP_KEY", None)
+    if url:
+        env["NB_MANAGEMENT_URL"] = url
+    with NB_LOCK:
+        if NB_LOGIN["state"] == "waiting":
+            raise ApiError("Eine Anmeldung läuft schon. Öffne den Link weiter unten oder brich sie ab.")
+        NB_LOGIN.update(state="waiting", url="", msg="", t=time.time(), proc=None)
+    threading.Thread(target=nb_login_run, args=(b, env), daemon=True).start()
+    audit(req.user, "Fernzugriff: Anmeldung mit NetBird-Konto gestartet" + (" (eigener Management-Server)" if url else ""))
+    return {"ok": True}
+
+
+def api_nb_login_cancel(req):
+    with NB_LOCK:
+        proc = NB_LOGIN["proc"]
+        NB_LOGIN.update(state="idle", url="", msg="")
+    if proc and proc.poll() is None:
+        proc.kill()
+    audit(req.user, "Fernzugriff: Anmeldung abgebrochen")
+    return {"ok": True}
+
+
+def nb_login_view():
+    with NB_LOCK:
+        return {"state": NB_LOGIN["state"], "url": NB_LOGIN["url"] if NB_LOGIN["state"] == "waiting" else "", "msg": NB_LOGIN["msg"], "left": max(0, int(NB_LOGIN_MAX - (time.time() - NB_LOGIN["t"]))) if NB_LOGIN["state"] == "waiting" else 0}
+
+
 def api_nb(req):
     st = nb_status()
-    return {"installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
+    return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
 
 
 def fw_cfg_enabled():
@@ -15695,6 +15773,8 @@ ROUTES = {
     ("GET", "/api/nb"): (api_nb, "admin"),
     ("POST", "/api/nb/install"): (api_nb_install, "admin"),
     ("POST", "/api/nb/up"): (api_nb_up, "admin"),
+    ("POST", "/api/nb/login"): (api_nb_login, "admin"),
+    ("POST", "/api/nb/login/cancel"): (api_nb_login_cancel, "admin"),
     ("POST", "/api/nb/down"): (api_nb_down, "admin"),
     ("POST", "/api/nb/ssh"): (api_nb_ssh, "admin"),
     ("POST", "/api/nb/remove"): (api_nb_remove, "admin"),
@@ -19067,11 +19147,11 @@ function ViewRemote(root) {
     const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
     const d = dialog('Anleitung: Fernzugriff einrichten', h('div', { class: 'stack' },
       h('ol', { style: 'padding-left:20px;margin:0' },
-        li(h('b', null, 'Setup-Key holen: '), 'Auf app.netbird.io anmelden (Google oder GitHub), „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht ein Befehl: netbird up --setup-key XXXX… Kopiere nur den Key nach --setup-key. Den Rest des Befehls brauchst du nicht.'),
-        li(h('b', null, 'Hier im Panel: '), '„Installieren“, den Key einfügen, „Verbinden“. Danach erscheint eine Adresse wie 100.x.x.x.'),
+        li(h('b', null, 'Anmelden: '), 'Hier im Panel „NetBird installieren“, dann „Mit NetBird-Konto anmelden“. Es erscheint ein Link. Öffne ihn, melde dich bei NetBird an (Google, GitHub …) und bestätige das Gerät. Danach erscheint hier eine Adresse wie 100.x.x.x. Einen Key brauchst du dafür nicht.'),
+        li(h('b', null, 'Alternativ mit Setup-Key: '), 'Auf app.netbird.io „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht netbird up --setup-key XXXX… Kopiere nur den Key. Im Panel unter „Manuell mit Setup-Key“ einfügen.'),
         li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
         li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
-      h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile den Setup-Key mit niemandem.')),
+      h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile Links und Setup-Keys mit niemandem.')),
       [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
   }
   root.append(head('Fernzugriff', 'Mit NetBird (Open Source, WireGuard) erreichst du den Server von unterwegs, auch die Konsole per SSH. Im Router wird nichts freigegeben, nur deine eigenen Geräte im NetBird-Netz kommen drauf.', helpBtn), box);
@@ -19083,6 +19163,13 @@ function ViewRemote(root) {
       const r = await api('/api/nb'); const s = JSON.stringify(r);
       if (s !== sig && !anyDialogOpen()) { sig = s; D = r; render(); }
     } catch (e) { if (!D) box.replaceChildren(h('div', { class: 'hint' }, e.message)); }
+  }
+  let fastT = null;
+  async function startLogin() {                                      // Hauptweg: Anmeldung mit dem NetBird-Konto, kein Key nötig
+    try { await api('/api/nb/login', {}); } catch (e) { fail(e); return; }
+    sig = ''; await load();
+    clearInterval(fastT);
+    fastT = setInterval(async () => { if (!document.getElementById('main') || !D || !D.login || D.login.state !== 'waiting') { clearInterval(fastT); sig = ''; load(); return; } await load(); }, 2500);
   }
   function connectDialog() {
     const key = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Setup-Key', 'aria-label': 'Setup-Key' });
@@ -19104,7 +19191,16 @@ function ViewRemote(root) {
       const up = !!(st && st.daemon && st.mgm && st.ip);
       nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindung', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, D.version || '')),
         row(up ? 'Verbunden' : 'Nicht verbunden', up ? 'Adresse im NetBird-Netz: ' + st.ip + (st.fqdn ? ' (' + st.fqdn + ')' : '') + ' · Geräte online: ' + st.peers_up + ' von ' + st.peers_total : (st && !st.daemon ? 'Der NetBird-Dienst antwortet nicht: ' + (st.text || '') : 'Verbinde den Server mit deinem NetBird-Netz.'),
-          up ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Verbindung trennen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Trennen')) return; try { await api('/api/nb/down', {}); toast('Getrennt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Trennen') : h('button', { class: 'btn blue sm', onclick: connectDialog }, 'Verbinden'))));
+          up ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Verbindung trennen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Trennen')) return; try { await api('/api/nb/down', {}); toast('Getrennt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Trennen') : D.login && D.login.state === 'waiting' ? null : h('button', { class: 'btn blue sm', onclick: guardClick(startLogin) }, 'Mit NetBird-Konto anmelden'))));
+      if (!up) {
+        const lg = D.login || {};
+        if (lg.state === 'waiting') nodes.push(h('div', { class: 'notice' }, h('b', null, 'Anmeldung läuft. '), lg.url ? 'Öffne diesen Link, melde dich bei NetBird an und bestätige das Gerät. Diese Seite erkennt die Verbindung selbst.' : 'Der Anmelde-Link wird geholt …',
+          lg.url ? h('div', { class: 'row wrap', style: 'gap:8px;margin-top:10px' }, h('a', { class: 'btn go sm', href: lg.url, target: '_blank', rel: 'noopener noreferrer' }, 'Anmeldeseite öffnen'), copyBtn(lg.url)) : h('div', { style: 'margin-top:8px' }, h('span', { class: 'spin' })),
+          h('div', { class: 'hint', style: 'margin-top:8px' }, 'Der Link gilt nur für dich und wird nicht gespeichert. Teile ihn mit niemandem. Er verfällt nach etwa ' + Math.ceil(lg.left / 60) + ' Minuten.'),
+          h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { await api('/api/nb/login/cancel', {}); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Abbrechen'))));
+        else if (lg.state === 'fail') nodes.push(h('div', { class: 'notice warn' }, lg.msg || 'Die Anmeldung hat nicht geklappt.'));
+        nodes.push(h('details', { class: 'gmgroup' }, h('summary', { class: 'gh', style: 'cursor:pointer' }, 'Manuell mit Setup-Key'), row('Setup-Key', 'Für Fälle ohne Browser oder mit eigenem Management-Server: Key in der NetBird-Verwaltung anlegen und hier einfügen.', h('button', { class: 'btn grey sm', onclick: connectDialog }, 'Mit Setup-Key verbinden'))));
+      }
       if (up) {
         const proto = D.tls ? 'https' : 'http';
         const url = proto + '://' + st.ip + ':' + D.port, ssh = 'ssh BENUTZER@' + st.ip;

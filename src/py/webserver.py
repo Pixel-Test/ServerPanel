@@ -119,6 +119,8 @@ ROUTES = {
     ("GET", "/api/nb"): (api_nb, "admin"),
     ("POST", "/api/nb/install"): (api_nb_install, "admin"),
     ("POST", "/api/nb/up"): (api_nb_up, "admin"),
+    ("POST", "/api/nb/login"): (api_nb_login, "admin"),
+    ("POST", "/api/nb/login/cancel"): (api_nb_login_cancel, "admin"),
     ("POST", "/api/nb/down"): (api_nb_down, "admin"),
     ("POST", "/api/nb/ssh"): (api_nb_ssh, "admin"),
     ("POST", "/api/nb/remove"): (api_nb_remove, "admin"),
