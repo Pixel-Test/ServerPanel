@@ -5,6 +5,8 @@
 py/kopf.py
 py/protokoll.py
 py/einstellungen.py
+py/sprache_en.py
+py/sprache.py
 py/anmeldung.py
 py/messwerte.py
 py/strom.py
@@ -75,6 +77,7 @@ web/css/design2026.css
 web/css/handy2.css
 web/mitte.html
 web/js/grundbausteine.js
+web/js/sprache.js
 web/js/festplatten_zustand.js
 web/js/uebersicht.js
 web/js/backup.js

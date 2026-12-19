@@ -65,7 +65,7 @@ def tg_send(text, token=None, chat_id=None):
     token, chat_id = token or c["token"], chat_id or c["chat_id"]
     if not token or not chat_id:
         return False, "Telegram ist noch nicht eingerichtet."
-    return tg_call(token, "sendMessage", {"chat_id": chat_id, "text": text[:3500], "disable_web_page_preview": True})
+    return tg_call(token, "sendMessage", {"chat_id": chat_id, "text": tr(text)[:3500], "disable_web_page_preview": True})
 
 
 def notify(event, text, key=None, min_gap=0):
@@ -81,7 +81,7 @@ def notify(event, text, key=None, min_gap=0):
                 return
             tg_last_sent[k] = now
         host = system_info().get("host", "Server")
-        threading.Thread(target=lambda: tg_send(f"{host}: {text}"), daemon=True).start()
+        threading.Thread(target=lambda: tg_send(f"{host}: {tr(text)}"), daemon=True).start()
     except Exception:
         pass
 

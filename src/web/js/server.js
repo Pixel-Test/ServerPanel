@@ -3,6 +3,7 @@
 function ViewServer(root) {
   const updBox = h('div', { class: 'stack' }), setBox = h('div', { class: 'stack' }), fanBox = h('div', { class: 'stack' }), verBox = h('div', { class: 'stack' });
   const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), logBox = h('div', { class: 'logbox well', style: 'max-height:360px' });
+  const langBox = h('div', { class: 'stack' });
   const srvOpen = {};                                           // nur in dieser Ansicht gemerkt: nach Neu laden oder erneutem Aufrufen ist alles zugeklappt
   const fold = (key, title, id, ...body) => {                                   // ein Bereich, der sich auf- und zuklappen lässt und zugeklappt eine Kurzinfo zeigt
     const sumEl = h('span', { class: 'fsum' }, '');
@@ -10,10 +11,19 @@ function ViewServer(root) {
     det.addEventListener('toggle', () => { srvOpen[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
+  const F = { lang: fold('lang', 'Sprache / Language', 'p-lang', langBox), fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
     games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', logBox) };
   const sum = (k, t) => { F[k].sum.textContent = t; };
   sum('set', 'Komplett-Sicherung mit Passwort');
+  (function drawLang() {
+    const names = { de: 'Deutsch', en: 'English' };
+    const show = () => { F.lang.sum.textContent = names[I18N.lang]; F.lang.sum.setAttribute('data-notr', ''); };
+    show();
+    langBox.replaceChildren(h('div', { class: 'hint' }, 'Die Sprache der Oberfläche und der Telegram-Meldungen. Sie wirkt sofort und wird auf dem Server gespeichert.'),
+      langSwitch(async l => {
+        try { await api('/api/sprache', { lang: l }); I18N.server = l; await setLang(l, true); show(); toast(l === 'en' ? 'Language saved.' : 'Sprache gespeichert.', 'ok'); } catch (e) { fail(e); }
+      }));
+  })();
   (function drawGames() {
     const names = [['nas', 'NAS'], ['files', 'Dateien'], ['network', 'Netzwerk']];
     const hid = () => S.me.hide || [];
@@ -36,7 +46,7 @@ function ViewServer(root) {
         h('div', { class: 'sp' }), h('button', { class: 'btn grey', onclick: logout }, icon('out'), 'Abmelden'),
         h('div', { class: 'row', style: 'margin-top:14px' }, rocker(true, async on => { await api('/api/ping/set', { on }); toast(on ? 'Der Ping ins Internet wird gemessen.' : 'Der Ping ins Internet ist aus.', 'ok'); }, 'Internet-Ping messen'), h('span', null, h('span', { class: 'nm' }, 'Internet-Ping messen'), h('span', { class: 'hint' }, ' Alle 10 Sekunden ein kleines Paket an 1.1.1.1 und 8.8.8.8, damit du auf der Startseite siehst, wie gut die Verbindung ist.')))),
       h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.hdd.el,
-      h('div', { class: 's12 grp' }, 'Wartung'), F.games.el, F.ver.el, F.upd.el, F.set.el,
+      h('div', { class: 's12 grp' }, 'Wartung'), F.lang.el, F.games.el, F.ver.el, F.upd.el, F.set.el,
       h('div', { class: 's12 grp' }, 'Meldungen und Protokoll'), F.tg.el, F.log.el));
   async function tryCmd(c) {
     const pre = h('pre', { class: 'logbox well', style: 'max-height:320px;white-space:pre-wrap' }, 'Läuft …');

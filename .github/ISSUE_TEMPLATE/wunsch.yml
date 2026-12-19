@@ -1,20 +1,22 @@
-name: Wunsch oder Idee
-description: Du wünschst dir eine neue Funktion oder eine Verbesserung.
-title: "[Wunsch] "
+name: Wunsch oder Idee / Feature request
+description: Du wünschst dir eine neue Funktion oder eine Verbesserung. / You wish for a new feature or an improvement.
+title: "[Wunsch/Idea] "
 labels: ["enhancement"]
 body:
   - type: textarea
     id: idee
     attributes:
-      label: Was wünschst du dir?
-      description: Beschreibe es so einfach wie möglich.
+      label: Was wünschst du dir? / What do you wish for?
+      description: Beschreibe es so einfach wie möglich. / Describe it as simply as possible.
     validations:
       required: true
   - type: textarea
     id: warum
     attributes:
-      label: Wofür brauchst du das?
-      description: Was möchtest du damit auf deinem Server erreichen?
+      label: Wofür brauchst du das? / What do you need it for?
+      description: Was möchtest du damit auf deinem Server erreichen? / What do you want to achieve with it on your server?
   - type: markdown
     attributes:
-      value: ServerPanel soll einfach und zuverlässig bleiben. Nicht jeder Wunsch passt, aber jeder wird gelesen.
+      value: |
+        ServerPanel soll einfach und zuverlässig bleiben. Nicht jeder Wunsch passt, aber jeder wird gelesen.
+        ServerPanel should stay simple and reliable. Not every wish fits, but every one is read.

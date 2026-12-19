@@ -146,12 +146,13 @@ label.ck{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 .toast{padding:13px 16px;background:var(--ink);color:var(--panel);font-weight:600;display:flex;gap:12px;align-items:flex-start}
 .toast.bad{background:var(--bad);color:#fff}.toast.ok{background:var(--ok);color:#fff}
 @keyframes tin{from{transform:translateY(8px);opacity:0}}
-dialog{border:1px solid var(--line);padding:0;color:var(--ink);width:min(900px,calc(100vw - 24px));max-height:calc(100vh - 40px)}
+dialog{border:1px solid var(--line);padding:0;color:var(--ink);width:min(900px,calc(100vw - 24px));max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}
 
-dialog .dh{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line2)}
+dialog .dh{flex:none;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line2)}
 dialog .dh .x{margin-left:auto}
-dialog .db{overflow:auto;max-height:calc(100vh - 170px)}
-dialog .df{display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--line2);flex-wrap:wrap}
+dialog .db{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
+dialog .df{flex:none;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--line2);flex-wrap:wrap}
 .spin{width:18px;height:18px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--info);animation:sp .8s linear infinite;display:inline-block}
 @keyframes sp{to{transform:rotate(360deg)}}
 

@@ -1,36 +1,45 @@
-name: Fehler melden
-description: Etwas funktioniert nicht oder sieht kaputt aus.
-title: "[Fehler] "
+name: Fehler melden / Report a bug
+description: Etwas funktioniert nicht oder sieht kaputt aus. / Something does not work or looks broken.
+title: "[Fehler/Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: Danke fürs Melden! Bitte keine Passwörter, Tokens oder echte Adressen in Texte oder Bilder schreiben.
+      value: |
+        Danke fürs Melden! Bitte keine Passwörter, Tokens oder echte Adressen in Texte oder Bilder schreiben. Deutsch oder English ist beides willkommen.
+        Thanks for reporting! Please do not put passwords, tokens or real addresses into texts or pictures. German or English are both welcome.
   - type: textarea
     id: was
     attributes:
-      label: Was ist passiert?
-      description: Beschreibe kurz, was du gemacht hast und was stattdessen passiert ist.
+      label: Was ist passiert? / What happened?
+      description: Beschreibe kurz, was du gemacht hast und was stattdessen passiert ist. / Briefly describe what you did and what happened instead.
     validations:
       required: true
   - type: textarea
     id: erwartet
     attributes:
-      label: Was hast du erwartet?
+      label: Was hast du erwartet? / What did you expect?
   - type: input
     id: version
     attributes:
-      label: ServerPanel-Version
-      description: Steht links unten im Panel, zum Beispiel 1.2-8d9c873a.
+      label: ServerPanel-Version / ServerPanel version
+      description: Steht links unten im Panel, zum Beispiel 1.2-8d9c873a. / Shown at the bottom left of the panel, for example 1.2-8d9c873a.
     validations:
       required: true
+  - type: dropdown
+    id: sprache
+    attributes:
+      label: Sprache im Panel / Panel language
+      options:
+        - Deutsch
+        - English
   - type: input
     id: system
     attributes:
       label: System
-      description: Zum Beispiel Debian 12 oder Ubuntu 24.04, Raspberry Pi, Mini-PC.
+      description: Zum Beispiel Debian 12 oder Ubuntu 24.04, Raspberry Pi, Mini-PC. / For example Debian 12 or Ubuntu 24.04, Raspberry Pi, mini PC.
   - type: textarea
     id: log
     attributes:
-      label: Protokoll oder Bildschirmfoto (optional)
-      description: Zu finden unter Server, Meldungen. Bitte vorher private Daten entfernen.
+      label: Protokoll oder Bildschirmfoto (optional) / Log or screenshot (optional)
+      description: Zu finden unter Server, Meldungen (Server, Log). Bitte vorher private Daten entfernen. / Found under Server, Messages (Server, Log). Please remove private data first.

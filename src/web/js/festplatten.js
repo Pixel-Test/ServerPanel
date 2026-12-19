@@ -208,7 +208,7 @@ function ViewDisks(root) {
         const common = Object.entries(c).filter(([, k]) => k >= wakes.length * 0.6).sort((a, b) => b[1] - a[1]).map(([n]) => n);
         sum = 'Wird etwa alle ' + Math.max(1, Math.round(med / 60)) + ' Minuten angefasst' + (common.length ? ', dabei gleichzeitig aktiv: ' + common.join(', ') : '') + '.';
       }
-      const tfmt = t => new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+      const tfmt = t => new Date(t * 1000).toLocaleString(LOC(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
       kids.push(fold('wake-' + d.dev, 'Aufwecker-Protokoll (' + wakes.length + ' Einträge)' + (sum ? ' – ' + sum : ''),
         h('div', { class: 'hint' }, 'Orange = nachweislich Zugriff auf diese Platte, grau = nur gleichzeitig aktiv (nicht sicher, auf welcher Platte). Für eine sichere Antwort nimm die Messung oben.'),
         ...wakes.map(w => h('div', { class: 'wrow' }, h('span', { class: 'nm' }, tfmt(w.t)), h('span', { class: 'hint' }, 'nach ' + fmtDur(w.idle) + ' Ruhe'),

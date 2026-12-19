@@ -1,177 +1,179 @@
 <div align="center">
 
-<img src="screenshots/banner.png" alt="ServerPanel – Dein Heimserver. Ein Bildschirm. Auf Deutsch." width="100%">
+[🇩🇪 Deutsch](README.de.md) | **🇬🇧 English**
+
+<img src="screenshots/banner.png" alt="ServerPanel – your home server, one screen (screenshot of the German interface)" width="100%">
 
 <br>
 
 ![Release](https://img.shields.io/github/v/release/Pixel-Test/ServerPanel?color=FF7B35&label=Release)
 ![Python 3](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
-![Keine Abhängigkeiten](https://img.shields.io/badge/Abh%C3%A4ngigkeiten-keine-2BC46F)
-![Debian und Ubuntu](https://img.shields.io/badge/Debian%20%2F%20Ubuntu-A81D33?logo=debian&logoColor=white)
-![Oberfläche Deutsch](https://img.shields.io/badge/Oberfl%C3%A4che-Deutsch-FF7B35)
-![Handy und PC](https://img.shields.io/badge/Handy%20%26%20PC-hell%20%2F%20dunkel-5B94F0)
+![No dependencies](https://img.shields.io/badge/Dependencies-none-2BC46F)
+![Debian and Ubuntu](https://img.shields.io/badge/Debian%20%2F%20Ubuntu-A81D33?logo=debian&logoColor=white)
+![Interface German and English](https://img.shields.io/badge/Interface-German%20%2F%20English-FF7B35)
+![Phone and PC](https://img.shields.io/badge/Phone%20%26%20PC-light%20%2F%20dark-5B94F0)
 
-**Backup, Festplatten, NAS, Spiele-Server und Webseiten auf einen Blick: ein Web-Panel für deinen Linux-Heimserver, einfach, verständlich, in einer einzigen Datei.**
+**Backup, disks, NAS, game servers and websites at a glance: a web panel for your Linux home server – simple, easy to understand, in a single file.**
 
-[Schnellstart](#schnellstart) · [Funktionen](#was-es-kann) · [Bilder](#bilder) · [Sicherheit](#sicherheit) · [Installieren](#installieren) · [Änderungen](CHANGELOG.md)
+[Quick start](#quick-start) · [Features](#what-it-can-do) · [Pictures](#pictures) · [Security](#security) · [Install](#install) · [Changelog](CHANGELOG.md)
 
 <br>
 
-<img src="screenshots/hero.png" alt="ServerPanel am PC und am Handy" width="900">
+<img src="screenshots/hero.png" alt="ServerPanel on PC and phone (German interface)" width="900">
 
 </div>
 
 ---
 
-## Schnellstart
+## Quick start
 
-Auf dem Server einfügen und Enter drücken:
+Paste this on the server and press Enter. The installer first asks for the language (1 = Deutsch, 2 = English):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
 ```
 
-Danach im Browser `http://<IP-DEINES-SERVERS>:8080` öffnen und mit deinem Linux-Benutzer anmelden. Der Befehl prüft die SHA-256-Prüfsumme der Release, bevor er etwas installiert. [Alle Wege und Hinweise](#installieren)
+Then open `http://<YOUR-SERVER-IP>:8080` in your browser and log in with your Linux user. The command verifies the SHA-256 checksum of the release before it installs anything. [All ways and notes](#install)
 
-## Warum ServerPanel?
+## Why ServerPanel?
 
-Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel zeigt dir auf einen Blick, ob alles in Ordnung ist, und erklärt bei jedem Schritt in normalem Deutsch, was passiert und warum.
+A home server should just run, without you having to be a Linux pro. ServerPanel shows you at a glance whether everything is fine and explains every step in plain words: what happens and why.
 
-- 📦 **Nur eine Datei.** Nur Python 3, keine Datenbank, kein Docker, keine Pakete vorab.
-- 🔑 **Normales Linux-Login.** Anmelden mit deinem Server-Benutzer, kein zweites Passwort.
-- 📱 **Handy und PC.** Die Oberfläche passt sich an, hell oder dunkel.
+- 📦 **Just one file.** Only Python 3, no database, no Docker, no packages up front.
+- 🔑 **Normal Linux login.** Log in with your server user, no second password.
+- 📱 **Phone and PC.** The interface adapts, light or dark.
+- 🌍 **German and English.** You choose the language during installation. In the panel you can switch it at any time under Server → "Sprache / Language", effective immediately and saved. Telegram messages follow the same language.
 
-## Was es kann
+## What it can do
 
-| | Bereich | Das kannst du tun |
+| | Area | What you can do |
 |---|---|---|
-| 📊 | **Übersicht** | Auslastung, Temperatur, Netzwerk, Plattenzustand und Warnungen auf einen Blick. Die Startseite lässt sich nach Wunsch anordnen. |
-| 💾 | **Backup** | Ein Klick richtet alles ein: ganzes System oder nur bestimmte Ordner sichern, Zeitplan, Kompression, Wiederherstellen, Notfall-Assistent für den ganzen Server. |
-| 🩺 | **Festplatten** | Gesundheit (SMART) verständlich erklärt, Schlafmodus, Selbsttests, das System auf eine neue Platte klonen, mit Testlauf, bei dem nichts verändert wird. |
-| 🗄️ | **NAS** | Platten zu einem Speicher (Spiegel/RAID) zusammenfassen, Benutzer und Freigaben für Windows, Mac und Linux, Platten schlafen, wenn niemand zugreift. |
-| 🎮 | **Spiele** | Minecraft-Server (Paper, Purpur, Fabric, Vanilla) erstellen, starten, Konsole, Spieler, Plugins, Dateien, Sicherungen. |
-| 🌐 | **Webseiten** | Eigene Seiten über nginx veröffentlichen, Dateien hoch- und herunterladen, Passwortschutz, HTTPS, Cloudflare-Tunnel, ohne Ports im Router freizugeben. |
-| 🛡️ | **Netzwerk und Firewall** | Netzwerkkarten und IP-Adresse, Firewall, Verbindung prüfen, Wake-on-LAN, Ping- und DNS-Werkzeuge. |
-| 🔐 | **Fernzugriff** | Sicherer Zugriff von unterwegs über ein VPN (NetBird), ohne Ports im Router freizugeben. |
-| ⚙️ | **Dienste** | Programme starten, stoppen, Autostart schalten, Protokolle lesen. |
-| 👥 | **Benutzer und Dateien** | Benutzer und Gruppen verwalten, Dateirechte per Klick ändern. |
-| ⚡ | **Server** | Neustart und Herunterfahren, Lüftersteuerung, Strom- und Öko-Modus, Updates, Einstellungen sichern, Meldungen aufs Handy per Telegram. |
+| 📊 | **Overview** | Load, temperature, network, disk state and warnings at a glance. The start page can be arranged as you like. |
+| 💾 | **Backup** | One click sets everything up: back up the whole system or only certain folders, schedule, compression, restore, emergency assistant for the whole server. |
+| 🩺 | **Disks** | Health (SMART) explained clearly, sleep mode, self-tests, clone the system to a new disk – with a test run that changes nothing. |
+| 🗄️ | **NAS** | Combine disks into one storage (mirror/RAID), users and shares for Windows, Mac and Linux, disks sleep when nobody is using them. |
+| 🎮 | **Games** | Create and start Minecraft servers (Paper, Purpur, Fabric, Vanilla), console, players, plugins, files, backups. |
+| 🌐 | **Websites** | Publish your own sites through nginx, upload and download files, password protection, HTTPS, Cloudflare tunnel – without opening ports in your router. |
+| 🛡️ | **Network and firewall** | Network cards and IP address, firewall, connection check, Wake-on-LAN, ping and DNS tools. |
+| 🔐 | **Remote access** | Secure access while away through a VPN (NetBird), without opening ports in your router. |
+| ⚙️ | **Services** | Start, stop, switch autostart, read logs. |
+| 👥 | **Users and files** | Manage users and groups, change file permissions with a click. |
+| ⚡ | **Server** | Restart and shut down, fan control, power and eco mode, updates, back up settings, phone notifications via Telegram. |
 
-## Bilder
+## Pictures
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> mit Zeitplan und Wiederherstellen</sub></td>
-<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Festplatten"><br><sub><b>Festplatten</b>-Gesundheit verständlich erklärt</sub></td>
+<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> with schedule and restore</sub></td>
+<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Disks"><br><sub><b>Disk</b> health explained clearly</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Dienste"><br><sub><b>Dienste</b> starten, stoppen, Autostart</sub></td>
-<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
+<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Services"><br><sub><b>Services:</b> start, stop, autostart</sub></td>
+<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Network"><br><sub><b>Network</b> with IP address and firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Kennzahlen</sub></td>
-<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Webseiten"><br><sub><b>Webseiten</b> mit Tunnel und HTTPS</sub></td>
+<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Games"><br><sub><b>Games:</b> Minecraft server with key figures</sub></td>
+<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Websites"><br><sub><b>Websites</b> with tunnel and HTTPS</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> mit Spiegel und Freigaben</sub></td>
-<td width="50%"><img src="screenshots/fenster-hell.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
+<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> with mirror and shares</sub></td>
+<td width="50%"><img src="screenshots/fenster-hell.png" alt="Light theme"><br><sub><b>Light or dark:</b> as you like it</sub></td>
 </tr>
 </table>
 
 <div align="center">
 
-<img src="screenshots/handys.png" alt="ServerPanel am Handy" width="900">
+<img src="screenshots/handys.png" alt="ServerPanel on the phone" width="900">
 
-<sub>Alles geht auch am Handy.</sub>
+<sub>Everything works on the phone too.</sub>
 
 </div>
 
-<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. ServerPanel ist noch jung und nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
+<sub>All pictures show sample data from a test environment, no real servers, names or addresses. The pictures show the German interface; the panel looks the same in English. ServerPanel is still young and has not been tested on every kind of hardware: please report bugs as an issue.</sub>
 
-## Installieren
+## Install
 
-Du brauchst einen Debian-Server (oder ein Debian-ähnliches System mit systemd) und Python 3.
+You need a Debian server (or a Debian-like system with systemd) and Python 3.
 
-### Am einfachsten: ein Befehl
+### Easiest: one command
 
-Dieser Befehl holt **immer die neueste Release** von GitHub, prüft ihre SHA-256-Prüfsumme (Datei `SHA256SUMS` derselben Release) und richtet sie ein. Installiert wird nur, wenn die Prüfsumme passt. Auf dem Server einfügen und Enter drücken:
+This command always fetches the **latest release** from GitHub, verifies its SHA-256 checksum (file `SHA256SUMS` of the same release) and sets it up. It only installs if the checksum matches. Paste it on the server and press Enter:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
 ```
 
-Zum Aktualisieren denselben Befehl noch einmal ausführen, oder im ServerPanel unter Server → „Neue Version“. Das Selbst-Update im Panel nutzt dieselbe Quelle und dieselbe Prüfsumme.
+To update, run the same command again, or use Server → "New version" in the panel. The in-panel update uses the same source and the same checksum.
 
-**Wichtig:** Das geht nur, solange das GitHub-Repository **öffentlich** ist und mindestens eine Release mit den Dateien `serverpanel.py` und `SHA256SUMS` hat (erstellen mit `python3 bauen.py && python3 release.py`). Bei einem privaten Repository liefert GitHub ohne Zugangsschlüssel nur „404“. Vorsicht bei jedem Befehl mit `| sudo bash`: Er führt fremden Code als Administrator aus. Wer vorher lesen will, lädt [`install.sh`](install.sh) herunter, schaut sie an und startet sie mit `sudo bash install.sh`. Mit `bash install.sh --nur-laden` wird nur geladen und geprüft, nichts installiert.
+**Important:** this only works while the GitHub repository is **public** and has at least one release with the files `serverpanel.py` and `SHA256SUMS` (create with `python3 bauen.py && python3 release.py`). For a private repository GitHub only returns "404" without an access key. Be careful with any command containing `| sudo bash`: it runs foreign code as administrator. If you want to read it first, download [`install.sh`](install.sh), look at it and start it with `sudo bash install.sh`. With `bash install.sh --nur-laden` (or `--download-only`) it only downloads and verifies, nothing is installed. You can preset the language (then nothing is asked): `sudo bash install.sh --lang en` or `SERVERPANEL_LANG=en`.
 
-### Von Hand
+### By hand
 
-1. Lade die Datei [`serverpanel.py`](serverpanel.py) auf deinen Server.
-2. Starte sie als Administrator:
+1. Download [`serverpanel.py`](serverpanel.py) to your server.
+2. Start it as administrator:
 
    ```bash
    sudo python3 serverpanel.py
    ```
 
-   Das Panel installiert sich selbst und startet als Dienst, auch nach einem Neustart.
-3. Bei der ersten Einrichtung fragt das Programm nach dem Port (Enter = 8080). Danach öffne im Browser `http://<IP-DEINES-SERVERS>:PORT` und melde dich mit deinem Linux-Benutzer an. Port später ändern: `sudo python3 serverpanel.py --port 9000`
+   The panel installs itself and starts as a service, also after a reboot.
+3. On first setup the program asks for the language (default German) and the port (Enter = 8080). Then open `http://<YOUR-SERVER-IP>:PORT` in your browser and log in with your Linux user. Change the port later: `sudo python3 serverpanel.py --port 9000`
 
-### Aktualisieren
+### Update
 
-Neue Datei auf den Server legen und denselben Befehl noch einmal ausführen:
+Put the new file on the server and run the same command again:
 
 ```bash
 sudo python3 serverpanel.py
 ```
 
-### Deinstallieren
+### Uninstall
 
 ```bash
 sudo python3 serverpanel.py uninstall
 ```
 
-## Anmelden
+## Logging in
 
-Du meldest dich mit **Benutzername und Passwort eines normalen Linux-Benutzers** deines Servers an, also mit denselben Daten wie bei SSH. Ein eigenes ServerPanel-Konto gibt es nicht.
+You log in with the **user name and password of a normal Linux user** of your server, the same data as for SSH. There is no separate ServerPanel account.
 
-- Administratoren (root und alle in der Gruppe `sudo`) dürfen alles, andere Benutzer weniger.
-- Konten ohne Passwort, gesperrte Konten und Systemkonten können sich nicht anmelden. Passwort setzen: `sudo passwd BENUTZER`.
-- Klappt die Anmeldung nicht, zeigt dieser Befehl auf dem Server den Grund:
+- Administrators (root and everyone in the group `sudo`) may do everything, other users less.
+- Accounts without a password, locked accounts and system accounts cannot log in. Set a password: `sudo passwd USER`.
+- If logging in does not work, this command shows the reason on the server:
 
   ```bash
-  sudo python3 /usr/local/bin/serverpanel anmeldecheck BENUTZER
+  sudo python3 /usr/local/bin/serverpanel anmeldecheck USER
   ```
 
-## Sicherheit
+## Security
 
-- Das Panel ist für dein **Heimnetz** gedacht. Gib den Port im Router **nicht** ins Internet frei.
-- Wenn du von unterwegs zugreifen willst, nimm ein VPN oder einen Tunnel (im Panel unter **Fernzugriff**).
-- Neue Versionen werden vor der Installation per SHA-256-Prüfsumme kontrolliert.
-- Es meldet nur Benutzer an, die auf dem Server existieren. Administratoren dürfen alles, normale Benutzer weniger.
-- Das Projekt wurde sorgfältig getestet, aber nicht von Dritten geprüft. Mach vor größeren Eingriffen (Klonen, Formatieren) ein Backup.
+- The panel is meant for your **home network**. Do **not** forward the port to the internet in your router.
+- To reach it while away, use a VPN or a tunnel (in the panel under **Remote access**).
+- New versions are checked with a SHA-256 checksum before installation.
+- Only users that exist on the server can log in. Administrators may do everything, normal users less.
+- The project was tested carefully but has not been audited by third parties. Make a backup before big operations (cloning, formatting).
 
-## Mitmachen und Hilfe
+## Contributing and help
 
-- Fehler gefunden oder einen Wunsch? Bitte ein [Issue](https://github.com/Pixel-Test/ServerPanel/issues/new/choose) aufmachen, es gibt Vorlagen auf Deutsch.
-- Sicherheitslücken bitte **nicht** öffentlich melden, sondern wie in [SECURITY.md](SECURITY.md) beschrieben.
-- Was sich geändert hat, steht im [CHANGELOG](CHANGELOG.md).
+- Found a bug or have a wish? Please open an [issue](https://github.com/Pixel-Test/ServerPanel/issues/new/choose); the templates are bilingual (German/English).
+- Please do **not** report security vulnerabilities publicly, but as described in [SECURITY.md](SECURITY.md).
+- What has changed is listed in the [CHANGELOG](CHANGELOG.md).
 
-## Für Entwickler
+## For developers
 
-Ausgeliefert wird eine einzige Datei, `serverpanel.py`. Bearbeitet wird der Code aber in `src/`, `serverpanel.py` wird daraus gebaut:
+A single file, `serverpanel.py`, is shipped. The code is edited in `src/`, and `serverpanel.py` is built from it:
 
 ```
-src/reihenfolge.txt   welche Dateien in welcher Reihenfolge zusammengesetzt werden
-src/py/               der Server (ein Thema je Datei, z. B. netzwerk.py, firewall/, spiele/, nas/)
-src/web/              die Oberfläche (css/ und js/, eine Datei je Seite)
+src/reihenfolge.txt   which files are put together, and in which order
+src/py/               the server (one topic per file, e.g. netzwerk.py, firewall/, spiele/, nas/)
+src/web/              the interface (css/ and js/, one file per page)
 ```
 
-- Nur in `src/` ändern. Direkte Änderungen an `serverpanel.py` erkennt das Bau-Skript und bricht ab.
-- Die Dateien in `src/py/` sind Abschnitte eines Programms, keine einzelnen Module: Sie importieren sich nicht gegenseitig.
-- `python3 bauen.py` baut `serverpanel.py`.
-- `python3 neue_version.py` baut, erhöht die Release-Nummer und legt eine fertige Version in `versionen/` ab.
-- `versionen/` enthält den aktuellen fertigen Build, `tools/` die Testskripte.
-- Das Panel lässt sich zum Ausprobieren ohne Installation starten:
+- Only change files in `src/`. The build script detects direct changes to `serverpanel.py` and aborts.
+- The files in `src/py/` are sections of one program, not separate modules: they do not import each other.
+- `python3 bauen.py` builds `serverpanel.py`.
+- The program's texts are German in the code. English comes from the table `src/py/sprache_en.py` (German text → English text, `{}` stands for inserted values); `src/py/sprache.py` (server) and `src/web/js/sprache.js` (browser) apply it. A new visible text needs an entry there.
+- You can try the panel without installing it:
 
   ```bash
   SERVERPANEL_DIR=/tmp/spdata SERVERPANEL_PORT=8099 python3 serverpanel.py

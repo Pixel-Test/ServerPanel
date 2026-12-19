@@ -72,7 +72,7 @@ function ViewOverview(root) {
     const W1 = v => nf(v, v < 100 ? 1 : 0) + ' W';
     const stepNice = v => { const p = Math.pow(10, Math.floor(Math.log10(Math.max(v, 0.1)))); for (const m of [1, 2, 2.5, 5, 10]) if (v <= m * p) return m * p; return 10 * p; };
     const yTicks = (lo, hi) => { const st = stepNice((hi - lo) / 4), a = Math.floor(lo / st) * st, out = []; for (let v = a; v < hi + st * 0.999; v += st) out.push(Math.round(v * 100) / 100); return out; };
-    const dfmt = (t, o) => new Date(t * 1000).toLocaleString('de-DE', o);
+    const dfmt = (t, o) => new Date(t * 1000).toLocaleString(LOC(), o);
     const fmtFull = t => dfmt(t, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     const dayLbl = t => dfmt(t, { weekday: 'short', day: '2-digit', month: '2-digit' }).replace(',', '');
     function xTicks(t0, t1) {                                       // Beschriftung an runden Zeitpunkten (volle Stunden, Mitternacht) statt gleichmäßig verteilt
