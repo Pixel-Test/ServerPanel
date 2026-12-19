@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110186                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110187                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -3882,6 +3882,16 @@ NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
 
 
+def nb_ssh_pref():
+    """Gewünschter Zustand des NetBird-SSH-Zugangs. Standard: an."""
+    with cfg_lock:
+        return (CFG.get("netbird") or {}).get("ssh") is not False
+
+
+def nb_ssh_flag():
+    return "--allow-server-ssh=" + ("true" if nb_ssh_pref() else "false")
+
+
 def nb_bin():
     return NB_BIN if os.path.exists(NB_BIN) else (shutil.which("netbird") or "")
 
@@ -3901,7 +3911,7 @@ def nb_status():
     det = peers.get("details") or []
     return {"daemon": True, "ip": str(d.get("netbirdIp") or "").split("/")[0], "fqdn": str(d.get("fqdn") or ""), "mgm": bool((d.get("management") or {}).get("connected")),
             "mgm_url": str((d.get("management") or {}).get("url") or ""), "peers_total": int(peers.get("total") or 0), "peers_up": int(peers.get("connected") or 0),
-            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else False,
+            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else None,
             "peers": [{"name": str(p.get("fqdn") or p.get("ip") or "")[:80], "ip": str(p.get("netbirdIp") or ""), "status": str(p.get("status") or "")[:20]} for p in det[:50]]}
 
 
@@ -3923,7 +3933,7 @@ def nb_sshd():
 def nb_login_run(b, env):
     """Läuft im Hintergrund: „netbird up“ ohne Schlüssel, liest den Anmelde-Link aus der Ausgabe und wartet, bis der Nutzer sich angemeldet hat."""
     try:
-        proc = subprocess.Popen([b, "up"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
+        proc = subprocess.Popen([b, "up", nb_ssh_flag()], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
     except OSError as e:
         with NB_LOCK:
             NB_LOGIN.update(state="fail", msg="NetBird ließ sich nicht starten: " + str(e)[:100], proc=None)
@@ -3996,6 +4006,8 @@ def nb_login_view():
 
 def api_nb(req):
     st = nb_status()
+    if st and st.get("daemon") and st.get("ssh") is None:             # ältere NetBird-Versionen melden den SSH-Zustand nicht: dann gilt die Einstellung des Panels
+        st["ssh"] = nb_ssh_pref()
     return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
 
 
@@ -4071,7 +4083,7 @@ def api_nb_up(req):
     if url:
         env["NB_MANAGEMENT_URL"] = url
     try:
-        p = subprocess.run([b, "up"], capture_output=True, text=True, timeout=90, env=env)
+        p = subprocess.run([b, "up", nb_ssh_flag()], capture_output=True, text=True, timeout=90, env=env)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         rc, out, err = 124, "", "Zeitüberschreitung"
@@ -4091,11 +4103,24 @@ def api_nb_down(req):
 
 
 def api_nb_ssh(req):
+    """NetBird-SSH ein- oder ausschalten. Die Wahl wird gemerkt und gilt auch bei jedem neuen Verbinden."""
     b = nb_bin()
     if not b:
         raise ApiError("NetBird ist nicht installiert.")
     on = bool((req.body or {}).get("on"))
-    need([b, "up", "--allow-server-ssh=" + ("true" if on else "false")], timeout=60)
+    with cfg_lock:
+        c = dict(CFG.get("netbird") or {})
+        c["ssh"] = on
+        CFG["netbird"] = c
+        save_config()
+    flag = "--allow-server-ssh=" + ("true" if on else "false")
+    rc, out, err = run([b, "up", flag], timeout=60)
+    st = nb_status() or {}
+    if (rc != 0 or (st.get("ssh") is not None and st["ssh"] != on)) and st.get("daemon"):
+        rc, out, err = run([b, "down"], timeout=40)                      # Einstellung greift erst nach neuem Start der Verbindung (gespeicherte Anmeldung, kein neuer Key nötig)
+        rc, out, err = run([b, "up", flag], timeout=90)
+    if rc != 0:
+        raise ApiError("Das Umschalten hat nicht geklappt: " + ((err or out).strip().splitlines() or ["unbekannter Fehler"])[-1][:160])
     audit(req.user, "Fernzugriff: NetBird-SSH " + ("erlaubt" if on else "abgeschaltet"))
     return {"ok": True}
 
@@ -19207,7 +19232,7 @@ function ViewRemote(root) {
         nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Von unterwegs zugreifen'),
           row('Panel', 'Öffne das Panel im Browser, wenn dein Gerät im selben NetBird-Netz ist: ' + url + (D.tls ? '' : ' (der Weg ist durch NetBird verschlüsselt)'), h('div', { class: 'row', style: 'gap:8px' }, h('a', { class: 'btn grey sm', href: url, target: '_blank', rel: 'noopener' }, 'Öffnen'), copyBtn(url))),
           row('Konsole (SSH)', D.sshd ? 'Auf dem Server läuft SSH. Verbinde dich von einem Gerät im NetBird-Netz: ' + ssh : 'Auf dem Server läuft kein SSH-Dienst (ssh). Installiere „openssh-server“, dann geht die Konsole über ' + ssh + '.', D.sshd ? copyBtn(ssh) : null),
-          row('NetBird-eigener SSH-Zugang', 'Zusätzlich möglich, aber aus Sicherheitsgründen aus. Wenn du ihn nicht brauchst, lass ihn aus: SSH des Systems reicht.', rocker(!!st.ssh, async on => { if (on && !await confirmBox('NetBird-SSH erlauben?', 'Geräte im NetBird-Netz, die laut deinen NetBird-Regeln dürfen, bekommen dann eine Konsole auf dem Server. Prüfe vorher dort die Zugriffsregeln.', 'Erlauben')) { sig = ''; load(); return; } try { await api('/api/nb/ssh', { on }); toast(on ? 'Erlaubt.' : 'Aus.', 'ok'); } catch (e) { fail(e); } sig = ''; load(); }, 'NetBird-SSH'))));
+          row('NetBird-eigener SSH-Zugang', 'Standardmäßig an: Geräte im NetBird-Netz, die deine NetBird-Regeln erlauben, bekommen eine Konsole auf dem Server. Schalte ihn aus, wenn du ihn nicht brauchst (SSH des Systems reicht).', rocker(!!st.ssh, async on => { if (on && !await confirmBox('NetBird-SSH erlauben?', 'Geräte im NetBird-Netz, die laut deinen NetBird-Regeln dürfen, bekommen dann eine Konsole auf dem Server. Prüfe vorher dort die Zugriffsregeln.', 'Erlauben')) { sig = ''; load(); return; } try { toast('Wird umgestellt …', 'info'); await api('/api/nb/ssh', { on }); toast(on ? 'Erlaubt.' : 'Aus.', 'ok'); } catch (e) { fail(e); } sig = ''; load(); }, 'NetBird-SSH'))));
         if (D.fw) nodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Die Firewall des Panels ist an. '), 'Sie lässt Verbindungen über die NetBird-Karte „wt0“ nur durch, wenn eine passende Regel besteht (Adressen 100.64.0.0/10 als „bestimmte Adresse“). Sonst kommst du von außen nicht drauf. Prüfe das im Bereich Netzwerk.'));
         if (st.peers && st.peers.length) nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Geräte im Netz'), ...st.peers.map(p => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, p.name || p.ip), h('div', { class: 'hint' }, p.ip)), h('div', { class: 'ct' }, h('span', { class: 'chip ' + (p.status === 'Connected' ? 'ok' : '') }, p.status === 'Connected' ? 'online' : p.status || '–'))))));
       }

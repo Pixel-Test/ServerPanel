@@ -12,6 +12,16 @@ NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
 
 
+def nb_ssh_pref():
+    """Gewünschter Zustand des NetBird-SSH-Zugangs. Standard: an."""
+    with cfg_lock:
+        return (CFG.get("netbird") or {}).get("ssh") is not False
+
+
+def nb_ssh_flag():
+    return "--allow-server-ssh=" + ("true" if nb_ssh_pref() else "false")
+
+
 def nb_bin():
     return NB_BIN if os.path.exists(NB_BIN) else (shutil.which("netbird") or "")
 
@@ -31,7 +41,7 @@ def nb_status():
     det = peers.get("details") or []
     return {"daemon": True, "ip": str(d.get("netbirdIp") or "").split("/")[0], "fqdn": str(d.get("fqdn") or ""), "mgm": bool((d.get("management") or {}).get("connected")),
             "mgm_url": str((d.get("management") or {}).get("url") or ""), "peers_total": int(peers.get("total") or 0), "peers_up": int(peers.get("connected") or 0),
-            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else False,
+            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else None,
             "peers": [{"name": str(p.get("fqdn") or p.get("ip") or "")[:80], "ip": str(p.get("netbirdIp") or ""), "status": str(p.get("status") or "")[:20]} for p in det[:50]]}
 
 
@@ -53,7 +63,7 @@ def nb_sshd():
 def nb_login_run(b, env):
     """Läuft im Hintergrund: „netbird up“ ohne Schlüssel, liest den Anmelde-Link aus der Ausgabe und wartet, bis der Nutzer sich angemeldet hat."""
     try:
-        proc = subprocess.Popen([b, "up"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
+        proc = subprocess.Popen([b, "up", nb_ssh_flag()], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
     except OSError as e:
         with NB_LOCK:
             NB_LOGIN.update(state="fail", msg="NetBird ließ sich nicht starten: " + str(e)[:100], proc=None)
@@ -126,6 +136,8 @@ def nb_login_view():
 
 def api_nb(req):
     st = nb_status()
+    if st and st.get("daemon") and st.get("ssh") is None:             # ältere NetBird-Versionen melden den SSH-Zustand nicht: dann gilt die Einstellung des Panels
+        st["ssh"] = nb_ssh_pref()
     return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
 
 
@@ -201,7 +213,7 @@ def api_nb_up(req):
     if url:
         env["NB_MANAGEMENT_URL"] = url
     try:
-        p = subprocess.run([b, "up"], capture_output=True, text=True, timeout=90, env=env)
+        p = subprocess.run([b, "up", nb_ssh_flag()], capture_output=True, text=True, timeout=90, env=env)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         rc, out, err = 124, "", "Zeitüberschreitung"
@@ -221,11 +233,24 @@ def api_nb_down(req):
 
 
 def api_nb_ssh(req):
+    """NetBird-SSH ein- oder ausschalten. Die Wahl wird gemerkt und gilt auch bei jedem neuen Verbinden."""
     b = nb_bin()
     if not b:
         raise ApiError("NetBird ist nicht installiert.")
     on = bool((req.body or {}).get("on"))
-    need([b, "up", "--allow-server-ssh=" + ("true" if on else "false")], timeout=60)
+    with cfg_lock:
+        c = dict(CFG.get("netbird") or {})
+        c["ssh"] = on
+        CFG["netbird"] = c
+        save_config()
+    flag = "--allow-server-ssh=" + ("true" if on else "false")
+    rc, out, err = run([b, "up", flag], timeout=60)
+    st = nb_status() or {}
+    if (rc != 0 or (st.get("ssh") is not None and st["ssh"] != on)) and st.get("daemon"):
+        rc, out, err = run([b, "down"], timeout=40)                      # Einstellung greift erst nach neuem Start der Verbindung (gespeicherte Anmeldung, kein neuer Key nötig)
+        rc, out, err = run([b, "up", flag], timeout=90)
+    if rc != 0:
+        raise ApiError("Das Umschalten hat nicht geklappt: " + ((err or out).strip().splitlines() or ["unbekannter Fehler"])[-1][:160])
     audit(req.user, "Fernzugriff: NetBird-SSH " + ("erlaubt" if on else "abgeschaltet"))
     return {"ok": True}
 
