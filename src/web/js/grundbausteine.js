@@ -52,6 +52,7 @@ function h(tag, attrs, ...kids) {
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const IC = {
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
   net: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
   gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4.2-5.4"/><circle cx="12" cy="16" r="1.3"/>',
   backup: '<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M12 3v8"/><path d="M8.5 7.5L12 11l3.5-3.5"/><circle cx="17.5" cy="17" r=".8"/>',

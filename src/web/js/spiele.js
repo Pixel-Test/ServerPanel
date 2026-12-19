@@ -1379,7 +1379,7 @@ function ViewWebSite(root, sid) {
 
 const PAGES = [
   ['overview', 'Übersicht', 'gauge', false, ViewOverview, 'Start'], ['backup', 'Backup', 'backup', true, ViewBackup], ['disks', 'Festplatten', 'disk', true, ViewDisks, 'Platten'], ['nas', 'NAS', 'nas', true, ViewNas], ['users', 'Benutzer', 'users', true, ViewUsers, 'Nutzer'],
-  ['files', 'Dateien', 'folder', true, ViewFiles], ['services', 'Dienste', 'power', true, ViewServices], ['network', 'Netzwerk', 'net', true, ViewNetwork, 'Netz'], ['games', 'Spiele', 'game', true, ViewGames], ['web', 'Webseiten', 'web', true, ViewWeb, 'Web'], ['server', 'Server', 'server', true, ViewServer],
+  ['files', 'Dateien', 'folder', true, ViewFiles], ['services', 'Dienste', 'power', true, ViewServices], ['network', 'Netzwerk', 'net', true, ViewNetwork, 'Netz'], ['remote', 'Fernzugriff', 'shield', true, ViewRemote, 'Fern'], ['games', 'Spiele', 'game', true, ViewGames], ['web', 'Webseiten', 'web', true, ViewWeb, 'Web'], ['server', 'Server', 'server', true, ViewServer],
 ];
 let pollT = null;
 function stopPoll() { clearInterval(pollT); pollT = null; S.view = null; }
