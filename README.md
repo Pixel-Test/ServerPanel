@@ -1,83 +1,88 @@
 <div align="center">
 
-# ServerPanel
+<img src="screenshots/banner.png" alt="ServerPanel – Dein Heimserver. Ein Bildschirm. Auf Deutsch." width="100%">
 
-**Dein Debian-Server in einer einzigen Datei verwalten – einfach, verständlich, im Browser.**
+<br>
 
-Backup · Festplatten · NAS · Spiele-Server · Webseiten · Strom & Lüfter · Benutzer · Dienste
+![Python 3](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+![Keine Abhängigkeiten](https://img.shields.io/badge/Abh%C3%A4ngigkeiten-keine-2BC46F)
+![Debian und Ubuntu](https://img.shields.io/badge/Debian%20%2F%20Ubuntu-A81D33?logo=debian&logoColor=white)
+![Oberfläche Deutsch](https://img.shields.io/badge/Oberfl%C3%A4che-Deutsch-FF7B35)
+![Handy und PC](https://img.shields.io/badge/Handy%20%26%20PC-hell%20%2F%20dunkel-5B94F0)
 
-<img src="screenshots/uebersicht-dunkel.jpg" alt="ServerPanel Übersicht (dunkel)" width="900">
+**Backup, Festplatten, NAS, Spiele-Server und Webseiten auf einen Blick: ein Web-Panel für deinen Linux-Heimserver, einfach, verständlich, in einer einzigen Datei.**
 
-<sub>Dunkel oder hell, am PC oder am Handy: die Oberfläche passt sich an.</sub>
+[Schnellstart](#schnellstart) · [Funktionen](#was-es-kann) · [Bilder](#bilder) · [Sicherheit](#sicherheit) · [Installieren](#installieren)
 
-</div>
+<br>
 
-### Schnellstart
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
-```
-
-Danach im Browser `http://<IP-DEINES-SERVERS>:8080` öffnen und mit dem Linux-Benutzer anmelden. Details und Sicherheitshinweise zum Befehl stehen [weiter unten](#installieren).
+<img src="screenshots/hero.png" alt="ServerPanel am PC und am Handy" width="900">
 
 </div>
 
 ---
 
+## Schnellstart
+
+Auf dem Server einfügen und Enter drücken:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
+```
+
+Danach im Browser `http://<IP-DEINES-SERVERS>:8080` öffnen und mit deinem Linux-Benutzer anmelden. Der Befehl prüft die SHA-256-Prüfsumme der Release, bevor er etwas installiert. [Alle Wege und Hinweise](#installieren)
+
 ## Warum ServerPanel?
 
 Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel zeigt dir auf einen Blick, ob alles in Ordnung ist, und erklärt bei jedem Schritt in normalem Deutsch, was passiert und warum.
 
-- **Nur eine Datei, nur Python 3.** Keine Datenbank, kein Docker, keine Pakete vorab. Kleine Hilfsprogramme (zum Beispiel für die Festplatten-Gesundheit) richtet das Panel bei Bedarf selbst ein.
-- **Anmelden mit deinem normalen Linux-Benutzer.** Kein zweites Passwort.
-- **Handy und PC.** Die Oberfläche passt sich an, dunkel oder hell.
-- **Ruhige Anzeige.** Werte aktualisieren sich, ohne dass die Seite flackert.
+- 📦 **Nur eine Datei.** Nur Python 3, keine Datenbank, kein Docker, keine Pakete vorab.
+- 🔑 **Normales Linux-Login.** Anmelden mit deinem Server-Benutzer, kein zweites Passwort.
+- 📱 **Handy und PC.** Die Oberfläche passt sich an, hell oder dunkel.
+- 🧘 **Ruhige Anzeige.** Werte aktualisieren sich, ohne dass die Seite flackert.
 
 ## Was es kann
 
-| Bereich | Das kannst du tun |
-|---|---|
-| **Übersicht** | Auslastung, Temperatur, Netzwerk, Plattenzustand und Warnungen auf einen Blick. Die Startseite lässt sich nach Wunsch anordnen. |
-| **Backup** | Ein Klick richtet alles ein: ganzes System oder nur bestimmte Ordner sichern, Zeitplan, Kompression, Wiederherstellen, Notfall-Assistent für den ganzen Server. |
-| **Festplatten** | Gesundheit (SMART) verständlich erklärt, Schlafmodus, Selbsttests, und das System auf eine neue Platte klonen – mit Testlauf, bei dem nichts verändert wird. |
-| **NAS** | Platten zu einem Speicher (Spiegel/RAID) zusammenfassen, Benutzer und Freigaben für Windows, Mac und Linux, Platten schlafen, wenn niemand zugreift. |
-| **Spiele** | Minecraft-Server (Paper, Purpur, Fabric, Vanilla) erstellen, starten, Konsole, Spieler, Plugins, Dateien, Sicherungen. |
-| **Webseiten** | Eigene Seiten über nginx veröffentlichen, Dateien und ganze Ordner hoch- und herunterladen, Passwortschutz, HTTPS, Tunnel mit Cloudflare – ohne Ports im Router freizugeben. |
-| **Netzwerk** | Karten und IP-Adresse, Firewall, Verbindung prüfen, Wake-on-LAN, Ping- und DNS-Werkzeuge. |
-| **Dienste** | Programme starten, stoppen, Autostart schalten, Protokolle lesen. |
-| **Benutzer & Dateien** | Benutzer und Gruppen verwalten, Dateirechte per Klick ändern. |
-| **Fernzugriff** | Sicherer Zugriff von unterwegs über ein VPN (NetBird), ohne Ports im Router freizugeben. |
-| **Server** | Neustart und Herunterfahren, Lüftersteuerung, Strom- und Öko-Modus, Updates, Einstellungen sichern, Meldungen aufs Handy per Telegram. |
+| | Bereich | Das kannst du tun |
+|---|---|---|
+| 📊 | **Übersicht** | Auslastung, Temperatur, Netzwerk, Plattenzustand und Warnungen auf einen Blick. Die Startseite lässt sich nach Wunsch anordnen. |
+| 💾 | **Backup** | Ein Klick richtet alles ein: ganzes System oder nur bestimmte Ordner sichern, Zeitplan, Kompression, Wiederherstellen, Notfall-Assistent für den ganzen Server. |
+| 🩺 | **Festplatten** | Gesundheit (SMART) verständlich erklärt, Schlafmodus, Selbsttests, das System auf eine neue Platte klonen, mit Testlauf, bei dem nichts verändert wird. |
+| 🗄️ | **NAS** | Platten zu einem Speicher (Spiegel/RAID) zusammenfassen, Benutzer und Freigaben für Windows, Mac und Linux, Platten schlafen, wenn niemand zugreift. |
+| 🎮 | **Spiele** | Minecraft-Server (Paper, Purpur, Fabric, Vanilla) erstellen, starten, Konsole, Spieler, Plugins, Dateien, Sicherungen. |
+| 🌐 | **Webseiten** | Eigene Seiten über nginx veröffentlichen, Dateien hoch- und herunterladen, Passwortschutz, HTTPS, Cloudflare-Tunnel, ohne Ports im Router freizugeben. |
+| 🛡️ | **Netzwerk und Firewall** | Netzwerkkarten und IP-Adresse, Firewall, Verbindung prüfen, Wake-on-LAN, Ping- und DNS-Werkzeuge. |
+| 🔐 | **Fernzugriff** | Sicherer Zugriff von unterwegs über ein VPN (NetBird), ohne Ports im Router freizugeben. |
+| ⚙️ | **Dienste** | Programme starten, stoppen, Autostart schalten, Protokolle lesen. |
+| 👥 | **Benutzer und Dateien** | Benutzer und Gruppen verwalten, Dateirechte per Klick ändern. |
+| ⚡ | **Server** | Neustart und Herunterfahren, Lüftersteuerung, Strom- und Öko-Modus, Updates, Einstellungen sichern, Meldungen aufs Handy per Telegram. |
 
 ## Bilder
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/backup.jpg" alt="Backup"><br><sub><b>Backup:</b> Zeitplan, Wiederherstellen, ganzer Server</sub></td>
-<td width="50%"><img src="screenshots/festplatten.jpg" alt="Festplatten"><br><sub><b>Festplatten:</b> Gesundheit verständlich erklärt</sub></td>
+<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> mit Zeitplan und Wiederherstellen</sub></td>
+<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Festplatten"><br><sub><b>Festplatten</b>-Gesundheit verständlich erklärt</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/dienste.jpg" alt="Dienste"><br><sub><b>Dienste:</b> starten, stoppen, Autostart</sub></td>
-<td width="50%"><img src="screenshots/netzwerk.jpg" alt="Netzwerk"><br><sub><b>Netzwerk:</b> IP-Adresse, Firewall, Werkzeuge</sub></td>
+<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Dienste"><br><sub><b>Dienste</b> starten, stoppen, Autostart</sub></td>
+<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/spiele.jpg" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Konsole</sub></td>
-<td width="50%"><img src="screenshots/uebersicht-hell.jpg" alt="Übersicht hell"><br><sub><b>Hell:</b> dieselbe Übersicht im hellen Design</sub></td>
+<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Konsole</sub></td>
+<td width="50%"><img src="screenshots/fenster-hell.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
 </tr>
 </table>
 
-### Auch am Handy
+<div align="center">
 
-<table>
-<tr>
-<td width="25%"><img src="screenshots/handy-uebersicht.jpg" alt="Handy Übersicht"></td>
-<td width="25%"><img src="screenshots/handy-backup.jpg" alt="Handy Backup"></td>
-<td width="25%"><img src="screenshots/handy-festplatten.jpg" alt="Handy Festplatten"></td>
-<td width="25%"><img src="screenshots/handy-hell.jpg" alt="Handy hell"></td>
-</tr>
-</table>
+<img src="screenshots/handys.png" alt="ServerPanel am Handy" width="900">
 
-<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. Das Panel wurde noch nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
+<sub>Alles geht auch am Handy.</sub>
+
+</div>
+
+<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. ServerPanel ist noch jung und nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
 
 ## Installieren
 
