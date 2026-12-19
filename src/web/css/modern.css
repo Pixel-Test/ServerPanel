@@ -73,7 +73,7 @@ h1,h2,h3{font-family:var(--font)}
 .rocker[aria-checked=true] i{left:25px;background:#fff;border:0}
 
 /* Formulare */
-input[type=text],input[type=password],input[type=time],input[type=number],input[type=search],select,textarea{box-shadow:none;background:var(--panel)}
+input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],input[type=search],select,textarea{box-shadow:none;background:var(--panel)}
 input[type=text]:hover,input[type=password]:hover,input[type=number]:hover,select:hover,textarea:hover{border-color:color-mix(in srgb,var(--ink3) 60%,var(--line))}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 4px var(--ring)}
 input[type=checkbox],input[type=radio]{width:19px;height:19px}

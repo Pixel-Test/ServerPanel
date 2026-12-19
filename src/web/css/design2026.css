@@ -43,7 +43,7 @@ body{background:radial-gradient(760px 520px at 8% -8%,color-mix(in srgb,var(--br
 .tab{border-radius:99px;padding:9px 18px}
 .tabs{flex-wrap:wrap;overflow:visible;border-radius:25px}
 .tab.on{background:var(--panel);box-shadow:var(--sh1),0 0 0 1px var(--edge)}
-input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
 .notice{border-radius:16px;border-left-width:1px}
 .notice.bad{border-left-color:color-mix(in srgb,var(--bad) 50%,transparent)}.notice.warn{border-left-color:color-mix(in srgb,var(--warn) 55%,transparent)}.notice.ok{border-left-color:color-mix(in srgb,var(--ok) 50%,transparent)}.notice.info{border-left-color:color-mix(in srgb,var(--info) 50%,transparent)}
 .led i{border-radius:99px}

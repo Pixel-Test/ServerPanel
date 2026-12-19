@@ -1,18 +1,20 @@
 # Datei: py/selbstupdate.py
-# Selbst-Update: sucht im Google-Drive-Ordner die neueste Version, prüft sie (Selbsttest) und startet sich
-# damit neu.
+# Selbst-Update: holt die neueste Version (GitHub-Release mit SHA-256-Prüfsumme, Rückfall Google Drive), prüft sie
+# (Selbsttest) und startet sich damit neu.
 
-# ================================================================ SELBST-UPDATE (neue Version von Google Drive holen)
+# ================================================================ SELBST-UPDATE (neue Version von GitHub-Release oder Google Drive holen)
 SU_DIR = os.path.join(DATA, "update")
 SU_VERS = os.path.join(DATA, "versions")
 SU_LOG = os.path.join(DATA, "update.log")
 SU_MAX = 8 * 1024 * 1024
 SU_REL = re.compile(rb"^RELEASE = (\d{8,12})\b", re.M)
-SU = {"running": "", "found": None, "latest": None, "bytes": None, "err": "", "checked": 0}
+SU = {"running": "", "found": None, "latest": None, "bytes": None, "err": "", "checked": 0, "via": ""}
 su_lock = threading.Lock()
 
 
-SU_DEFAULT_SRC = "https://drive.google.com/drive/folders/1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4?usp=sharing"   # Standard-Quelle für neue Versionen; wer den Link löscht und speichert, hat keine mehr
+SU_GH_REPO = "Pixel-Test/ServerPanel"
+SU_DEFAULT_SRC = "https://github.com/" + SU_GH_REPO   # Standard-Quelle: das neueste GitHub-Release (Datei serverpanel.py + Prüfsummen-Datei SHA256SUMS); wer den Link löscht und speichert, hat keine mehr
+SU_DRIVE_FALLBACK = "https://drive.google.com/drive/folders/1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4?usp=sharing"   # Rückfall, solange es noch keine öffentliche Release gibt (ohne Prüfsumme)
 
 
 def su_cfg():
@@ -25,6 +27,9 @@ def su_cfg():
 def su_parse_src(src):
     """Was für ein Link ist das? -> ("file", Kennung) / ("folder", Kennung) / ("url", Adresse)"""
     src = (src or "").strip()
+    m = re.fullmatch(r"(?:https://github\.com/|github:)([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}?)(?:\.git)?/?(?:releases(?:/latest)?/?)?", src)
+    if m:
+        return "github", m.group(1)
     m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]{20,})", src)
     if m:
         return "file", m.group(1)
@@ -33,7 +38,7 @@ def su_parse_src(src):
         return "folder", m.group(1)
     if re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d+)?/[^\s\"'<>]{0,250}", src):
         return "url", src
-    raise ApiError("Das ist kein Google-Drive-Link und keine https-Adresse.")
+    raise ApiError("Das ist kein GitHub-, Google-Drive-Link und keine https-Adresse.")
 
 
 def su_get(url, limit=SU_MAX + 1, timeout=60):
@@ -58,8 +63,38 @@ def su_folder_list(fid):
     return out[:6]
 
 
+def su_sums_lookup(text, name):
+    """SHA-256 zu einem Dateinamen aus einer Prüfsummen-Datei (Format wie sha256sum) -> Hex oder ''."""
+    for line in text.splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]?(\S+)", line.strip())
+        if m and m.group(2) == name:
+            return m.group(1).lower()
+    return ""
+
+
+def su_github(repo):
+    """Neueste GitHub-Release: serverpanel.py laden und gegen SHA256SUMS aus derselben Release prüfen."""
+    base = f"https://github.com/{repo}/releases/latest/download/"
+    data = su_get(base + "serverpanel.py")
+    want = su_sums_lookup(su_get(base + "SHA256SUMS", 64 * 1024).decode("utf-8", "replace"), "serverpanel.py")
+    if not want:
+        raise ApiError("In der GitHub-Release fehlt die Prüfsumme (SHA256SUMS). Es wird nichts installiert.")
+    if hashlib.sha256(data).hexdigest() != want:
+        raise ApiError("Die Prüfsumme der GitHub-Datei stimmt nicht. Es wird nichts installiert.")
+    return [("serverpanel.py", data)]
+
+
 def su_candidates(src):
     kind, ref = su_parse_src(src)
+    SU["via"] = kind
+    if kind == "github":
+        try:
+            return su_github(ref)
+        except OSError:
+            if ref != SU_GH_REPO:
+                raise
+        SU["via"] = "folder"   # Standard-Repo noch nicht öffentlich oder keine Release: Rückfall auf Drive (ohne Prüfsumme)
+        kind, ref = su_parse_src(SU_DRIVE_FALLBACK)
     if kind == "folder":
         files = su_folder_list(ref)
         if not files:
@@ -117,6 +152,7 @@ def su_check(user="system"):
             return
         best, data = max(good, key=lambda x: x[0]["release"])
         SU["latest"] = {k: best[k] for k in ("name", "size", "build", "release", "sha256")}
+        SU["latest"]["verified"] = SU["via"] == "github"   # Prüfsumme der Release bestätigt
         SU["found"] = dict(SU["latest"]) if best["release"] > RELEASE else None
         SU["bytes"] = data if SU["found"] else None
         SU["checked"] = int(time.time())
@@ -228,7 +264,7 @@ def selfupdate_watcher():
 def api_selfupdate(req):
     c = su_cfg()
     return {"release": RELEASE, "version": VERSION_FULL, "src": c["src"], "check": c["check"], "auto": c["auto"], "running": SU["running"], "found": SU["found"], "latest": SU["latest"],
-            "err": SU["err"], "checked": SU["checked"], "versions": su_versions(), "systemd": bool(shutil.which("systemd-run"))}
+            "err": SU["err"], "via": SU["via"], "checked": SU["checked"], "versions": su_versions(), "systemd": bool(shutil.which("systemd-run"))}
 
 
 def api_selfupdate_set(req):

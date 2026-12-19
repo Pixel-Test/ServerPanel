@@ -95,14 +95,9 @@ def battery_uw(p):
     return v * i / 1e6 if v and i else None
 
 
-PLUG_PROBES = (("/rpc/Switch.GetStatus?id=0", lambda j: j["apower"], lambda j: (j.get("voltage"), j.get("freq"))),                    # Shelly Gen2/3
-               ("/status", lambda j: j["meters"][0]["power"], lambda j: (None, None)),                                              # Shelly Gen1 (meldet keine Spannung)
-               ("/cm?cmnd=Status%208", lambda j: j["StatusSNS"]["ENERGY"]["Power"], lambda j: (j["StatusSNS"]["ENERGY"].get("Voltage"), j["StatusSNS"]["ENERGY"].get("Frequency"))))     # Tasmota
-_PLUG_TL = threading.local()                        # Spannung (V) und Frequenz (Hz) der letzten Abfrage dieses Threads, wenn die Steckdose sie meldet
-
-
-def plug_aux():
-    return getattr(_PLUG_TL, "aux", None) or {"v": None, "hz": None}
+PLUG_PROBES = (("/rpc/Switch.GetStatus?id=0", lambda j: j["apower"]),                    # Shelly Gen2/3
+               ("/status", lambda j: j["meters"][0]["power"]),                                              # Shelly Gen1
+               ("/cm?cmnd=Status%208", lambda j: j["StatusSNS"]["ENERGY"]["Power"]))     # Tasmota
 
 
 def _plug_get(url, path, user, pw, timeout=2):
@@ -136,24 +131,16 @@ def _plug_get(url, path, user, pw, timeout=2):
     return go({"Authorization": auth})
 
 
-def plug_watts(url, first, user="", pw="", quick=False):
-    """-> (Watt oder None, Nummer der passenden Abfrage, Fehler: "auth" = Passwort nötig oder falsch)
-    quick: nur die schon bekannte Abfrage und höchstens eine Sekunde warten (für den Stromnetz-Wächter, der oft fragt)."""
+def plug_watts(url, first, user="", pw=""):
+    """-> (Watt oder None, Nummer der passenden Abfrage, Fehler: "auth" = Passwort nötig oder falsch)"""
     import urllib.error
     order = [first] + [i for i in range(len(PLUG_PROBES)) if i != first] if first is not None else list(range(len(PLUG_PROBES)))
-    if quick and first is not None:
-        order = [first]
     auth_err = False
     for i in order:
-        path, pick, aux = PLUG_PROBES[i]
+        path, pick = PLUG_PROBES[i]
         try:
-            j = _plug_get(url, path, user, pw, 1 if quick else 2)
+            j = _plug_get(url, path, user, pw, 2)
             w = float(pick(j))
-            try:
-                v, hz = aux(j)
-                _PLUG_TL.aux = {"v": float(v) if v is not None else None, "hz": float(hz) if hz is not None else None}
-            except (KeyError, TypeError, ValueError):
-                _PLUG_TL.aux = {"v": None, "hz": None}
             return w, i, None
         except urllib.error.HTTPError as e:
             auth_err |= e.code == 401
@@ -375,9 +362,6 @@ class PowerMeter(threading.Thread):
                 now = time.time()
                 dt, self.t_last = min(now - self.t_last, 60), now
                 r = self.measure(cpu, ec)
-                if (ec["plug_url"] or GRID.last_seen) and grid_cfg()["mode"] == "off":          # ist der Wächter an, fragt er die Steckdose selbst (viel öfter)
-                    a = plug_aux()
-                    GRID.feed(a["v"] if self.plug_state == "ok" else None, a["hz"] if self.plug_state == "ok" else None, self.plug_state == "ok", bool(ec["plug_url"]))
                 if r is None:
                     continue
                 w, kind, source, full = r

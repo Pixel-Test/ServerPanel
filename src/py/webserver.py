@@ -3,12 +3,25 @@
 # Berechtigungen, HTTPS und Betrieb.
 
 # ================================================================ WEB-SERVER
+def real_ip(handler):
+    """Adresse des Besuchers. Hinter nginx oder dem Cloudflare-Tunnel (Verbindung kommt von 127.0.0.1) wird die vom Proxy gesetzte
+    Adresse genommen, sonst immer die echte Gegenstelle: von außen lässt sich die Adresse so nicht fälschen."""
+    peer = handler.client_address[0]
+    if peer.removeprefix("::ffff:") not in ("127.0.0.1", "::1"):
+        return peer
+    cand = handler.headers.get("CF-Connecting-IP") or (handler.headers.get("X-Forwarded-For") or "").split(",")[-1]
+    try:
+        return str(ipaddress.ip_address(cand.strip()))
+    except ValueError:
+        return peer
+
+
 class Req:
     def __init__(self, handler, parsed, body, sess):
         self.path, self.query, self.body = parsed.path, parse_qs(parsed.query), body
         self.sess = sess
         self.user = sess["user"] if sess else None
-        self.ip = handler.client_address[0]
+        self.ip = real_ip(handler)
 
     def q1(self, k):
         return (self.query.get(k) or [""])[0]
@@ -24,13 +37,6 @@ def api_me(req):
 ROUTES = {
     ("GET", "/api/me"): (api_me, "user"),
     ("POST", "/api/ping/set"): (api_ping_set, "admin"),
-    ("GET", "/api/grid"): (api_grid, "admin"),
-    ("POST", "/api/grid/set"): (api_grid_set, "admin"),
-    ("POST", "/api/grid/reset"): (api_grid_reset, "admin"),
-    ("POST", "/api/grid/cancel"): (api_grid_cancel, "admin"),
-    ("POST", "/api/grid/test"): (api_grid_test, "admin"),
-    ("GET", "/api/grid/push-info"): (api_grid_push_info, "admin"),
-    ("POST", "/api/grid/push-key"): (api_grid_push_key, "admin"),
     ("GET", "/api/nas"): (api_nas, "admin"),
     ("POST", "/api/nas/install"): (api_nas_install, "admin"),
     ("POST", "/api/nas/ports"): (api_nas_ports, "admin"),
@@ -78,6 +84,15 @@ ROUTES = {
     ("GET", "/api/watches/listening"): (api_watches_listening, "admin"),
     ("GET", "/api/metrics"): (api_metrics, "user"),
     ("GET", "/api/users"): (api_users, "admin"),
+    ("GET", "/api/users/sec"): (api_user_sec, "admin"),
+    ("POST", "/api/users/policy"): (api_user_policy, "admin"),
+    ("POST", "/api/users/key/add"): (api_user_key_add, "admin"),
+    ("POST", "/api/users/key/del"): (api_user_key_del, "admin"),
+    ("POST", "/api/users/panel"): (api_user_panel, "admin"),
+    ("POST", "/api/panel/adminsonly"): (api_panel_admins_only, "admin"),
+    ("POST", "/api/groups/members"): (api_group_members, "admin"),
+    ("GET", "/api/sessions"): (api_sessions, "admin"),
+    ("POST", "/api/sessions/end"): (api_session_end, "admin"),
     ("POST", "/api/users/create"): (api_user_create, "admin"),
     ("POST", "/api/users/password"): (api_user_password, "admin"),
     ("POST", "/api/users/sudo"): (api_user_sudo, "admin"),
@@ -107,6 +122,15 @@ ROUTES = {
     ("POST", "/api/selfupdate/install"): (api_selfupdate_install, "admin"),
     ("POST", "/api/selfupdate/rollback"): (api_selfupdate_rollback, "admin"),
     ("GET", "/api/net"): (api_net, "admin"),
+    ("GET", "/api/net/ports"): (api_net_ports, "admin"),
+    ("GET", "/api/nb"): (api_nb, "admin"),
+    ("POST", "/api/nb/install"): (api_nb_install, "admin"),
+    ("POST", "/api/nb/up"): (api_nb_up, "admin"),
+    ("POST", "/api/nb/login"): (api_nb_login, "admin"),
+    ("POST", "/api/nb/login/cancel"): (api_nb_login_cancel, "admin"),
+    ("POST", "/api/nb/down"): (api_nb_down, "admin"),
+    ("POST", "/api/nb/ssh"): (api_nb_ssh, "admin"),
+    ("POST", "/api/nb/remove"): (api_nb_remove, "admin"),
     ("POST", "/api/net/check"): (api_net_check, "admin"),
     ("POST", "/api/net/tool"): (api_net_tool, "admin"),
     ("POST", "/api/net/hostname"): (api_net_hostname, "admin"),
@@ -147,6 +171,10 @@ ROUTES = {
     ("POST", "/api/web/tunnel_install"): (api_web_tunnel_install, "admin"),
     ("POST", "/api/web/tunnel_token"): (api_web_tunnel_token, "admin"),
     ("POST", "/api/web/quick"): (api_web_quick, "admin"),
+    ("POST", "/api/web/konto_add"): (api_web_konto_add, "admin"),
+    ("POST", "/api/web/konto_del"): (api_web_konto_del, "admin"),
+    ("POST", "/api/web/dns_connect"): (api_web_dns_connect, "admin"),
+    ("POST", "/api/web/dns_sync"): (api_web_dns_sync, "admin"),
     ("POST", "/api/web/tunnel_ext"): (api_web_tunnel_ext, "admin"),
     ("POST", "/api/web/tunnel_log"): (api_web_tunnel_log, "admin"),
     ("POST", "/api/games/install"): (api_games_install, "admin"),
@@ -248,19 +276,6 @@ class Handler(BaseHTTPRequestHandler):
             if not u.path.startswith("/api/"):
                 return self._json(404, {"error": "Nicht gefunden"})
 
-            if method == "POST" and u.path == "/api/grid/push":
-                try:
-                    n = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    n = -1
-                if n < 0 or n > 2000:
-                    self.close_connection = True
-                    return self._json(413, {"error": "Anfrage zu groß oder ungültig."})
-                raw = self.rfile.read(n) if n else b""
-                tok = (parse_qs(u.query).get("t") or [""])[0] or self.headers.get("X-Grid-Token", "")
-                ok, why = grid_push_accept(self.client_address[0], tok, raw)
-                return self._json(200, {"ok": True}) if ok else self._json(403, {"error": why})
-
             body = {}
             if method == "POST":
                 if self.headers.get("Transfer-Encoding"):
@@ -283,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "Ungültige Anfrage."})
 
-            ip = self.client_address[0]
+            ip = real_ip(self)
             if method == "POST" and u.path == "/api/login":
                 wait, mark = login_reserve(ip)
                 if wait:
@@ -354,7 +369,6 @@ def serve():
         threading.Thread(target=eco_apply, args=(True,), daemon=True).start()
     threading.Thread(target=apply_spindown, daemon=True).start()
     threading.Thread(target=nas_watcher, daemon=True).start()
-    threading.Thread(target=grid_watcher, daemon=True).start()
     threading.Thread(target=updates_watcher, daemon=True).start()
     threading.Thread(target=selfupdate_watcher, daemon=True).start()
     threading.Thread(target=gm_watcher, daemon=True).start()
@@ -365,11 +379,6 @@ def serve():
     PING.start()
     nas_usage_load()
     threading.Thread(target=nas_startup, daemon=True).start()                                    # einmal nach dem Start (die Platten laufen dann ohnehin)
-    if grid_cfg()["safe_write"]:
-        grid_writeback(True)                              # nach einem Neustart sind die Kernel-Werte wieder die alten
-    lt = grid_cfg()["last_trip"]
-    if lt and time.time() - lt.get("t", 0) < 6 * 3600:
-        notify("grid", f"🟢 Der Server läuft wieder. Er wurde vom Stromnetz-Wächter heruntergefahren: {lt.get('reason', '')}.", key="grid-back")
     threading.Thread(target=smart_sleeper, daemon=True).start()
     health_load()
     threading.Thread(target=health_poller, daemon=True).start()
@@ -391,6 +400,7 @@ def serve():
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()
+    threading.Thread(target=wk_dns_loop, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

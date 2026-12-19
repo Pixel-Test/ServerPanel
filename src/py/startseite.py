@@ -2,7 +2,7 @@
 # Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
 
 # ---------------------------------------------------------------- Anordnung der Startseite
-LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "grid", "nas", "proc"]
+LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "nas", "proc"]
 LAYOUT_SIZES = (4, 6, 8, 12)                                          # Breite in Zwölfteln: ein Drittel, halb, zwei Drittel, ganz
 
 
@@ -16,15 +16,13 @@ def layout_get():
             order.insert(order.index(prev) + 1 if prev else 0, x)
     sizes = {k: v for k, v in (l.get("sizes") or {}).items() if k in LAYOUT_IDS and v in LAYOUT_SIZES}
     hidden = [x for x in l.get("hidden", []) if x in LAYOUT_IDS]
-    if "grid" not in (l.get("order") or []) and "grid" not in hidden:            # die Karte Netzstabilität ist neu: sie erscheint erst, wenn du sie hinzufügst
-        hidden.append("grid")
     if "nas" not in (l.get("order") or []) and "nas" not in hidden and not nas_cfg()["uuid"]:      # die Karte NAS-Speicher erscheint von selbst, sobald es ein NAS gibt
         hidden.append("nas")
     return {"order": order, "hidden": hidden, "sizes": sizes}
 
 
 def api_layout_add(req):
-    """Legt eine Karte (zum Beispiel die Netzstabilität) auf die Startseite."""
+    """Legt eine Karte auf die Startseite."""
     cid = str(req.body.get("id") or "")
     if cid not in LAYOUT_IDS:
         raise ApiError("Diese Karte gibt es nicht.")

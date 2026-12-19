@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110182                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110191                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -143,6 +143,7 @@ def init_config():
                 CFG.update(json.load(f))
         except (OSError, ValueError):
             pass
+    CFG.pop("grid", None)                               # Rest der entfernten Stromnetz-Überwachung
 
 
 # Datei: py/anmeldung.py
@@ -292,6 +293,9 @@ def login_check(name, password):
         return False, f"Das Konto hat keine Anmelde-Shell ({pw.pw_shell})."
     if pw.pw_uid != 0 and pw.pw_uid < 1000:
         return False, "Das ist ein Systemkonto (Benutzernummer unter 1000)."
+    why = panel_denied(name)
+    if why:
+        return False, why
     sh = read_shadow().get(name)
     if not sh:
         return (True, "") if _pam_auth(name, password) else (False, "Kein Passwort-Eintrag in /etc/shadow, und das System (PAM) lehnt die Anmeldung ab.")
@@ -388,7 +392,7 @@ def get_session(tok):
         s = SESSIONS.get(tok)
         if not s:
             return None
-        if s["exp"] < time.time() or s.get("mark", "") != account_mark(s["user"]):
+        if s["exp"] < time.time() or s.get("mark", "") != account_mark(s["user"]) or panel_denied(s["user"]):
             SESSIONS.pop(tok, None)
             return None
         s["exp"] = time.time() + SESSION_SECONDS
@@ -401,6 +405,34 @@ def get_session(tok):
         return dict(s, tok=tok)
 
 
+
+
+def sess_id(tok):
+    return hashlib.sha256(tok.encode()).hexdigest()[:16]               # Kennung statt Token: das Token selbst verlässt den Server nie
+
+
+def api_sessions(req):
+    """Alle Anmeldungen im Panel (nur ansehen)."""
+    now = time.time()
+    with _sess_lock:
+        items = [{"id": sess_id(t), "user": v["user"], "ip": v.get("ip", ""), "admin": bool(v.get("admin")), "idle": max(0, int(now - (v["exp"] - SESSION_SECONDS))), "me": t == (req.sess or {}).get("tok")}
+                 for t, v in SESSIONS.items() if v["exp"] >= now]
+    items.sort(key=lambda x: (not x["me"], x["idle"]))
+    return {"sessions": items}
+
+
+def api_session_end(req):
+    """Beendet eine fremde Anmeldung. Die eigene endet nur über „Abmelden“."""
+    sid = str(req.body.get("id") or "")
+    with _sess_lock:
+        tok = next((t for t in SESSIONS if sess_id(t) == sid), None)
+        if tok is None:
+            raise ApiError("Diese Anmeldung gibt es nicht mehr.")
+        if tok == (req.sess or {}).get("tok"):
+            raise ApiError("Das ist deine eigene Anmeldung. Zum Beenden nutze „Abmelden“.")
+        v = SESSIONS.pop(tok)
+    audit(req.user, f"Anmeldung von {v['user']} ({v.get('ip', '?')}) beendet")
+    return {"ok": True}
 # Datei: py/messwerte.py
 # Messwerte: Prozessor, Arbeitsspeicher, Temperaturen und Lüfter lesen; der Messfühler-Thread sammelt sie
 # laufend für die Diagramme.
@@ -732,9 +764,12 @@ def system_info():
     if "info" not in _static_cache:
         model = ""
         for line in _read("/proc/cpuinfo").splitlines():
-            if line.lower().startswith(("model name", "hardware", "model\t")):
-                model = line.split(":", 1)[1].strip()
-                break
+            low = line.lower()
+            if low.startswith(("model name", "hardware", "model\t")):
+                val = line.split(":", 1)[1].strip()
+                if val and not val.isdigit():                  # x86: „model : 207“ ist nur eine Nummer, der Name steht in „model name“
+                    model = val
+                    break
         osn = ""
         for line in _read("/etc/os-release").splitlines():
             if line.startswith("PRETTY_NAME="):
@@ -852,14 +887,9 @@ def battery_uw(p):
     return v * i / 1e6 if v and i else None
 
 
-PLUG_PROBES = (("/rpc/Switch.GetStatus?id=0", lambda j: j["apower"], lambda j: (j.get("voltage"), j.get("freq"))),                    # Shelly Gen2/3
-               ("/status", lambda j: j["meters"][0]["power"], lambda j: (None, None)),                                              # Shelly Gen1 (meldet keine Spannung)
-               ("/cm?cmnd=Status%208", lambda j: j["StatusSNS"]["ENERGY"]["Power"], lambda j: (j["StatusSNS"]["ENERGY"].get("Voltage"), j["StatusSNS"]["ENERGY"].get("Frequency"))))     # Tasmota
-_PLUG_TL = threading.local()                        # Spannung (V) und Frequenz (Hz) der letzten Abfrage dieses Threads, wenn die Steckdose sie meldet
-
-
-def plug_aux():
-    return getattr(_PLUG_TL, "aux", None) or {"v": None, "hz": None}
+PLUG_PROBES = (("/rpc/Switch.GetStatus?id=0", lambda j: j["apower"]),                    # Shelly Gen2/3
+               ("/status", lambda j: j["meters"][0]["power"]),                                              # Shelly Gen1
+               ("/cm?cmnd=Status%208", lambda j: j["StatusSNS"]["ENERGY"]["Power"]))     # Tasmota
 
 
 def _plug_get(url, path, user, pw, timeout=2):
@@ -893,24 +923,16 @@ def _plug_get(url, path, user, pw, timeout=2):
     return go({"Authorization": auth})
 
 
-def plug_watts(url, first, user="", pw="", quick=False):
-    """-> (Watt oder None, Nummer der passenden Abfrage, Fehler: "auth" = Passwort nötig oder falsch)
-    quick: nur die schon bekannte Abfrage und höchstens eine Sekunde warten (für den Stromnetz-Wächter, der oft fragt)."""
+def plug_watts(url, first, user="", pw=""):
+    """-> (Watt oder None, Nummer der passenden Abfrage, Fehler: "auth" = Passwort nötig oder falsch)"""
     import urllib.error
     order = [first] + [i for i in range(len(PLUG_PROBES)) if i != first] if first is not None else list(range(len(PLUG_PROBES)))
-    if quick and first is not None:
-        order = [first]
     auth_err = False
     for i in order:
-        path, pick, aux = PLUG_PROBES[i]
+        path, pick = PLUG_PROBES[i]
         try:
-            j = _plug_get(url, path, user, pw, 1 if quick else 2)
+            j = _plug_get(url, path, user, pw, 2)
             w = float(pick(j))
-            try:
-                v, hz = aux(j)
-                _PLUG_TL.aux = {"v": float(v) if v is not None else None, "hz": float(hz) if hz is not None else None}
-            except (KeyError, TypeError, ValueError):
-                _PLUG_TL.aux = {"v": None, "hz": None}
             return w, i, None
         except urllib.error.HTTPError as e:
             auth_err |= e.code == 401
@@ -1132,9 +1154,6 @@ class PowerMeter(threading.Thread):
                 now = time.time()
                 dt, self.t_last = min(now - self.t_last, 60), now
                 r = self.measure(cpu, ec)
-                if (ec["plug_url"] or GRID.last_seen) and grid_cfg()["mode"] == "off":          # ist der Wächter an, fragt er die Steckdose selbst (viel öfter)
-                    a = plug_aux()
-                    GRID.feed(a["v"] if self.plug_state == "ok" else None, a["hz"] if self.plug_state == "ok" else None, self.plug_state == "ok", bool(ec["plug_url"]))
                 if r is None:
                     continue
                 w, kind, source, full = r
@@ -1148,1251 +1167,10 @@ class PowerMeter(threading.Thread):
                 audit("system", f"Strom-Messung: {type(e).__name__}: {e}")
 
 
-# Datei: py/stromnetz.py
-# Stromnetz-Wächter: erkennt Ausfälle, Spannungseinbrüche und Schwankungen am Netz (Messung per Steckdose)
-# und fährt den Server bei Bedarf geordnet herunter.
+# Datei: py/stromverlauf.py
+# Stromverbrauch: Verlauf, Zusammenfassung, Öko-Modus, Warnungen der Startseite und Messwerte.
 
-# ---------------------------------------------------------------- Stromnetz-Wächter
-GRID_SENS = {"ruhig": (190.0, 6, 14), "normal": (200.0, 4, 10), "empfindlich": (207.0, 3, 7)}     # Spannung (V), ab wie vielen Störungen warnen, ab wie vielen herunterfahren
-GRID_WINDOW = 600                                                                                # so viele Sekunden zählen Störungen
-GRID_PAT_MAX = 12
-PUSH_ALIVE = 5.0                                                                                  # so lange gilt das Shelly-Skript als „lebt“ (es meldet sich mindestens alle 2 Sekunden)
-GRID_TRAINING = {"text": "Geprüft mit 300 simulierten Netzstörungen nach den Klassen von EN 50160, IEEE 1159 und ENTSO-E und mit 72 Stunden simuliertem Normalbetrieb: 97 % der Vorboten erkannt, im Mittel 33 Sekunden vor dem Ausfall, keine Fehlalarme. Am schwächsten ist der Frequenzabfall (87 %, nur wenige Sekunden Vorlauf). Ein Ausfall ganz ohne Vorbote wird nie erkannt. Das ist eine Simulation, keine Garantie; die Werte lernt der Wächter bei dir weiter."}                                                                      # Ergebnis des Vortrainings mit simulierten Netzstörungen (wird nach dem Training eingetragen)
-GRID_HI = {"ruhig": 260.0, "normal": 253.0, "empfindlich": 250.0}                                # Obergrenze der Spannung (EN 50160 erlaubt +10 %, das sind 253 Volt)
-def classify_event(ref, direction, amp, dur, ramp):
-    """Ordnet eine Störung nach den Klassen der Normen ein (IEEE 1159 / EN 50160, Restspannung und Dauer) und schätzt die Gefahr: 0 harmlos, 1 beobachten, 2 gefährlich.
-    -> (Name, Gefahr)"""
-    word = "kurzer" if dur < 3 else "vorübergehender" if dur < 60 else "dauerhafter"
-    if direction == "down":
-        res = max(0.0, 1 - amp / max(ref, 1.0))                  # Restspannung in Prozent der normalen Spannung
-        if ramp:
-            return ("stetiges Absinken (bis " + str(int(round(res * 100))) + " % Restspannung)", 2 if res < 0.85 else 1 if res < 0.93 else 0)
-        if res < 0.1:
-            return (word + " Ausfall (Unterbrechung)", 2)
-        if res < 0.4:
-            return (word + " tiefer Einbruch (unter 40 % Restspannung)", 2)
-        if res < 0.7:
-            return (word + " mittlerer Einbruch (40 bis 70 %)", 1 if dur < 3 else 2)
-        if res < 0.9:
-            return (word + " flacher Einbruch (70 bis 90 %)" + (", typisch: ein Gerät läuft an" if dur < 10 else ""), 0 if dur < 60 else 1)
-        return (word + " kleine Schwankung (über 90 %)", 0)
-    res = 1 + amp / max(ref, 1.0)
-    if ramp:
-        return ("stetiges Ansteigen (bis " + str(int(round(res * 100))) + " %)", 2 if res > 1.1 else 1 if res > 1.05 else 0)
-    if res > 1.1:
-        return (word + " Überspannung (Swell, über 110 %)", 2 if dur >= 3 else 1)
-    return (word + " Spannungsspitze (bis " + str(int(round(res * 100))) + " %)", 0 if res < 1.06 else 1)
-
-
-GRID_TUNE = {"tr_min": 0.15, "tr_crit": 0.8, "hz_tr_min": 0.01, "hz_tr_crit": 0.04, "horizon": 10, "noise_k": 4.0, "persist": 0.5, "depth": 0.95}      # Stellschrauben der Früherkennung (siehe Vortraining)
-GRID_RATES = {"4hz": 0.25, "1s": 1.0, "adaptiv": 5.0}                                            # Abfrage-Takt der Steckdose in Sekunden (adaptiv: 5 s, bei Verdacht 1 s)
-NUT_RE = re.compile(r"[A-Za-z0-9_.@:-]{1,64}")
-GRID_MIN_UPTIME = 600                                                                            # in den ersten 10 Minuten nach dem Start wird nie automatisch heruntergefahren
-
-
-def grid_cfg():
-    with cfg_lock:
-        g = CFG.get("grid") or {}
-    sens = g.get("sens") if g.get("sens") in GRID_SENS else "normal"
-    try:
-        grace = max(1, min(300, int(g.get("grace", 3))))
-    except (TypeError, ValueError):
-        grace = 3
-    nut = g.get("nut") if isinstance(g.get("nut"), str) and NUT_RE.fullmatch(g.get("nut") or "") else ""
-    return {"mode": g.get("mode") if g.get("mode") in ("off", "warn", "shutdown") else "off", "sens": sens, "usv": bool(g.get("usv")), "grace": grace,
-            "last_trip": g.get("last_trip"), "safe_write": bool(g.get("safe_write")), "rate": g.get("rate") if g.get("rate") in GRID_RATES else "4hz", "nut": nut, "fast": g.get("fast") is not False,
-            "source": "push" if g.get("source") == "push" else "poll", "push_token": str(g.get("push_token") or "")}
-
-
-def _uptime():
-    try:
-        return float(_read("/proc/uptime").split()[0])
-    except (ValueError, IndexError):
-        return 0.0
-
-
-def grid_reread(n=3):
-    """Befragt die Steckdose n-mal kurz hintereinander neu. -> [(Volt, Hertz, antwortet?)]"""
-    ec = eco_cfg()
-    out = []
-    for i in range(n):
-        if i:
-            time.sleep(0.3)
-        if not ec["plug_url"]:
-            out.append((None, None, False))
-            continue
-        w, idx, err = plug_watts(ec["plug_url"], METER.plug_idx if METER else None, ec.get("plug_user", ""), ec.get("plug_pass", ""), quick=True)
-        a = plug_aux()
-        out.append((a["v"], a["hz"], True) if w is not None else (None, None, False))
-    return out
-
-
-def _sysrq(ch):
-    try:
-        with open("/proc/sysrq-trigger", "w") as f:
-            f.write(ch)
-        return True
-    except OSError:
-        return False
-
-
-def grid_gateway_up():
-    """Antwortet der Router (Standard-Gateway) noch? Fällt bei einem Stromausfall im Haus meist gleichzeitig mit der Steckdose aus."""
-    gw = ""
-    for ln in _read("/proc/net/route").splitlines()[1:]:
-        f = ln.split()
-        if len(f) > 2 and f[1] == "00000000" and f[2] != "00000000":
-            try:
-                gw = ".".join(str(int(f[2][i:i + 2], 16)) for i in (6, 4, 2, 0))
-            except ValueError:
-                pass
-            break
-    if not gw:
-        return False
-    return run(["ping", "-c", "1", "-W", "1", gw], timeout=5)[0] == 0
-
-
-def grid_presync():
-    """Schon beim Start des Countdowns alles Zwischengespeicherte auf die Platten schreiben, damit am Ende weniger zu tun ist."""
-    run(["sync"], timeout=120)
-
-
-def grid_poweroff(reason):
-    """Fährt den Server schnell und datensicher herunter. 1) Alles auf die Platten schreiben. 2) Normal herunterfahren: Dienste (zum Beispiel der Minecraft-Server)
-    speichern und beenden sich sauber. 3) Dauert das länger als 25 Sekunden, werden alle Platten sofort auf „nur lesen“ gestellt (dann kann der Strom jederzeit weg,
-    ohne dass Daten kaputtgehen) und der Server wird erzwungen ausgeschaltet."""
-    audit("system", f"Stromnetz-Wächter fährt den Server herunter: {reason}")
-    run(["sync"], timeout=60)
-    rc, out, err = run(["systemctl", "--no-block", "poweroff"], timeout=20)
-    if rc != 0:
-        audit("system", f"Herunterfahren über systemd klappt nicht ({(err or out).strip()[-120:]}). Ich gehe direkt zum harten, aber datensicheren Weg.")
-    else:
-        for _ in range(25):                                          # bis zu 25 Sekunden auf das saubere Herunterfahren warten
-            time.sleep(1)
-    audit("system", "Stromnetz-Wächter: Herunterfahren dauert zu lange, ich sichere die Platten und erzwinge es")
-    run(["sync"], timeout=30)
-    _sysrq("s")
-    _sysrq("u")                                                      # alle Platten auf „nur lesen“: ab jetzt ist ein Stromausfall ungefährlich
-    run(["systemctl", "--force", "--no-block", "poweroff"], timeout=20)
-    time.sleep(5)
-    _sysrq("o")
-
-
-WB_FILES = {"dirty_writeback_centisecs": "100", "dirty_expire_centisecs": "300"}      # Zwischengespeichertes wird nach 1 s geprüft und nach spätestens 3 s geschrieben (Standard: 5 s / 30 s)
-
-
-def grid_writeback(on):
-    """„Daten schneller sichern“: Linux schreibt Zwischengespeichertes viel früher auf die Platte. Bei einem plötzlichen Stromausfall gehen so höchstens die
-    letzten Sekunden verloren statt einer halben Minute. Die alten Werte werden gemerkt und beim Ausschalten wiederhergestellt."""
-    with cfg_lock:
-        g = dict(CFG.get("grid") or {})
-        old = dict(g.get("wb_old") or {})
-    if on:
-        for k, val in WB_FILES.items():
-            p = "/proc/sys/vm/" + k
-            cur = _read(p).strip()
-            if k not in old and cur and cur != val:
-                old[k] = cur
-            _sysw(p, val)
-    else:
-        for k, val in old.items():
-            _sysw("/proc/sys/vm/" + k, val)
-        old = {}
-    with cfg_lock:
-        CFG["grid"] = dict(CFG.get("grid") or {}, wb_old=old)
-        save_config()
-
-
-class GridGuard:
-    """Beobachtet Spannung, Frequenz und Aussetzer der smarten Steckdose und fährt den Server herunter, BEVOR das Netz ganz ausfällt.
-    Wichtig: Ein plötzlicher Ausfall lässt sich ohne Notstrom nicht vorhersagen. Erkannt werden die Vorboten: Spannungseinbruch, starkes Flackern,
-    falsche Frequenz und (mit Notstrom-Modus) das Verschwinden der Steckdose."""
-
-    def __init__(self, shutdown_fn=None, now_fn=time.time, uptime_fn=_uptime, reread_fn=None, gateway_fn=None):
-        self.lock = threading.RLock()
-        self.reread = reread_fn or grid_reread
-        self.presync = grid_presync
-        self.gateway = gateway_fn or grid_gateway_up
-        self.plug_warned = False
-        self.noise_ref = None                                 # gelernte „normale“ Unruhe der Spannung (Volt)
-        self.last_trend = 0.0
-        self.last_early = 0.0
-        self.fast_until = 0.0                                 # bis dahin wird die Steckdose jede Sekunde statt alle 5 Sekunden befragt
-        self.last_presync = 0.0
-        self.shutdown_fn, self.now, self.uptime = shutdown_fn or grid_poweroff, now_fn, uptime_fn
-        self.samples = collections.deque(maxlen=400)          # (Zeit, Volt, Hertz)
-        self.events = collections.deque(maxlen=400)           # (Zeit, Art)
-        self.log = collections.deque(maxlen=30)               # (Zeit, Text) für die Anzeige
-        self.base = None
-        self.down_since = None
-        self.countdown = None                                 # {"at", "reason", "dry"} solange heruntergefahren werden soll
-        self.snooze_until = 0.0
-        self.last_v = self.last_hz = None
-        self.last_seen = 0.0
-        self.calm_since = None
-        self.warned = ""
-        self.learn_path = None                                # wird beim ersten Speichern/Laden aus DATA gebildet
-        self.lv, self.lvar, self.ln = [None] * 24, [None] * 24, [0] * 24      # pro Uhrzeit (0 bis 23 Uhr): normale Spannung, Streuung, Anzahl der Messwerte
-        self.lh, self.lhvar, self.lhn = [None] * 24, [None] * 24, [0] * 24    # pro Uhrzeit: normale Netzfrequenz und ihre Streuung
-        self.pats = []                                        # erkannte Muster (wiederkehrende Störungen): gelernt, mit Häufigkeit, Uhrzeiten und Gefahr
-        self.ep = None                                        # die gerade laufende Störung
-        self.ep_end_t = 0.0
-        self.pat_hit = None                                   # {"pat", "strong"}: die laufende Störung ähnelt einem gefährlichen Muster
-        self.rate = [0.0] * 24                                # pro Uhrzeit: wie viele Störungen in 10 Minuten bei dir normal sind
-        self.ev_win = [0.0, 0]                                # [Beginn, Anzahl] des laufenden 10-Minuten-Fensters
-        self.tn = [None] * 24                                 # pro Uhrzeit: wie stark die Spannung sich bei dir von selbst „neigt“ (Rauschen des Trends)
-        self.fp = 0.0                                         # Fehlalarm-Korrektur in Volt: wächst, wenn du einen Alarm abbrichst
-        self.learn_sec = 0
-        self.learn_saved = 0.0
-        self.ups = None                                       # {"status", "t"} der USV (über NUT)
-        self.ups_bad = 0
-        self.hist = collections.deque(maxlen=140)             # alle 5 Sekunden ein Punkt: [Zeit, Volt, Hertz] für die Anzeige
-        self._hb = None
-        self.obs_min, self.bad_min = set(), set()             # Minuten mit Messung / Minuten mit Störung (24 Stunden): Stabilität in Prozent
-        self.last_ev = None                                   # (Zeit, Art) der letzten Störung
-        self.poll_fail = 0
-        self.last_fast_check = 0.0
-        self._gw = (0.0, True)
-        self._last_summary = None
-        self.push_recent = collections.deque(maxlen=4)        # die letzten Pakete des Shelly-Skripts: (Ankunft, Volt, Hertz)
-        self.push_chg_hz = 0.0                                # wie oft pro Sekunde die Steckdose einen NEUEN Messwert liefert (nicht nur wiederholt)
-        self._last_pv = None
-        self._last_chg = 0.0
-        self.last_push = 0.0                                  # wann das Shelly-Skript zuletzt Daten geschickt hat
-        self.push_n = 0
-        self.push_hz = 0.0
-        self._load_learn()                                    # zuletzt, damit nichts davon wieder überschrieben wird
-        self.poll_ms = 0
-
-    def _hist_add(self, now, v, hz):
-        """Die Messwerte der letzten Minuten in 5-Sekunden-Schritten für die Kurve auf der Startseite."""
-        tb = int(now // 5) * 5
-        b = self._hb
-        if b is not None and b[0] != tb:
-            self.hist.append([b[0], round(b[1] / b[2], 1), round(b[3] / b[4], 2) if b[4] else None])
-            b = self._hb = None
-        if b is None:
-            b = self._hb = [tb, 0.0, 0, 0.0, 0]
-        b[1] += v
-        b[2] += 1
-        if hz is not None:
-            b[3] += hz
-            b[4] += 1
-
-    def stability(self):
-        """Wie viel Prozent der letzten 24 Stunden war das Netz ruhig? None, solange noch zu wenig gemessen wurde."""
-        cut = int(self.now() // 60) - 1440
-        if len(self.obs_min) > 1500:
-            self.obs_min = {m for m in self.obs_min if m > cut}
-            self.bad_min = {m for m in self.bad_min if m > cut}
-        obs = [m for m in self.obs_min if m > cut]
-        if len(obs) < 10:
-            return None, len(obs), 0
-        bad = len([m for m in self.bad_min if m > cut and m in self.obs_min])
-        return int(round(100 * (1 - bad / len(obs)))), len(obs), bad
-
-    def _lpath(self):
-        return os.path.join(DATA, "grid_learn.json")
-
-    def _load_learn(self):
-        try:
-            with open(self._lpath()) as f:
-                j = json.load(f)
-            if all(isinstance(j.get(k), list) and len(j[k]) == 24 for k in ("v", "var", "n")):
-                self.lv, self.lvar, self.ln = j["v"], j["var"], [int(x) for x in j["n"]]
-                self.fp = max(0.0, min(30.0, float(j.get("fp", 0.0))))
-                if isinstance(j.get("pat"), list):
-                    self.pats = [x for x in j["pat"] if isinstance(x, dict) and x.get("dir") in ("down", "up") and isinstance(x.get("hours"), list) and len(x["hours"]) == 24][:GRID_PAT_MAX]
-                for key, attr in (("lh", "lh"), ("lhvar", "lhvar"), ("rate", "rate"), ("tn", "tn")):
-                    if isinstance(j.get(key), list) and len(j[key]) == 24:
-                        setattr(self, attr, j[key])
-                if isinstance(j.get("lhn"), list) and len(j["lhn"]) == 24:
-                    self.lhn = [int(x) for x in j["lhn"]]
-                cut = int(self.now() // 60) - 1440
-                self.obs_min = {int(m) for m in (j.get("obs") or []) if int(m) > cut}
-                self.bad_min = {int(m) for m in (j.get("bad") or []) if int(m) > cut}
-                le = j.get("last_ev")
-                self.last_ev = (float(le[0]), str(le[1])) if isinstance(le, list) and len(le) == 2 else None
-                known = [x for x in self.lv if isinstance(x, (int, float))]
-                if known:
-                    self.base = sum(known) / len(known)
-        except (OSError, ValueError, TypeError):
-            pass
-
-    def save_learn(self):
-        try:
-            tmp = self._lpath() + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"pat": self.pats, "v": self.lv, "var": self.lvar, "n": self.ln, "lh": self.lh, "lhvar": self.lhvar, "lhn": self.lhn, "rate": self.rate, "tn": self.tn, "fp": round(self.fp, 2), "obs": sorted(self.obs_min), "bad": sorted(self.bad_min), "last_ev": list(self.last_ev) if self.last_ev else None}, f)
-            os.replace(tmp, self._lpath())
-        except OSError:
-            pass
-        self.learn_saved = self.now()
-
-    def _hour(self):
-        return time.localtime(self.now()).tm_hour
-
-    def _ready(self, h=None):
-        return self.ln[self._hour() if h is None else h] >= 300 and self.lv[self._hour() if h is None else h] is not None
-
-    def _ref(self):
-        """Die normale Spannung zu dieser Uhrzeit (gelernt), solange noch nichts gelernt ist die langsam mitlaufende Grundspannung."""
-        h = self._hour()
-        return self.lv[h] if self._ready(h) else (self.base or 230.0)
-
-    def _sigma(self):
-        """Wie stark die Spannung zu dieser Uhrzeit normalerweise schwankt (Volt)."""
-        h = self._hour()
-        if self._ready(h) and self.lvar[h] is not None:
-            return min(6.0, max(0.4, self.lvar[h] ** 0.5))
-        return 1.5
-
-    def _learn(self, v, hz=None):
-        """Einmal pro Sekunde, nur bei ruhigem Netz: normale Spannung, Frequenz und Streuung dieser Uhrzeit lernen. Fehlalarm-Korrektur klingt langsam ab."""
-        now = self.now()
-        if int(now) == self.learn_sec:
-            return
-        self.learn_sec = int(now)
-        self.fp = max(0.0, self.fp - 0.5 / 3600)
-        if now - self.ev_win[0] >= 600:                       # alle 10 Minuten: wie viele Störungen waren es in dieser Uhrzeit?
-            if self.ev_win[0]:
-                hh = self._hour()
-                self.rate[hh] = min(20.0, (self.rate[hh] or 0.0) + 0.1 * (self.ev_win[1] - (self.rate[hh] or 0.0)))
-            self.ev_win = [now, 0]
-        if any(now - ts <= 10 for ts, _ in self.events):
-            return
-        h = self._hour()
-        tr = self.trend()
-        if tr is not None:                                    # wie stark „neigt“ sich die Spannung bei dir im Ruhezustand von selbst?
-            self.tn[h] = abs(tr) if self.tn[h] is None else self.tn[h] + 0.02 * (abs(tr) - self.tn[h])
-        if hz is not None and 49.5 <= hz <= 50.5:
-            nh = self.lhn[h]
-            ah = max(0.002, 1.0 / (nh + 1))
-            if self.lh[h] is None:
-                self.lh[h], self.lhvar[h] = hz, 0.0
-            else:
-                dh = hz - self.lh[h]
-                self.lh[h] += ah * dh
-                self.lhvar[h] = (1 - ah) * (self.lhvar[h] or 0.0) + ah * dh * dh
-            self.lhn[h] = nh + 1
-        if self.lv[h] is not None and abs(v - self.lv[h]) > 0.08 * self.lv[h]:
-            return
-        n = self.ln[h]
-        a = max(0.002, 1.0 / (n + 1))
-        if self.lv[h] is None:
-            self.lv[h], self.lvar[h] = v, 0.0
-        else:
-            d = v - self.lv[h]
-            self.lv[h] += a * d
-            self.lvar[h] = (1 - a) * (self.lvar[h] or 0.0) + a * d * d
-        self.ln[h] = n + 1
-        if now - self.learn_saved > 600:
-            self.save_learn()
-
-    def _episode(self, now, v):
-        """Verfolgt eine Störung von Anfang bis Ende (Spannung weicht deutlich vom Normalwert ab). Am Ende wird sie als Muster eingeordnet und gemerkt."""
-        ref, sg = self._ref(), self._sigma()
-        dv = v - ref
-        dev = abs(dv) > max(4 * sg, 4.0)
-        ep = self.ep
-        if ep is None:
-            if dev:
-                self.ep = {"t0": now, "last": now, "ext": dv, "te": now, "ref": ref}
-            return
-        if abs(dv) > abs(ep["ext"]):
-            ep["ext"], ep["te"] = dv, now
-        if dev:
-            ep["last"] = now
-        elif now - ep["last"] >= 5.0 or now - ep["t0"] > 600:
-            self._episode_end(now)
-
-    def _match(self, direction, A, D, ramp):
-        import math
-        best, bd = None, 1.0
-        for p in self.pats:
-            if p["dir"] != direction or bool(p.get("ramp")) != ramp:
-                continue
-            d = abs(math.log(A / max(p["A"], 0.1))) / 0.45 + abs(math.log(max(D, 1.0) / max(p["D"], 1.0))) / 0.9
-            if d < bd:
-                best, bd = p, d
-        return best
-
-    def _episode_end(self, now, bad=False):
-        ep, self.ep = self.ep, None
-        self.ep_end_t = now
-        if not ep:
-            return None
-        A = abs(ep["ext"])
-        if A < 5.0:
-            return None                                       # zu klein, um ein Muster zu sein
-        D = max(1.0, ep["last"] - ep["t0"])
-        direction = "down" if ep["ext"] < 0 else "up"
-        ramp = D >= 20 and (ep["te"] - ep["t0"]) >= 0.7 * D
-        pat = self._match(direction, A, D, ramp)
-        h = time.localtime(ep["t0"]).tm_hour
-        if pat is None:
-            if len(self.pats) >= GRID_PAT_MAX:                # voll: das seltenste, ungefährliche Muster geht
-                cand = sorted((x for x in self.pats if not x.get("bad")), key=lambda x: x["n"])
-                if not cand:
-                    return None
-                self.pats.remove(cand[0])
-            pat = {"dir": direction, "A": A, "D": D, "ramp": ramp, "n": 0, "bad": 0, "hours": [0] * 24, "last": None, "ints": []}
-            self.pats.append(pat)
-        pat["A"] = (pat["A"] * pat["n"] + A) / (pat["n"] + 1)
-        pat["D"] = (pat["D"] * pat["n"] + D) / (pat["n"] + 1)
-        pat["n"] += 1
-        pat["hours"][h] += 1
-        if pat["last"]:
-            pat["ints"] = (pat["ints"] + [int(ep["t0"] - pat["last"])])[-8:]
-        pat["last"] = ep["t0"]
-        pat["wins"] = (pat.get("wins") or [])[-7:] + [[ep["t0"] - 2, now]]
-        if bad:
-            pat["bad"] += 1
-        pat["name"], pat["dg"] = classify_event(ep["ref"], direction, pat["A"], pat["D"], ramp)
-        if pat["n"] >= 3 and not pat["bad"] and pat["dg"] == 0:
-            for a, b in pat["wins"]:                          # bekanntes, harmloses Muster (zum Beispiel ein Gerät, das immer wieder anläuft): zählt nicht als Störung, auch rückwirkend
-                self._forget(a, b)
-        if bad or pat["n"] in (1, 3) or pat["n"] % 5 == 0:
-            self.save_learn()
-        return pat
-
-    def _forget(self, t_a, t_b):
-        keep = [(t, k) for t, k in self.events if not t_a <= t <= t_b]
-        self.events.clear()
-        self.events.extend(keep)
-        left = {int(t // 60) for t, _ in keep}
-        for m in range(int(t_a // 60), int(t_b // 60) + 1):
-            if m not in left:
-                self.bad_min.discard(m)
-
-    def _mark_trip(self):
-        """Eine Abschaltung wurde ausgelöst: Das Muster der laufenden Störung wird als gefährlich gemerkt und sofort gespeichert (der Server fährt gleich herunter)."""
-        if self.ep:
-            self._episode_end(self.now(), bad=True)
-        self.save_learn()
-
-    def _pattern_hit(self):
-        """Ähnelt die laufende Störung einem Muster, nach dem schon einmal abgeschaltet wurde? -> (Muster, stark?) oder None"""
-        ep = self.ep
-        if not ep:
-            return None
-        now = self.now()
-        A_so, el = abs(ep["ext"]), now - ep["t0"]
-        direction = "down" if ep["ext"] < 0 else "up"
-        best = None
-        for p in self.pats:
-            if p.get("bad") and p["dir"] == direction and A_so >= 0.5 * p["A"] and el >= 0.5 * p["D"] and (best is None or p["bad"] > best["bad"]):
-                best = p
-        if not best:
-            return None
-        return best, best["bad"] >= 2 and A_so >= 0.5 * best["A"]
-
-    def _pat_view(self):
-        out = []
-        for p in sorted(self.pats, key=lambda x: (-(x.get("bad") or 0), -x["n"]))[:6]:
-            hrs = sorted(range(24), key=lambda i: -p["hours"][i])[:2]
-            hrs = [h for h in hrs if p["hours"][h]]
-            ints = sorted(p.get("ints") or [])
-            out.append({"name": p.get("name", "Störung"), "dir": p["dir"], "A": round(p["A"], 1), "D": round(p["D"], 1), "n": p["n"], "bad": p.get("bad", 0), "hours": sorted(hrs),
-                        "every": ints[len(ints) // 2] if len(ints) >= 2 else None, "last": int(p["last"]) if p.get("last") else None,
-                        "state": "gefährlich" if p.get("bad") else "harmlos" if (p["n"] >= 3 and p.get("dg", 1) == 0) else "beobachten"})
-        return out
-
-    def reset_learn(self):
-        """Alles Gelernte vergessen (zum Beispiel nach einem Umzug oder einer neuen Steckdose): normale Spannung und Frequenz, Muster, Stabilität, Verlauf."""
-        with self.lock:
-            self.lv, self.lvar, self.ln = [None] * 24, [None] * 24, [0] * 24
-            self.lh, self.lhvar, self.lhn = [None] * 24, [None] * 24, [0] * 24
-            self.rate, self.tn = [0.0] * 24, [None] * 24
-            self.pats, self.ep, self.pat_hit = [], None, None
-            self.fp, self.base, self.noise_ref = 0.0, None, None
-            self.obs_min, self.bad_min, self.last_ev = set(), set(), None
-            self.events.clear()
-            self.samples.clear()
-            self.hist.clear()
-            self._hb = None
-            self.ev_win = [0.0, 0]
-            self.warned, self.last_trend = "", 0.0
-            self._last_summary = None
-            try:
-                os.remove(self._lpath())
-            except OSError:
-                pass
-            with cfg_lock:
-                g = dict(CFG.get("grid") or {})
-                g.pop("last_trip", None)
-                CFG["grid"] = g
-                save_config()
-
-    def _hz_ready(self, h=None):
-        h = self._hour() if h is None else h
-        return self.lhn[h] >= 300 and self.lh[h] is not None
-
-    def _hz_ref(self):
-        h = self._hour()
-        return self.lh[h] if self._hz_ready(h) else 50.0
-
-    def _hz_sigma(self):
-        h = self._hour()
-        if self._hz_ready(h) and self.lhvar[h] is not None:
-            return min(0.1, max(0.01, self.lhvar[h] ** 0.5))
-        return 0.03
-
-    def _thr(self, cfg):
-        """(Warnschwelle, Abschaltschwelle) in Störungen pro 10 Minuten. Wer ein bewegtes Netz hat, bekommt höhere Schwellen als jemand mit einem ruhigen."""
-        r = self.rate[self._hour()] or 0.0
-        return GRID_SENS[cfg["sens"]][1] + int(round(r)), GRID_SENS[cfg["sens"]][2] + int(round(1.5 * r))
-
-    def _tr_min(self):
-        """Ab welcher Steigung (Volt pro Sekunde) gilt ein Trend als echt? Mindestens 0,15, bei einem Netz mit viel Eigenbewegung entsprechend mehr."""
-        tn = self.tn[self._hour()] or 0.0
-        return max(GRID_TUNE["tr_min"], GRID_TUNE["noise_k"] * tn)
-
-    def _fast_bad(self, v, hz):
-        """Ist dieser eine Messwert so schlimm, dass sofort gehandelt werden muss? Gibt den Grund zurück. Die Grenzen richten sich nach dem, was bei dir normal ist."""
-        ref, sg = self._ref(), self._sigma()
-        if v is not None and v < ref - max(40.0 + self.fp, 10 * sg):
-            return f"Schwerer Spannungseinbruch ({v:.0f} Volt, normal sind bei dir {ref:.0f})"
-        if v is not None and v > ref + max(35.0 + self.fp, 10 * sg):
-            return f"Schwere Überspannung ({v:.0f} Volt, normal sind bei dir {ref:.0f})"
-        if hz is not None and not 48.8 <= hz <= 51.2:
-            return f"Die Netzfrequenz ist weit daneben ({hz:.2f} Hertz)"
-        return ""
-
-    def _tick_fast(self):
-        with self.lock:
-            self._fast(grid_cfg())
-
-    def _tick(self):
-        """Prüft nach dem Ablauf des Mini-Countdowns sofort, ob heruntergefahren werden muss (ohne auf den nächsten Messwert zu warten)."""
-        with self.lock:
-            if self.countdown:
-                self._step(grid_cfg())
-
-    def _fast(self, cfg):
-        """Schnellpfad: Ein einziger schwerer Messwert reicht, wenn er sofort noch einmal bestätigt wird (eine frische Abfrage, ein paar Millisekunden). So geht
-        es innerhalb von etwa einer Sekunde nach dem ersten Messwert los, der es zeigt, statt nach 2 bis 3 Sekunden."""
-        now = self.now()
-        if not cfg["fast"] or cfg["mode"] != "shutdown" or self.countdown or now < self.snooze_until or self.uptime() < GRID_MIN_UPTIME:
-            return
-        why = self._fast_bad(self.last_v, self.last_hz)
-        if not why:
-            return
-        confirmed = False
-        if self.push_age() < PUSH_ALIVE and self.push_recent:
-            b = self.push_recent[-1]
-            a = self.push_recent[-2] if len(self.push_recent) >= 2 else None
-            if a and self._fast_bad(a[1], a[2]) and self._fast_bad(b[1], b[2]) and 0.08 <= b[0] - a[0] < 2.5:
-                confirmed = True                                        # zwei schwere Pakete hintereinander: das erste ist schon die Bestätigung, ohne Abfrage
-            elif now - b[0] < 0.2:
-                tm0 = threading.Timer(0.25, self._tick_fast)            # ein einzelnes schweres Paket: ein zweites kommt nur, wenn sich der Wert ändert. Darum nach 0,2 s selbst nachmessen
-                tm0.daemon = True
-                tm0.start()
-                return
-        if not confirmed:
-            if now - self.last_fast_check < 1.0:                         # höchstens einmal pro Sekunde nachmessen
-                return
-            self.last_fast_check = now
-            reads = self._reads(1)
-            if self.countdown or self.now() < self.snooze_until:        # währenddessen hat sich etwas getan
-                return
-            v2, h2, ok = reads[0] if reads else (None, None, False)
-            if not ok or not self._fast_bad(v2, h2):
-                self._note(why + ", aber die sofortige Kontrollmessung bestätigt es nicht.")
-                return
-        self._mark_trip()
-        self.countdown = {"at": now + 0.2, "reason": why + " (Sofort-Auslösung)", "dry": False}
-        tm = threading.Timer(0.25, self._tick)                           # nicht erst auf das nächste Paket warten
-        tm.daemon = True
-        tm.start()
-        self.calm_since = None
-        threading.Thread(target=self.presync, daemon=True).start()
-        self._note(f"{why}. Sofort-Auslösung: Der Server fährt sofort herunter.")
-        notify("grid", f"⚡ {why}. Der Server fährt sofort herunter.", key="grid-fast")
-
-    def _note(self, text):
-        self.log.append((self.now(), text))
-
-    def _reads(self, n):
-        """Frische Messungen holen. Währenddessen wird die Sperre freigegeben, damit die Anzeige und das Abbrechen nie auf das Netzwerk warten müssen."""
-        try:
-            st = self.lock._release_save()
-        except (AttributeError, RuntimeError):
-            return self.reread(n)
-        try:
-            return self.reread(n)
-        finally:
-            self.lock._acquire_restore(st)
-
-    def _gateway_up(self):
-        """Router erreichbar? Das Ergebnis gilt 5 Sekunden (ein Ping dauert bis zu einer Sekunde)."""
-        t = self.now()
-        if t - self._gw[0] > 5:
-            try:
-                st = self.lock._release_save()
-            except (AttributeError, RuntimeError):
-                st = None
-            try:
-                val = bool(self.gateway())
-            finally:
-                if st is not None:
-                    self.lock._acquire_restore(st)
-            self._gw = (t, val)
-        return self._gw[1]
-
-    def _ev(self, kind):
-        t = self.now()
-        if kind == "abweichung" and any(k == kind and t - ts < 2.0 for ts, k in self.events):
-            return
-        for ts, k in reversed(self.events):                   # pro Art höchstens eine Störung pro Sekunde (sonst zählt ein schneller Takt alles mehrfach)
-            if k == kind:
-                if t - ts < (5.0 if kind in ("einbruch", "frequenz", "frequenz-sinkt", "frequenz-steigt", "ueberspannung") else 1.0):          # ein anhaltender Einbruch zählt alle 5 Sekunden einmal
-                    return
-                break
-        self.events.append((t, kind))
-        self.ev_win[1] += 1
-        self.bad_min.add(int(t // 60))
-        if kind != "abweichung":
-            self.last_ev = (t, kind)
-        self.fast_until = t + 60                              # Verdacht: ab jetzt genauer hinsehen
-        if t - self.last_presync > 3:                         # und sofort (dann alle 3 Sekunden wieder) alles Zwischengespeicherte auf die Platten schreiben
-            self.last_presync = t
-            threading.Thread(target=self.presync, daemon=True).start()
-
-    @property
-    def fast(self):
-        return self.now() < self.fast_until
-
-    def _recent(self, sec, minn):
-        """Die Messwerte der letzten sec Sekunden, mindestens aber die letzten minn."""
-        t = self.now()
-        a = [x for x in self.samples if t - x[0] <= sec]
-        b = list(self.samples)[-minn:]
-        return a if len(a) >= len(b) else b
-
-    def _buckets(self, span):
-        """Pro ganzer Sekunde der letzte Messwert (die Steckdose selbst liefert ohnehin nur etwa einmal pro Sekunde einen neuen Wert)."""
-        t, out = self.now(), {}
-        for ts, v, _ in self.samples:
-            if v is not None and t - ts <= span:
-                out[int(ts)] = (ts, v)
-        return [out[k] for k in sorted(out)]
-
-    def _hz_buckets(self, span):
-        t, out = self.now(), {}
-        for ts, _, hz in self.samples:
-            if hz is not None and t - ts <= span:
-                out[int(ts)] = (ts, hz)
-        return [out[k] for k in sorted(out)]
-
-    def hz_trend(self):
-        """Steigung der Netzfrequenz in Hertz pro Sekunde. Die Frequenz ändert sich viel langsamer als die Spannung, deshalb ein längeres Fenster. None, wenn zu wenig Werte da sind."""
-        pts = self._hz_buckets(15)
-        if len(pts) < 6 or pts[-1][0] - pts[0][0] < 5:
-            return None
-        n = len(pts)
-        mt, mv = sum(t for t, _ in pts) / n, sum(v for _, v in pts) / n
-        den = sum((t - mt) ** 2 for t, _ in pts)
-        return sum((t - mt) * (v - mv) for t, v in pts) / den if den else None
-
-    def _fit2(self, pts):
-        """Parabel durch die Messpunkte (Zeit relativ zu jetzt). So erkennt man, ob ein Absinken schneller wird. -> (a, b, c, Abweichung) oder None"""
-        n = len(pts)
-        if n < 7:
-            return None
-        t0 = pts[-1][0]
-        xs = [p[0] - t0 for p in pts]
-        ys = [p[1] for p in pts]
-        S = [sum(x ** k for x in xs) for k in range(5)]
-        T = [sum((x ** k) * y for x, y in zip(xs, ys)) for k in range(3)]
-        M = [[S[0], S[1], S[2], T[0]], [S[1], S[2], S[3], T[1]], [S[2], S[3], S[4], T[2]]]
-        for i in range(3):
-            piv = max(range(i, 3), key=lambda q: abs(M[q][i]))
-            if abs(M[piv][i]) < 1e-9:
-                return None
-            M[i], M[piv] = M[piv], M[i]
-            for q in range(3):
-                if q != i:
-                    f = M[q][i] / M[i][i]
-                    M[q] = [x - f * y for x, y in zip(M[q], M[i])]
-        a, b, c = (M[i][3] / M[i][i] for i in range(3))
-        rms = (sum((a + b * x + c * x * x - y) ** 2 for x, y in zip(xs, ys)) / n) ** 0.5
-        return a, b, c, rms
-
-    def _eta_v(self, limit, down):
-        """Sekunden, bis die Spannung die Grenze erreicht (Gerade und Parabel, der vorsichtigere Wert zählt), und wie sicher das ist (0 bis 100)."""
-        tr = self.trend()
-        v = self.last_v
-        cands, conf = [], None
-        trm = self._tr_min()
-        tr4 = self.trend(4)                                                            # läuft die Bewegung JETZT noch? Nach einem Anstieg, der aufgehört hat, gibt es keine Vorhersage mehr
-        now_ok = tr4 is not None and ((down and tr4 < -trm * 0.5) or (not down and tr4 > trm * 0.5))
-        if now_ok and tr is not None and ((down and tr < -trm and v > limit) or (not down and tr > trm and v < limit)):
-            cands.append((limit - v) / tr)
-        fit = self._fit2(self._buckets(14))
-        if fit:
-            a, b, c, rms = fit
-            conf = int(max(0.0, min(100.0, 100 * (1 - rms / 1.5))))
-            if now_ok and rms <= 1.2 and ((down and c < -0.002 and b < -trm) or (not down and c > 0.002 and b > trm)):      # nur wenn die Spannung JETZT in diese Richtung läuft und die Kurve schneller wird
-                disc = b * b - 4 * c * (a - limit)
-                if disc >= 0:
-                    roots = [(-b + sg * disc ** 0.5) / (2 * c) for sg in (1, -1)]
-                    pos = [x for x in roots if x > 0.5]
-                    if pos:
-                        cands.append(min(pos))
-        cands = [e for e in cands if 0 < e < 300]
-        return (min(cands) if cands else None), conf
-
-    def forecast(self, cfg):
-        """Prognose aus Spannung UND Frequenz, nach unten wie nach oben: Wie weit ist das Netz von den Grenzen weg, und wie lange dauert es bei diesem Trend, sie zu erreichen?
-        -> {"risk": 0..100, "eta": Sekunden bis zur Grenze oder None, "what": "Spannung"/"Frequenz", "dir": "down"/"up", "conf": Sicherheit 0..100 oder None}"""
-        v_crit = GRID_SENS[cfg["sens"]][0]
-        v_hi = GRID_HI[cfg["sens"]]
-        risk, eta, what, dr, conf = 0.0, None, "", "", None
-        if self.last_v is not None and self.base:
-            risk = max(risk, min(1.0, max(0.0, (self.base - self.last_v) / max(1.0, self.base - v_crit))) * 100)
-            risk = max(risk, min(1.0, max(0.0, (self.last_v - self.base) / max(1.0, v_hi - self.base))) * 100)
-            for down, limit in ((True, v_crit), (False, v_hi)):
-                e, cf = self._eta_v(limit, down)
-                if e is not None and (eta is None or e < eta):
-                    eta, what, dr, conf = e, "Spannung", "down" if down else "up", cf
-        if self.last_hz is not None:
-            ref = self._hz_ref()
-            risk = max(risk, min(1.0, max(0.0, (ref - self.last_hz) / 1.0)) * 100, min(1.0, max(0.0, (self.last_hz - ref) / 1.0)) * 100)
-            ht = self.hz_trend()
-            if ht is not None and ht < -GRID_TUNE["hz_tr_min"] and self.last_hz > 49.0:
-                e = (self.last_hz - 49.0) / -ht
-                if e < 300 and (eta is None or e < eta):
-                    eta, what, dr, conf = e, "Frequenz", "down", None
-            if ht is not None and ht > GRID_TUNE["hz_tr_min"] and self.last_hz < 51.0:
-                e = (51.0 - self.last_hz) / ht
-                if e < 300 and (eta is None or e < eta):
-                    eta, what, dr, conf = e, "Frequenz", "up", None
-        risk = max(risk, min(100.0, self.score() / max(1, self._thr(cfg)[1]) * 100))
-        ph = self._pattern_hit()
-        if ph:
-            risk = max(risk, 85 if ph[1] else 70)
-        if eta is not None:
-            risk = max(risk, min(100.0, 100.0 * (1 - eta / 150)))                     # unter 2,5 Minuten bis zur Grenze wird es ernst
-        return {"risk": int(round(risk)), "eta": int(eta) if eta is not None else None, "what": what, "dir": dr, "conf": conf, "pattern": ph[0].get("name") if ph else None}
-
-    def trend(self, span=10):
-        """Steigung der Spannung in Volt pro Sekunde über die letzten Sekunden (Ausgleichsgerade). None, wenn zu wenig Werte da sind."""
-        pts = self._buckets(span)
-        if len(pts) < (5 if span >= 8 else 4) or pts[-1][0] - pts[0][0] < 3:
-            return None
-        n = len(pts)
-        mt, mv = sum(t for t, _ in pts) / n, sum(v for _, v in pts) / n
-        den = sum((t - mt) ** 2 for t, _ in pts)
-        return sum((t - mt) * (v - mv) for t, v in pts) / den if den else None
-
-    def noise(self):
-        vs = [v for _, v in self._buckets(20)]
-        if len(vs) < 10:
-            return None
-        m = sum(vs) / len(vs)
-        return (sum((x - m) ** 2 for x in vs) / len(vs)) ** 0.5
-
-    def _early(self):
-        """Vorboten erkennen, lange bevor es ernst wird: Spannung sinkt langsam ab, Spannung wird unruhig."""
-        now = self.now()
-        if now - self.last_early < 15 or self.last_v is None or not self.base:
-            return
-        tr, nz = self.trend(), self.noise()
-        self.last_trend = tr or 0.0
-        ht = self.hz_trend()
-        trm = self._tr_min()
-        if ht is not None and ht < -GRID_TUNE["hz_tr_min"] and self.last_hz is not None and self.last_hz < 49.85:
-            self.last_early = now
-            self._ev("frequenz-sinkt")                             # die Netzfrequenz sinkt: im Verbundnetz ein Zeichen für Überlastung
-        if ht is not None and ht > GRID_TUNE["hz_tr_min"] and self.last_hz is not None and self.last_hz > 50.15:
-            self.last_early = now
-            self._ev("frequenz-steigt")                            # die Frequenz steigt: zu viel Erzeugung im Netz
-        if tr is not None and tr > trm and self.last_v > self.base * 1.03:
-            self.last_early = now
-            self._ev("ansteigen")                                  # die Spannung steigt und liegt schon spürbar über dem Normalwert
-        if tr is not None and tr < -trm and self.last_v < self.base * 0.97:
-            self.last_early = now
-            self._ev("absinken")                                   # die Spannung sinkt und liegt schon spürbar unter dem Normalwert
-        elif nz is not None:
-            ref = self.noise_ref
-            if ref is not None and nz > max(2.0, GRID_TUNE["noise_k"] * ref) and self.ep is None and self.now() - self.ep_end_t > 25:    # das Rauschen kommt nicht von einer Störung, die wir schon als Muster sehen
-                self.last_early = now
-                self._ev("rauschen")                               # viel unruhiger als sonst
-            elif nz < 1.5:                                         # ruhig: Vergleichswert langsam mitlernen
-                self.noise_ref = nz if ref is None else ref + 0.02 * (nz - ref)
-
-    def score(self):
-        t = self.now()
-        return sum(1 for ts, _ in self.events if t - ts <= GRID_WINDOW)
-
-    def flicker_score(self):
-        """Nur das, was wirklich nach Flackern aussieht (Sprünge, Rauschen, Aussetzer). Ein stetiges Absinken ist kein Flackern."""
-        t = self.now()
-        return sum(1 for ts, k in self.events if t - ts <= GRID_WINDOW and k in ("sprung", "rauschen", "aussetzer", "frequenz", "frequenz-sinkt", "frequenz-steigt"))
-
-    def _crit(self, cfg):
-        """Gibt den Grund zurück, wenn es jetzt ernst ist, sonst ''."""
-        v_crit = GRID_SENS[cfg["sens"]][0]
-        v_hi = GRID_HI[cfg["sens"]]
-        warn, trip = self._thr(cfg)
-        hit = self._pattern_hit()
-        self.pat_hit = hit
-        if hit and hit[1]:
-            return f"Muster erkannt: Das sieht aus wie vor {hit[0]['bad']} früheren Abschaltungen ({hit[0].get('name', 'Störung')})"
-        if self.ups_bad >= 2:
-            lb = self.ups and "LB" in self.ups["status"].split()
-            return "Die USV läuft auf Batterie (Stromausfall)" + (", der Akku ist fast leer" if lb else "")
-        last = self._recent(2.0, 3)
-        vs = [s[1] for s in last if s[1] is not None]
-        if len(vs) >= 3 and all(v < v_crit for v in vs):
-            return f"Die Spannung ist zu niedrig ({vs[-1]:.0f} Volt)"
-        if len(vs) >= 3 and all(v > v_hi for v in vs):
-            return f"Die Spannung ist zu hoch ({vs[-1]:.0f} Volt, erlaubt sind bis {v_hi:.0f})"
-        tr = self.trend()
-        seq = [v for _, v in self._buckets(8)]
-        diffs = [y - x for x, y in zip(seq, seq[1:])]
-        gradual = len(diffs) >= 5 and sum(1 for d in diffs if d < 0) >= 4 and all(-8 <= d <= 0.5 for d in diffs)          # stetiges Absinken, kein plötzlicher Sprung (den fangen die festen Grenzen ab)
-        hz_low = self.last_hz is not None and self.last_hz < 49.8                       # sinkt gleichzeitig die Frequenz, schauen wir weiter voraus
-        horizon = GRID_TUNE["horizon"] + (5 if hz_low else 0)
-        rising = len(diffs) >= 5 and sum(1 for d in diffs if d > 0) >= 4 and all(-0.5 <= d <= 8 for d in diffs)
-        tr4 = self.trend(4)                                                            # die Richtung muss JETZT noch anhalten (eine Treppe aus mehreren Geräten, die schon aufgehört hat, ist kein Absinken)
-        if rising and tr is not None and tr > GRID_TUNE["tr_crit"] and tr4 is not None and tr4 > tr * GRID_TUNE["persist"] and vs and vs[-1] > self.base * (2 - GRID_TUNE["depth"] + 0.02) and vs[-1] + tr * horizon > v_hi:
-            return f"Die Spannung steigt schnell ({vs[-1]:.0f} Volt, in {horizon} Sekunden wären es über {v_hi:.0f})"
-        if gradual and tr is not None and tr < -GRID_TUNE["tr_crit"] and tr4 is not None and tr4 < tr * GRID_TUNE["persist"] and vs and vs[-1] < self.base * GRID_TUNE["depth"] and vs[-1] + tr * horizon < v_crit:
-            return f"Die Spannung sinkt schnell ({vs[-1]:.0f} Volt, in {horizon} Sekunden wären es unter {v_crit:.0f})" + (", dazu sinkt die Netzfrequenz" if hz_low else "")
-        hz = [s[2] for s in self._recent(2.0, 2) if s[2] is not None]
-        if len(hz) >= 2 and all(not 49.0 <= x <= 51.0 for x in hz):
-            return f"Die Netzfrequenz stimmt nicht ({hz[-1]:.2f} Hertz)"
-        hseq = [h for _, h in self._hz_buckets(12)]
-        hd = [y - x for x, y in zip(hseq, hseq[1:])]
-        ht = self.hz_trend()
-        if len(hd) >= 5 and sum(1 for d in hd if d < 0) >= 3 and all(-0.3 <= d <= 0.03 for d in hd) and ht is not None and ht < -GRID_TUNE["hz_tr_crit"] and hseq[-1] < 49.7 and hseq[-1] + ht * 10 < 49.0:
-            return f"Die Netzfrequenz sinkt (jetzt {hseq[-1]:.2f} Hertz, in 10 Sekunden wären es unter 49,0)"
-        if len(hd) >= 5 and sum(1 for d in hd if d > 0) >= 3 and all(-0.03 <= d <= 0.3 for d in hd) and ht is not None and ht > GRID_TUNE["hz_tr_crit"] and hseq[-1] > 50.3 and hseq[-1] + ht * 10 > 51.0:
-            return f"Die Netzfrequenz steigt (jetzt {hseq[-1]:.2f} Hertz, in 10 Sekunden wären es über 51,0)"
-        t = self.now()
-        if self.flicker_score() >= trip and sum(1 for ts, k in self.events if t - ts <= 30 and k in ("sprung", "rauschen", "aussetzer", "frequenz", "frequenz-sinkt", "frequenz-steigt")) >= 2:        # viele Sprünge UND es geht gerade noch weiter
-            return "Das Stromnetz flackert stark"
-        if cfg["usv"] and self.down_since and self.now() - self.down_since >= 60:
-            if not self._gateway_up():
-                return "Die smarte Steckdose und der Router sind seit über einer Minute weg (Stromausfall im Haus)"
-            if not self.plug_warned:                                # nur die Steckdose ist weg, der Router antwortet: eher ein WLAN-Problem, deshalb nur eine Warnung
-                self.plug_warned = True
-                self._note("Die smarte Steckdose ist weg, aber der Router antwortet noch. Das sieht nach einem WLAN-Problem der Steckdose aus, ich fahre nicht herunter.")
-                notify("grid", "⚠️ Die smarte Steckdose antwortet nicht mehr, der Router schon. Ich fahre den Server deshalb nicht herunter.", key="grid-plugonly", min_gap=3600)
-        return ""
-
-    def feed(self, v, hz, plug_ok, plug_expected):
-        """Ein neuer Messwert der Steckdose (alle paar Sekunden)."""
-        cfg = grid_cfg()
-        with self.lock:
-            now = self.now()
-            if plug_expected and not plug_ok:
-                self.down_since = self.down_since or now
-            else:
-                self.plug_warned = False
-                if self.down_since and 3 <= now - self.down_since <= 600 and plug_ok:
-                    self._ev("aussetzer")
-                    self._note(f"Die Steckdose war {int(now - self.down_since)} Sekunden weg")
-                self.down_since = None
-            if v is not None and v < 40:
-                v = None                                      # eine Steckdose, die 0 Volt meldet, hat keinen Wert (kein Netzproblem: der Server liefe sonst nicht)
-            if hz is not None and hz < 30:
-                hz = None                                     # dasselbe bei 0 Hertz: manche Steckdosen melden die Frequenz nicht und schreiben 0
-            if plug_ok and v is not None:
-                prev = self.last_v
-                self.last_v, self.last_hz, self.last_seen = v, hz, now
-                if self.base is None:
-                    self.base = v
-                elif abs(v - self.base) <= 0.08 * self.base:
-                    self.base += 0.002 * (v - self.base)
-                if v < self.base * 0.93:
-                    self._ev("einbruch")
-                if prev is not None and abs(v - prev) > 10:
-                    self._ev("sprung")
-                if v > self.base * 1.06:
-                    self._ev("ueberspannung")                      # über 244 Volt: die Obergrenze (253) rückt näher
-                if hz is not None and ((abs(hz - self._hz_ref()) > max(0.12, 4 * self._hz_sigma())) if self._hz_ready() else not 49.8 <= hz <= 50.2):
-                    self._ev("frequenz")
-                self.samples.append((now, v, hz))
-                self._hist_add(now, v, hz)
-                self.obs_min.add(int(now // 60))
-                if self._ready() and abs(v - self._ref()) > max(5 * self._sigma(), 4.0):
-                    self._ev("abweichung")                         # deutlich neben dem, was bei dir um diese Uhrzeit normal ist (unten wie oben)
-                self._episode(now, v)
-                self._early()
-                self._learn(v, hz)
-                self._fast(cfg)
-            elif plug_ok:
-                self.last_seen = now
-            self._step(cfg)
-
-    def _step(self, cfg):
-        now = self.now()
-        if cfg["mode"] == "off":
-            if self.countdown and not self.countdown["dry"]:
-                self._cancel("Der Wächter wurde ausgeschaltet.")
-            self.warned = ""
-            return
-        reason = self._crit(cfg)
-        warn, trip = self._thr(cfg)
-        if self.countdown:
-            if self.countdown["dry"] and now >= self.countdown["at"]:
-                self._note("Test beendet: Der Server wäre jetzt heruntergefahren worden.")
-                notify("grid", "🧪 Test des Stromnetz-Wächters beendet. Der Server wäre jetzt heruntergefahren worden.", key="grid-test")
-                self.countdown = None
-                return
-            if not self.countdown["dry"]:
-                self.calm_since = None if reason else (self.calm_since or now)
-                if self.calm_since and now - self.calm_since >= 8 and not self.down_since:
-                    self.fp = min(30.0, self.fp + 1.0)               # der Alarm war zumindest nicht nötig: ein wenig gelassener werden
-                    self._cancel("Das Netz hat sich beruhigt.")
-                    return
-                if now >= self.countdown["at"]:
-                    why = self.countdown["reason"]
-                    with cfg_lock:
-                        CFG["grid"] = dict(CFG.get("grid") or {}, last_trip={"t": int(now), "reason": why})
-                        save_config()
-                    self._note("Der Server wird jetzt heruntergefahren.")
-                    notify("grid", f"🔌 Der Server fährt jetzt herunter: {why}.", key="grid-down")
-                    self.countdown = None
-                    self.snooze_until = now + 600                    # der Server fährt gerade herunter: nichts doppelt auslösen
-                    if self.shutdown_fn is grid_poweroff:            # im Hintergrund, damit nichts (Anzeige, Pakete) darauf warten muss
-                        threading.Thread(target=self.shutdown_fn, args=(why,), daemon=True).start()
-                    else:
-                        self.shutdown_fn(why)
-            return
-        if reason:
-            if cfg["mode"] == "shutdown" and now >= self.snooze_until and self.uptime() >= GRID_MIN_UPTIME and self._confirmed(cfg, reason):
-                v = self.last_v
-                severe = (v is not None and (v < 170 or (self.base and v < self.base * 0.75))) or "Akku ist fast leer" in reason
-                self._mark_trip()
-                self.countdown = {"at": now + (0.5 if severe else cfg["grace"]), "reason": reason, "dry": False}
-                self.calm_since = None
-                threading.Thread(target=self.presync, daemon=True).start()
-                self._note(f"{reason}. Der Server fährt in {int(self.countdown['at'] - now)} Sekunden herunter.")
-                notify("grid", f"🔴 {reason}. Der Server fährt in {int(self.countdown['at'] - now)} Sekunden sicher herunter. Abbrechen geht im ServerPanel.", key="grid-trip")
-            elif self.warned != reason:
-                self.warned = reason
-                self._note(reason + (" (nur Warnung)" if cfg["mode"] == "warn" else ""))
-                notify("grid", f"⚠️ {reason}.", key="grid-warn", min_gap=1800)
-        elif self.score() >= warn:
-            if self.warned != "unruhig":
-                self.warned = "unruhig"
-                self._note("Das Stromnetz ist unruhig")
-                notify("grid", "⚠️ Das Stromnetz ist unruhig (Spannung schwankt). Ich beobachte weiter.", key="grid-unruhig", min_gap=3600)
-        else:
-            self.warned = ""
-
-    def _confirmed(self, cfg, reason):
-        """Wie _confirmed_raw, aber das Ergebnis gilt eine Sekunde lang (sonst würde bei jedem Messwert neu nachgemessen)."""
-        t = self.now()
-        c = getattr(self, "_conf_cache", None)
-        if c and c[1] == reason and t - c[0] < 1.0:
-            return c[2]
-        res = self._confirmed_raw(cfg, reason)
-        self._conf_cache = (self.now(), reason, res)
-        return res
-
-    def _confirmed_raw(self, cfg, reason):
-        """Letzte Sicherheitsprüfung, bevor heruntergefahren wird: Die Steckdose wird jetzt noch dreimal frisch befragt. Nur wenn das Problem
-        wirklich noch da ist, geht es los. Ein einzelner Ausreißer oder ein schon vorbeigezogenes Flackern löst nichts aus."""
-        v_crit = GRID_SENS[cfg["sens"]][0]
-        v_hi = GRID_HI[cfg["sens"]]
-        if reason.startswith("Die USV"):
-            return True                                                    # die USV selbst ist die Bestätigung (sie schaltet in Millisekunden um)
-        if reason.startswith("Muster erkannt"):
-            ep = self.ep
-            if not ep:
-                return False
-            reads = self._reads(3)
-            sgn = -1 if ep["ext"] < 0 else 1
-            good = [v for v, _, ok in reads if ok and v is not None and (v - self._ref()) * sgn >= 0.5 * abs(ep["ext"])]
-            return len(good) >= 2                                          # die Abweichung muss jetzt immer noch da sein
-        if reason.startswith("Das Stromnetz flackert"):
-            t = self.now()
-            return sum(1 for ts, _ in self.events if t - ts <= 30) >= 2     # das Flackern muss gerade eben noch passiert sein
-        reads = self._reads(3)
-        if reason.startswith("Die Spannung sinkt"):
-            vs = [v for v, _, ok in reads if ok and v is not None]
-            return len(vs) >= 2 and all(v < self.base * 0.95 for v in vs) and vs[-1] <= vs[0] + 1
-        if reason.startswith("Die Spannung steigt"):
-            vs = [v for v, _, ok in reads if ok and v is not None]
-            return len(vs) >= 2 and all(v > self.base * 1.03 for v in vs) and vs[-1] >= vs[0] - 1
-        if reason.startswith("Die Netzfrequenz sinkt"):
-            hs = [hz for _, hz, ok in reads if ok and hz is not None]
-            return len(hs) >= 2 and all(h < 49.75 for h in hs) and hs[-1] <= hs[0] + 0.02
-        if reason.startswith("Die Netzfrequenz steigt"):
-            hs = [hz for _, hz, ok in reads if ok and hz is not None]
-            return len(hs) >= 2 and all(h > 50.25 for h in hs) and hs[-1] >= hs[0] - 0.02
-        if reason.startswith("Die smarte Steckdose"):
-            return not any(ok for _, _, ok in reads) and not self._gateway_up()   # antwortet sie oder der Router jetzt doch, ist es nur ein Aussetzer
-        bad = 0
-        for v, hz, ok in reads:
-            if not ok:
-                continue
-            if reason.startswith("Die Spannung ist zu niedrig") and v is not None and v < v_crit:
-                bad += 1
-            elif reason.startswith("Die Spannung ist zu hoch") and v is not None and v > v_hi:
-                bad += 1
-            elif reason.startswith("Die Netzfrequenz") and hz is not None and not 49.0 <= hz <= 51.0:
-                bad += 1
-        if bad < 2:
-            self._note(reason + ", aber die Kontrollmessung bestätigt es nicht. Ich warte weiter ab.")
-            return False
-        return True
-
-    def push_age(self):
-        return self.now() - self.last_push if self.last_push else 1e9
-
-    def hold(self):
-        """Das Shelly-Skript sendet nur bei Änderung (und alle 2 Sekunden ein Lebenszeichen). Dazwischen gilt der letzte Wert weiter: Er wird hier als neuer Messpunkt
-        wiederholt, damit alle Zeitfenster des Wächters (2 Sekunden unter der Grenze, Trend, Muster) genau so laufen, als käme das Skript im Dauertakt."""
-        with self.lock:
-            if not self.push_recent or self.push_age() >= PUSH_ALIVE or self.now() - self.last_push < 0.2:
-                return
-            _, v, hz = self.push_recent[-1]
-            self.feed(v, hz, True, True)
-
-    def on_push(self, v, hz):
-        """Ein Messwert vom Shelly-Skript (Push). Zählt für die Anzeige mit und läuft dann wie jeder andere Messwert durch den Wächter."""
-        with self.lock:
-            now = self.now()
-            if self.last_push and now > self.last_push:
-                rate = 1.0 / (now - self.last_push)
-                self.push_hz = rate if not self.push_hz else self.push_hz + 0.2 * (rate - self.push_hz)
-            self.last_push = now
-            self.push_n += 1
-            self.push_recent.append((now, v, hz))
-            if self._last_pv is None or v != self._last_pv:
-                if self._last_chg and now > self._last_chg:
-                    rate = 1.0 / (now - self._last_chg)
-                    self.push_chg_hz = rate if not self.push_chg_hz else self.push_chg_hz + 0.2 * (rate - self.push_chg_hz)
-                self._last_chg, self._last_pv = now, v
-            self.feed(v, hz, True, True)
-
-    def feed_ups(self, status):
-        """Der Zustand der USV (NUT, ups.status): OL = Netzbetrieb, OB = Batterie, LB = Akku fast leer. None = nicht erreichbar."""
-        with self.lock:
-            if status is None:
-                self.ups, self.ups_bad = None, 0
-            else:
-                st = status.split()
-                self.ups = {"status": status, "t": self.now()}
-                self.ups_bad = self.ups_bad + 1 if ("OB" in st or "LB" in st) else 0
-            self._step(grid_cfg())
-
-    def _cancel(self, why):
-        self.countdown = None
-        self._note("Herunterfahren abgebrochen: " + why)
-        notify("grid", "✅ Herunterfahren abgebrochen: " + why, key="grid-cancel", min_gap=30)
-
-    def cancel(self, minutes=30):
-        with self.lock:
-            if self.countdown and self.countdown["dry"]:
-                self.countdown = None
-                self._note("Test abgebrochen.")
-                return True
-            if self.countdown:
-                self.fp = min(30.0, self.fp + 4.0)                  # von Hand abgebrochen = Fehlalarm: der Wächter wird beim Schnellpfad etwas gelassener
-                self.save_learn()
-                self.snooze_until = self.now() + minutes * 60
-                self._cancel(f"von Hand abgebrochen, der Wächter pausiert {minutes} Minuten")
-                return True
-        return False
-
-    def test(self):
-        with self.lock:
-            if self.countdown:
-                return False
-            self.countdown = {"at": self.now() + 15, "reason": "Test", "dry": True}
-            self._note("Test gestartet (der Server wird NICHT heruntergefahren).")
-            return True
-
-    def summary(self):
-        if not self.lock.acquire(timeout=0.5):
-            return dict(self._last_summary) if self._last_summary else {"mode": grid_cfg()["mode"], "state": "ok", "has_v": False, "v": None, "hz": None, "forecast": None, "push": None, "learn": None}
-        try:
-            s = self._summary()
-            self._last_summary = s
-            return s
-        finally:
-            self.lock.release()
-
-    def _summary(self):
-        cfg = grid_cfg()
-        if True:
-            now = self.now()
-            seen = now - self.last_seen < 60
-            cd = self.countdown
-            state = "off" if cfg["mode"] == "off" else "countdown" if cd else "warn" if self.warned else "ok"
-            fc, st3 = self.forecast(cfg), self.stability()
-            return {"mode": cfg["mode"], "sens": cfg["sens"], "usv": cfg["usv"], "grace": cfg["grace"], "safe_write": cfg["safe_write"], "state": state,
-                    "has_v": seen and self.last_v is not None, "v": round(self.last_v, 1) if seen and self.last_v is not None else None,
-                    "hz": round(self.last_hz, 2) if seen and self.last_hz is not None else None, "base": round(self.base, 1) if self.base else None,
-                    "fast": cfg["fast"], "source": cfg["source"], "push": {"age": round(self.push_age(), 1) if self.push_age() < 3600 else None, "hz": round(self.push_hz, 1), "chg": round(self.push_chg_hz, 1), "n": self.push_n}, "learn": {"hz_hours": sum(1 for i in range(24) if self._hz_ready(i)), "rate": round(self.rate[self._hour()], 1), "hours": sum(1 for i in range(24) if self._ready(i)), "ref": round(self._ref(), 1), "sigma": round(self._sigma(), 2), "ready": self._ready(), "fp": round(self.fp, 1)},
-                    "series": [[int(t - now), v, h] for t, v, h in list(self.hist) if now - t <= 600], "v_crit": GRID_SENS[cfg["sens"]][0], "v_hi": GRID_HI[cfg["sens"]], "trend_v": round(self.trend() or 0.0, 3),
-                    "stability": st3[0], "obs_h": round(st3[1] / 60, 1), "bad_min": st3[2], "last_event": [int(self.last_ev[0]), self.last_ev[1]] if self.last_ev else None,
-                    "eta_at": int(now + fc["eta"]) if fc["eta"] is not None else None,
-                    "training": GRID_TRAINING if GRID_TRAINING["text"] else None, "patterns": self._pat_view(), "pat_hit": (self.pat_hit[0].get("name"), self.pat_hit[1]) if self.pat_hit else None,
-                    "forecast": fc, "hz_trend": round(self.hz_trend() or 0.0, 3), "trend": round(self.last_trend, 2), "noise": round(self.noise() or 0, 2), "score": self.score(), "warn_at": self._thr(cfg)[0], "trip_at": self._thr(cfg)[1],
-                    "countdown": max(0, int(cd["at"] - now)) if cd else None, "dry": bool(cd and cd["dry"]), "reason": cd["reason"] if cd else self.warned,
-                    "snoozed": max(0, int(self.snooze_until - now)), "last_trip": cfg["last_trip"], "rate": cfg["rate"], "nut": cfg["nut"], "poll_ms": self.poll_ms,
-                    "ups": self.ups["status"] if self.ups and now - self.ups["t"] < 30 else None, "log": [[int(t), x] for t, x in list(self.log)[-8:]]}
-
-
-GRID = GridGuard()
-PUSH_FAILS = collections.defaultdict(list)
-
-
-def grid_push_accept(ip, token, raw):
-    """Nimmt einen Messwert vom Shelly-Skript entgegen. -> (ok, Fehlertext). Geprüft wird: Push eingeschaltet, Schlüssel richtig, Absender im Heimnetz
-    (und bei einer IP-Adresse der Steckdose genau diese), Inhalt eine kleine, gültige Zahlenangabe."""
-    cfg = grid_cfg()
-    if cfg["source"] != "push" or not cfg["push_token"]:
-        return False, "Das Shelly-Skript ist im ServerPanel nicht eingeschaltet."
-    now = time.time()
-    fl = [t for t in PUSH_FAILS[ip] if now - t < 60]
-    PUSH_FAILS[ip] = fl
-    if len(fl) >= 10:
-        return False, "Zu viele Fehlversuche."
-    if not hmac.compare_digest(str(token or "").encode(), cfg["push_token"].encode()):
-        PUSH_FAILS[ip].append(now)
-        if len(fl) == 0:
-            audit("system", f"Stromnetz-Wächter: Push mit falschem Schlüssel von {ip}")
-        return False, "Falscher Schlüssel."
-    try:
-        a = ipaddress.ip_address(ip.split("%")[0])
-        a = a.ipv4_mapped or a if getattr(a, "ipv4_mapped", None) else a
-        if not (a.is_private or a.is_loopback or a.is_link_local):
-            return False, "Nur aus dem Heimnetz erlaubt."
-    except ValueError:
-        return False, "Ungültiger Absender."
-    host = (urlparse(eco_cfg().get("plug_url") or "").hostname or "")
-    try:
-        plug_ip = ipaddress.ip_address(host)
-        if plug_ip != a and not a.is_loopback:
-            return False, "Das kommt nicht von der eingetragenen Steckdose."
-    except ValueError:
-        pass                                                           # eingetragen ist ein Name, nicht eine IP: dann prüfen wir nur Heimnetz und Schlüssel
-    try:
-        j = json.loads(raw.decode("utf-8", "replace") or "{}")
-        v = float(j["voltage"])
-        hz = float(j["frequency"]) if j.get("frequency") is not None else None
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return False, "Ungültige Daten."
-    if not 0 <= v <= 500 or (hz is not None and not 0 <= hz <= 100):
-        return False, "Werte außerhalb des möglichen Bereichs."
-    GRID.on_push(v, hz)
-    return True, ""
-
-
-def api_grid_push_info(req):
-    cfg = grid_cfg()
-    token = cfg["push_token"]
-    if not token:
-        token = secrets.token_urlsafe(24)
-        with cfg_lock:
-            CFG["grid"] = dict(CFG.get("grid") or {}, push_token=token)
-            save_config()
-    return {"token": token, "tls": TLS_ON, "port": PORT, "ip": server_ip(), "age": GRID.push_age() if GRID.last_push else None, "hz": round(GRID.push_hz, 1), "chg": round(GRID.push_chg_hz, 1), "n": GRID.push_n}
-
-
-def api_grid_push_key(req):
-    token = secrets.token_urlsafe(24)
-    with cfg_lock:
-        CFG["grid"] = dict(CFG.get("grid") or {}, push_token=token)
-        save_config()
-    audit(req.user, "Stromnetz-Wächter: neuer Schlüssel für das Shelly-Skript erzeugt (das Skript muss neu eingetragen werden)")
-    return {"ok": True, "token": token}
-
-
-def grid_watcher():
-    """Fragt die Steckdose (und die USV) ständig ab, solange der Wächter an ist. Das läuft in einem eigenen Thread, unabhängig von der Strom-Messung."""
-    idx, last_ups = None, 0.0
-    while True:
-        try:
-            cfg, ec = grid_cfg(), eco_cfg()
-            if cfg["mode"] == "off" or not (ec["plug_url"] or cfg["nut"]):
-                time.sleep(2)
-                continue
-            t0 = time.time()
-            if cfg["source"] == "push" and GRID.push_age() < PUSH_ALIVE:
-                GRID.hold()                                          # das Shelly-Skript liefert selbst (nur bei Änderung): der letzte Wert gilt weiter
-            elif ec["plug_url"]:
-                w, idx, err = plug_watts(ec["plug_url"], idx, ec.get("plug_user", ""), ec.get("plug_pass", ""), quick=True)
-                a = plug_aux()
-                GRID.poll_ms = int((time.time() - t0) * 1000)
-                GRID.poll_fail = 0 if w is not None else GRID.poll_fail + 1
-                GRID.feed(a["v"] if w is not None else None, a["hz"] if w is not None else None, w is not None, True)
-            if cfg["nut"] and t0 - last_ups >= 1:
-                last_ups = t0
-                rc, out, _ = run(["upsc", cfg["nut"], "ups.status"], timeout=3)
-                GRID.feed_ups(out.strip() if rc == 0 and out.strip() else None)
-            iv = 1.0 if (cfg["rate"] == "adaptiv" and GRID.fast) else GRID_RATES[cfg["rate"]]
-            if cfg["source"] == "push" and GRID.push_age() < PUSH_ALIVE:
-                iv = 0.25
-            elif ec["plug_url"] and GRID.poll_fail >= 3:
-                iv = max(iv, 1.0)                                    # die Steckdose antwortet nicht: nicht auf sie einhämmern
-            time.sleep(max(0.02, iv - (time.time() - t0)))
-        except Exception as e:
-            audit("system", f"Stromnetz-Wächter: {type(e).__name__}: {e}")
-            time.sleep(2)
-
-
-def api_grid_set(req):
-    b = req.body
-    mode, sens = b.get("mode"), b.get("sens")
-    if mode not in ("off", "warn", "shutdown") or sens not in GRID_SENS:
-        raise ApiError("Ungültige Angaben.")
-    try:
-        grace = int(b.get("grace", 3))
-    except (TypeError, ValueError):
-        raise ApiError("Die Wartezeit muss eine Zahl sein.")
-    if not 1 <= grace <= 300:
-        raise ApiError("Die Wartezeit vor dem Herunterfahren muss zwischen 1 und 300 Sekunden liegen.")
-    rate, nut = b.get("rate") or "4hz", str(b.get("nut") or "").strip()
-    if rate not in GRID_RATES:
-        raise ApiError("Diesen Messtakt gibt es nicht.")
-    if nut and not NUT_RE.fullmatch(nut):
-        raise ApiError("Der USV-Name darf nur Buchstaben, Ziffern und . _ - @ : enthalten (zum Beispiel ups@localhost).")
-    with cfg_lock:
-        old = CFG.get("grid") or {}
-        CFG["grid"] = {"mode": mode, "sens": sens, "usv": bool(b.get("usv")), "grace": grace, "last_trip": old.get("last_trip"),
-                       "safe_write": bool(b.get("safe_write")), "wb_old": old.get("wb_old") or {}, "rate": rate, "nut": nut, "fast": b.get("fast") is not False,
-                       "source": "push" if b.get("source") == "push" else "poll", "push_token": old.get("push_token") or secrets.token_urlsafe(24)}
-        save_config()
-    grid_writeback(bool(b.get("safe_write")))
-    audit(req.user, f"Stromnetz-Wächter: {mode}, Empfindlichkeit {sens}, Notstrom-Modus {'AN' if b.get('usv') else 'AUS'}, Wartezeit {grace} s")
-    return {"ok": True}
-
-
-def api_grid(req):
-    return {"grid": GRID.summary(), "plug": bool(eco_cfg().get("plug_url"))}
-
-
-def api_grid_reset(req):
-    if GRID.countdown and not GRID.countdown["dry"]:
-        raise ApiError("Es läuft gerade ein Herunterfahren. Bitte erst abbrechen oder abwarten.")
-    GRID.reset_learn()
-    audit(req.user, "Stromnetz-Wächter: Gelerntes zurückgesetzt")
-    return {"ok": True}
-
-
-def api_grid_cancel(req):
-    if not GRID.cancel():
-        raise ApiError("Es läuft gerade kein Herunterfahren.")
-    audit(req.user, "Stromnetz-Wächter: Herunterfahren von Hand abgebrochen")
-    return {"ok": True}
-
-
-def api_grid_test(req):
-    if not GRID.test():
-        raise ApiError("Es läuft schon ein Herunterfahren oder ein Test.")
-    notify("grid", "🧪 Test des Stromnetz-Wächters gestartet. Der Server wird nicht heruntergefahren.", key="grid-test0")
-    return {"ok": True}
-
+# ---------------------------------------------------------------- Stromverbrauch, Öko-Modus, Warnungen
 
 def api_power_history(req):
     """Verlauf des Stromverbrauchs: Linie über die Zeit, Zusammenfassung und „Wann verbrauchst du viel?“ nach Uhrzeit."""
@@ -2534,7 +1312,6 @@ def power_summary(admin):
                 "total": {"wh": round(tot("wh", allv)), "saved_wh": round(max(0, tot("hdd_wh", allv)) + max(0, tot("cpu_wh", allv))),
                           "hdd_wh": round(max(0, tot("hdd_wh", allv))), "cpu_wh": round(max(0, tot("cpu_wh", allv))),
                           "days": len(days), "eco_h": round(tot("eco_s", allv) / 3600, 1)}}
-    p["grid"] = GRID.summary() if (ec["plug_url"] or GRID.last_seen or grid_cfg()["nut"]) else None
     if admin:
         p["settings"] = {k: ec[k] for k in ("hdd_w", "base_w", "idle_w", "max_w", "plug_url", "plug_user")}
         p["settings"]["plug_pass_set"] = bool(ec.get("plug_pass"))     # das Passwort selbst geht nie zurück ins Browserfenster
@@ -2604,7 +1381,7 @@ def eco_groups():
             g["pci"].append((dev + "/power/control", "auto"))
     if os.path.exists("/sys/module/pcie_aspm/parameters/policy"):
         g["aspm"].append(("/sys/module/pcie_aspm/parameters/policy", "powersave"))
-    if os.path.exists("/proc/sys/vm/dirty_writeback_centisecs") and not bool((CFG.get("grid") or {}).get("safe_write")):
+    if os.path.exists("/proc/sys/vm/dirty_writeback_centisecs"):
         g["writeback"].append(("/proc/sys/vm/dirty_writeback_centisecs", "1500"))
     return g
 
@@ -2751,18 +1528,6 @@ def server_alerts(admin, nas=None):
                 add("nas-deg", "bad", "NAS: eine Platte fehlt oder ist defekt", "Die Daten sind noch da, aber nicht mehr doppelt gesichert. Stecke eine Ersatzplatte an.", "#/nas")
             elif nas.get("pct") is not None and not nas.get("growing"):
                 add("nas-sync", "warn", "NAS gleicht gerade ab", f"Der Abgleich ist bei {nas['pct']:.0f} %. In der Zeit sind die Daten weniger sicher.", "#/nas")
-        try:
-            g = grid_cfg()
-            if g["mode"] != "off":
-                gs = GRID.summary()
-                if gs.get("state") == "countdown":
-                    add("grid", "bad", "Stromnetz-Problem", "Der Server fährt gleich sicher herunter." if not gs.get("dry") else "Test des Stromnetz-Wächters.", "#/server")
-                elif gs.get("state") == "warn":
-                    add("grid", "warn", "Stromnetz unruhig", "Spannung oder Frequenz schwanken. Der Wächter beobachtet es.", "#/server")
-                elif (gs.get("forecast") or {}).get("risk", 0) >= 70:
-                    add("grid", "warn", "Stromausfall könnte drohen", "Die Prognose sieht ein hohes Risiko.", "#/server")
-        except Exception:
-            pass
         sec = sum(1 for x in UPD["pkgs"] if x.get("security"))
         if sec:
             add("upd-sec", "warn", f"{sec} Sicherheitsupdate{'s' if sec > 1 else ''} offen", "Installiere sie unter Server → Updates.", "#/server")
@@ -2823,7 +1588,7 @@ def _human_users(all_=False):
 def api_users(req):
     gl = [{"name": g.gr_name, "gid": g.gr_gid, "members": list(g.gr_mem), "system": g.gr_gid < 1000 and g.gr_gid != 0}
           for g in sorted(grp.getgrall(), key=lambda x: x.gr_gid)]
-    return {"users": _human_users(req.q1("all") == "1"), "groups": gl, "me": req.user,
+    return {"users": _human_users(req.q1("all") == "1"), "groups": gl, "me": req.user, "panel": panel_access_cfg(),
             "shells": [s for s in _read("/etc/shells").split() if s.startswith("/") and "nologin" not in s]}
 
 
@@ -3006,6 +1771,251 @@ def api_group_delete(req):
     return {"ok": True}
 
 
+# Datei: py/benutzer_sicherheit.py
+# Benutzer, Sicherheit: Passwort-Ablauf, Konto-Ablauf, letzte Anmeldung, SSH-Schlüssel, Zugang zum ServerPanel, Gruppenmitglieder.
+
+SSH_KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) ([A-Za-z0-9+/]{20,3000}={0,2})(?: ([^\x00-\x1f]{0,80}))?$")
+
+
+def panel_access_cfg():
+    with cfg_lock:
+        c = dict(CFG.get("panel_access") or {})
+    return {"admins_only": bool(c.get("admins_only")), "deny": sorted({str(x) for x in (c.get("deny") or [])})}
+
+
+def panel_access_save(**kw):
+    with cfg_lock:
+        c = dict(CFG.get("panel_access") or {})
+        c.update(kw)
+        CFG["panel_access"] = c
+        save_config()
+
+
+def panel_denied(name):
+    """Warum darf dieser Benutzer das ServerPanel nicht benutzen? -> Text oder ""."""
+    c = panel_access_cfg()
+    if name in c["deny"]:
+        return "Dieser Benutzer darf das ServerPanel nicht benutzen (vom Administrator gesperrt)."
+    if c["admins_only"] and not is_admin(name):
+        return "Im ServerPanel dürfen sich nur Administratoren anmelden."
+    return ""
+
+
+def ssh_fp(blob_b64):
+    try:
+        raw = base64.b64decode(blob_b64, validate=True)
+    except ValueError:
+        return ""
+    return "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+
+
+def ssh_parse(lines):
+    keys = []
+    for ln in lines:
+        m = SSH_KEY_RE.match(ln.strip())
+        if m:
+            keys.append({"type": m.group(1).replace("ssh-", "").replace("ecdsa-sha2-", "ecdsa-"), "fp": ssh_fp(m.group(2)), "comment": m.group(3) or "", "line": ln.strip()})
+    return keys
+
+
+def _ssh_open(u, create):
+    """Öffnet ~/.ssh ohne Verknüpfungen zu folgen (der Benutzer darf dem Panel, das als root läuft, keinen fremden Ordner unterschieben)."""
+    home = os.path.realpath(u.pw_dir)
+    if not u.pw_dir.startswith("/") or home in ("/", "") or not os.path.isdir(home):
+        raise ApiError("Der Benutzer hat keinen Home-Ordner.")
+    hfd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            return os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
+        except FileNotFoundError:
+            if not create:
+                return None
+            os.mkdir(".ssh", 0o700, dir_fd=hfd)
+            sfd = os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
+            os.fchown(sfd, u.pw_uid, u.pw_gid)
+            return sfd
+        except OSError:
+            raise ApiError("Der Ordner .ssh ist eine Verknüpfung oder nicht lesbar. Das wird aus Sicherheitsgründen nicht angefasst.")
+    finally:
+        os.close(hfd)
+
+
+def _ssh_read(sfd):
+    try:
+        fd = os.open("authorized_keys", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=sfd)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise ApiError("Die Datei authorized_keys ist eine Verknüpfung. Das wird aus Sicherheitsgründen nicht angefasst.")
+    with os.fdopen(fd, "r", errors="replace") as f:
+        return [ln.rstrip("\n") for ln in f.read(200000).splitlines()]
+
+
+def _ssh_write(u, sfd, lines):
+    tmp = "authorized_keys.sp-neu"
+    try:
+        os.unlink(tmp, dir_fd=sfd)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=sfd)
+    with os.fdopen(fd, "w") as f:
+        os.fchown(f.fileno(), u.pw_uid, u.pw_gid)
+        f.write("".join(x + "\n" for x in lines))
+    os.rename(tmp, "authorized_keys", src_dir_fd=sfd, dst_dir_fd=sfd)
+
+
+def _last_login(name):
+    rc, out, _ = run(["lastlog", "-u", name], timeout=10)
+    rows = [x for x in (out or "").splitlines()[1:] if x.strip()]
+    if rc != 0 or not rows or "Never logged in" in rows[0] or "Nie" in rows[0][-12:]:
+        return ""
+    return " ".join(rows[0].split()[1:])[:80]
+
+
+def api_user_sec(req):
+    name = req.q1("name")
+    u = _get_user(name)
+    sh = read_shadow().get(name) or []
+    day = int(time.time() // 86400)
+    chg = int(sh[2]) if len(sh) > 2 and sh[2].isdigit() else None
+    mx = int(sh[4]) if len(sh) > 4 and sh[4].isdigit() and int(sh[4]) < 99999 else 0
+    exp = ""
+    if len(sh) > 7 and sh[7].lstrip("-").isdigit() and int(sh[7]) >= 0:
+        exp = time.strftime("%Y-%m-%d", time.gmtime(int(sh[7]) * 86400))
+    keys, ssh_err = [], ""
+    try:
+        sfd = _ssh_open(u, False)
+        if sfd is not None:
+            try:
+                keys = [{k: v for k, v in x.items() if k != "line"} for x in ssh_parse(_ssh_read(sfd))]
+            finally:
+                os.close(sfd)
+    except ApiError as e:
+        ssh_err = e.msg
+    return {"name": name, "pw_age": (day - chg) if chg is not None else None, "pw_max": mx, "expire": exp, "last": _last_login(name), "keys": keys, "keys_err": ssh_err,
+            "panel_ok": not panel_denied(name), "sshd_pw": None}
+
+
+def api_user_policy(req):
+    name = str(req.body.get("name") or "")
+    u = _get_user(name)
+    if u.pw_uid == 0 or name == req.user:
+        raise ApiError("Für root und für dich selbst lässt sich das hier nicht ändern (sonst sperrst du dich aus).")
+    mx = req.body.get("max_days", 0)
+    exp = str(req.body.get("expire") or "")
+    if not isinstance(mx, int) or isinstance(mx, bool) or not 0 <= mx <= 3650:
+        raise ApiError("Das Passwort-Alter muss zwischen 0 (nie) und 3650 Tagen liegen.")
+    if exp and not re.fullmatch(r"\d{4}-\d\d-\d\d", exp):
+        raise ApiError("Das Datum muss so aussehen: 2027-01-31.")
+    if exp:
+        try:
+            if time.mktime(time.strptime(exp, "%Y-%m-%d")) < time.time() - 86400:
+                raise ApiError("Das Datum liegt in der Vergangenheit.")
+        except ValueError:
+            raise ApiError("Das ist kein gültiges Datum.")
+    if "sudo" in user_groups(name) and exp and _admin_count(excluding=name) < 1:
+        raise ApiError("Es muss mindestens ein Administrator ohne Ablaufdatum übrig bleiben.")
+    need(["chage", "-M", str(mx or 99999), "-E", exp or "-1", name])
+    audit(req.user, f"Benutzer {name}: Passwort-Alter {mx or 'unbegrenzt'}, Konto läuft ab: {exp or 'nie'}")
+    return {"ok": True}
+
+
+def api_user_key_add(req):
+    name = str(req.body.get("name") or "")
+    u = _get_user(name)
+    if u.pw_uid < 1000 and u.pw_uid != 0:
+        raise ApiError("Für Systembenutzer gibt es hier keine Schlüssel.")
+    key = " ".join(str(req.body.get("key") or "").split())
+    m = SSH_KEY_RE.match(key)
+    if not m:
+        raise ApiError("Das sieht nicht nach einem öffentlichen SSH-Schlüssel aus. Er beginnt mit ssh-ed25519 oder ssh-rsa und steht in der Datei .pub (nie den privaten Schlüssel einfügen).")
+    try:
+        blob = base64.b64decode(m.group(2), validate=True)
+        tlen = int.from_bytes(blob[:4], "big")
+        if blob[4:4 + tlen].decode("ascii") != m.group(1):
+            raise ValueError
+    except ValueError:
+        raise ApiError("Der Schlüssel ist beschädigt (Text abgeschnitten?).")
+    sfd = _ssh_open(u, True)
+    try:
+        lines = _ssh_read(sfd)
+        fp = ssh_fp(m.group(2))
+        if any(k["fp"] == fp for k in ssh_parse(lines)):
+            raise ApiError("Dieser Schlüssel ist schon eingetragen.")
+        if len(lines) >= 100:
+            raise ApiError("Es sind höchstens 100 Schlüssel möglich.")
+        _ssh_write(u, sfd, lines + [key])
+    finally:
+        os.close(sfd)
+    audit(req.user, f"SSH-Schlüssel für {name} hinzugefügt ({fp})")
+    return {"ok": True}
+
+
+def api_user_key_del(req):
+    name, fp = str(req.body.get("name") or ""), str(req.body.get("fp") or "")
+    u = _get_user(name)
+    sfd = _ssh_open(u, False)
+    if sfd is None:
+        raise ApiError("Es gibt keine Schlüssel.")
+    try:
+        lines = _ssh_read(sfd)
+        keep = [ln for ln in lines if not any(k["fp"] == fp and k["line"] == ln.strip() for k in ssh_parse([ln]))]
+        if len(keep) == len(lines):
+            raise ApiError("Diesen Schlüssel gibt es nicht mehr.")
+        _ssh_write(u, sfd, keep)
+    finally:
+        os.close(sfd)
+    audit(req.user, f"SSH-Schlüssel von {name} entfernt ({fp})")
+    return {"ok": True}
+
+
+def api_user_panel(req):
+    """Darf dieser Benutzer das ServerPanel benutzen? (Das Linux-Konto bleibt unberührt.)"""
+    name, allow = str(req.body.get("name") or ""), bool(req.body.get("allow"))
+    _get_user(name)
+    if not allow and name == req.user:
+        raise ApiError("Du kannst dir den Zugang nicht selbst wegnehmen.")
+    deny = set(panel_access_cfg()["deny"])
+    deny.discard(name) if allow else deny.add(name)
+    panel_access_save(deny=sorted(deny))
+    if not allow:
+        with _sess_lock:
+            for t in [t for t, v in SESSIONS.items() if v["user"] == name]:
+                SESSIONS.pop(t, None)
+    audit(req.user, f"Benutzer {name}: Zugang zum ServerPanel {'erlaubt' if allow else 'gesperrt'}")
+    return {"ok": True}
+
+
+def api_panel_admins_only(req):
+    on = bool(req.body.get("on"))
+    panel_access_save(admins_only=on)
+    if on:
+        with _sess_lock:
+            for t in [t for t, v in SESSIONS.items() if not v.get("admin")]:
+                SESSIONS.pop(t, None)
+    audit(req.user, "ServerPanel: " + ("nur noch Administratoren dürfen sich anmelden" if on else "alle Benutzer dürfen sich anmelden"))
+    return {"ok": True}
+
+
+def api_group_members(req):
+    name = str(req.body.get("name") or "")
+    mem = req.body.get("members", [])
+    try:
+        g = grp.getgrnam(name)
+    except KeyError:
+        raise ApiError("Diese Gruppe gibt es nicht.", 404)
+    if g.gr_gid < 1000:
+        raise ApiError("Bei Systemgruppen ändert man die Mitglieder in der Benutzer-Ansicht.")
+    if not isinstance(mem, list) or len(mem) > 200:
+        raise ApiError("Ungültige Mitgliederliste.")
+    users = {p.pw_name for p in pwd.getpwall()}
+    mem = sorted({str(x) for x in mem})
+    for m in mem:
+        if m not in users:
+            raise ApiError(f"Den Benutzer {m} gibt es nicht.")
+    need(["gpasswd", "-M", ",".join(mem), name])
+    audit(req.user, f"Gruppe {name}: Mitglieder {', '.join(mem) or '(keine)'}")
+    return {"ok": True}
 # Datei: py/dateirechte.py
 # Dateien und Rechte: Ordner durchsehen, Besitzer, Gruppe und Zugriffsrechte ändern.
 
@@ -4100,22 +3110,19 @@ def _fc_exit(*a):
 # ================================================================ EINSTELLUNGEN SICHERN
 SETTINGS_FORMAT = 1
 SET_BACKUP = ("full_system", "compression", "sources", "excludes", "keep", "schedule_enabled", "schedule_time", "sleep_after_backup", "protect_backup")
-SET_GRID = ("mode", "sens", "usv", "grace", "safe_write", "rate", "nut", "fast", "source")
 SET_ECO = ("price", "hdd_w", "base_w", "idle_w", "max_w", "plug_url", "extras")
 
 
 def settings_export():
-    """Alle Einstellungen, die man nach einer Neuinstallation wiederhaben will. Ohne Geheimnisse (Telegram-Schlüssel, Passwort der Steckdose,
-    Schlüssel des Shelly-Skripts), ohne Telegram-Befehle (sie laufen als Administrator) und ohne alles, was an diese Hardware gebunden ist (Backup-Platte, NAS, Ruhemodus-Zeiten)."""
+    """Alle Einstellungen, die man nach einer Neuinstallation wiederhaben will. Ohne Geheimnisse (Telegram-Schlüssel, Passwort der Steckdose), ohne Telegram-Befehle (sie laufen als Administrator) und ohne alles, was an diese Hardware gebunden ist (Backup-Platte, NAS, Ruhemodus-Zeiten)."""
     with cfg_lock:
         c = json.loads(json.dumps(CFG))
-    tg, g, ec = tg_cfg(), grid_cfg(), c.get("eco") or {}
+    tg, ec = tg_cfg(), c.get("eco") or {}
     return {"serverpanel_settings": SETTINGS_FORMAT, "version": VERSION_FULL, "created": int(time.time()), "host": system_info().get("host", ""),
             "backup": {k: c[k] for k in SET_BACKUP if k in c},
             "layout": layout_get(), "health": {"time": (c.get("health") or {}).get("time", "")},
             "watches": c.get("watches") or [], "updates_check": c.get("updates_check", True) is not False, "ping_off": bool(c.get("ping_off")),
             "telegram": {"enabled": tg["enabled"], "disk_pct": tg["disk_pct"], "temp_c": tg["temp_c"], "events": tg["events"]},
-            "grid": {k: g[k] for k in SET_GRID},
             "eco": {k: ec[k] for k in SET_ECO if k in ec}}
 
 
@@ -4173,9 +3180,7 @@ def settings_import(d, user):
     if "ping_off" in d:
         step("Internet-Ping", lambda: api_ping_set(req({"on": not d["ping_off"]})))
     if "telegram" in d:
-        step("Telegram-Meldungen (ohne Zugang)", lambda: api_notify_save(req({k: as_dict(d["telegram"])[k] for k in ("enabled", "disk_pct", "temp_c", "events") if k in d["telegram"]})))
-    if "grid" in d:
-        step("Stromnetz-Wächter", lambda: api_grid_set(req({k: as_dict(d["grid"]).get(k) for k in SET_GRID})))
+        step("Telegram-Meldungen (ohne Zugang)", lambda: api_notify_save(req({k: ({e: v for e, v in as_dict(d["telegram"])[k].items() if e in TG_EVENTS} if k == "events" and isinstance(d["telegram"][k], dict) else as_dict(d["telegram"])[k]) for k in ("enabled", "disk_pct", "temp_c", "events") if k in d["telegram"]})))
     if "eco" in d:
         def f2():
             e = dict(as_dict(d["eco"]))
@@ -4200,7 +3205,7 @@ def api_settings_import(req):
 
 
 # ---- Komplett-Sicherung: alles, was das ServerPanel selbst gespeichert hat, in einer verschlüsselten Datei
-BK_FILES = ("config.json", "energy.json", "powerhist.json", "grid_learn.json", "diskhealth.json", "nas_usage.json", "tls.crt", "tls.key")
+BK_FILES = ("config.json", "energy.json", "powerhist.json", "diskhealth.json", "nas_usage.json", "tls.crt", "tls.key")
 BK_FILE_MAX = 8 * 1024 * 1024
 BK_ITER = 600_000
 
@@ -4242,7 +3247,7 @@ def bk_open(obj, password):
 
 def bk_collect():
     """Schreibt alles Laufende auf die Platte und sammelt die Dateien."""
-    for fn in (lambda: METER and METER.save(), lambda: GRID.save_learn(), health_save):
+    for fn in (lambda: METER and METER.save(), health_save):
         try:
             fn()
         except Exception:
@@ -4315,20 +3320,22 @@ def api_full_import(req, restart=True):
 
 
 # Datei: py/selbstupdate.py
-# Selbst-Update: sucht im Google-Drive-Ordner die neueste Version, prüft sie (Selbsttest) und startet sich
-# damit neu.
+# Selbst-Update: holt die neueste Version (GitHub-Release mit SHA-256-Prüfsumme, Rückfall Google Drive), prüft sie
+# (Selbsttest) und startet sich damit neu.
 
-# ================================================================ SELBST-UPDATE (neue Version von Google Drive holen)
+# ================================================================ SELBST-UPDATE (neue Version von GitHub-Release oder Google Drive holen)
 SU_DIR = os.path.join(DATA, "update")
 SU_VERS = os.path.join(DATA, "versions")
 SU_LOG = os.path.join(DATA, "update.log")
 SU_MAX = 8 * 1024 * 1024
 SU_REL = re.compile(rb"^RELEASE = (\d{8,12})\b", re.M)
-SU = {"running": "", "found": None, "latest": None, "bytes": None, "err": "", "checked": 0}
+SU = {"running": "", "found": None, "latest": None, "bytes": None, "err": "", "checked": 0, "via": ""}
 su_lock = threading.Lock()
 
 
-SU_DEFAULT_SRC = "https://drive.google.com/drive/folders/1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4?usp=sharing"   # Standard-Quelle für neue Versionen; wer den Link löscht und speichert, hat keine mehr
+SU_GH_REPO = "Pixel-Test/ServerPanel"
+SU_DEFAULT_SRC = "https://github.com/" + SU_GH_REPO   # Standard-Quelle: das neueste GitHub-Release (Datei serverpanel.py + Prüfsummen-Datei SHA256SUMS); wer den Link löscht und speichert, hat keine mehr
+SU_DRIVE_FALLBACK = "https://drive.google.com/drive/folders/1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4?usp=sharing"   # Rückfall, solange es noch keine öffentliche Release gibt (ohne Prüfsumme)
 
 
 def su_cfg():
@@ -4341,6 +3348,9 @@ def su_cfg():
 def su_parse_src(src):
     """Was für ein Link ist das? -> ("file", Kennung) / ("folder", Kennung) / ("url", Adresse)"""
     src = (src or "").strip()
+    m = re.fullmatch(r"(?:https://github\.com/|github:)([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}?)(?:\.git)?/?(?:releases(?:/latest)?/?)?", src)
+    if m:
+        return "github", m.group(1)
     m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]{20,})", src)
     if m:
         return "file", m.group(1)
@@ -4349,7 +3359,7 @@ def su_parse_src(src):
         return "folder", m.group(1)
     if re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d+)?/[^\s\"'<>]{0,250}", src):
         return "url", src
-    raise ApiError("Das ist kein Google-Drive-Link und keine https-Adresse.")
+    raise ApiError("Das ist kein GitHub-, Google-Drive-Link und keine https-Adresse.")
 
 
 def su_get(url, limit=SU_MAX + 1, timeout=60):
@@ -4374,8 +3384,38 @@ def su_folder_list(fid):
     return out[:6]
 
 
+def su_sums_lookup(text, name):
+    """SHA-256 zu einem Dateinamen aus einer Prüfsummen-Datei (Format wie sha256sum) -> Hex oder ''."""
+    for line in text.splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]?(\S+)", line.strip())
+        if m and m.group(2) == name:
+            return m.group(1).lower()
+    return ""
+
+
+def su_github(repo):
+    """Neueste GitHub-Release: serverpanel.py laden und gegen SHA256SUMS aus derselben Release prüfen."""
+    base = f"https://github.com/{repo}/releases/latest/download/"
+    data = su_get(base + "serverpanel.py")
+    want = su_sums_lookup(su_get(base + "SHA256SUMS", 64 * 1024).decode("utf-8", "replace"), "serverpanel.py")
+    if not want:
+        raise ApiError("In der GitHub-Release fehlt die Prüfsumme (SHA256SUMS). Es wird nichts installiert.")
+    if hashlib.sha256(data).hexdigest() != want:
+        raise ApiError("Die Prüfsumme der GitHub-Datei stimmt nicht. Es wird nichts installiert.")
+    return [("serverpanel.py", data)]
+
+
 def su_candidates(src):
     kind, ref = su_parse_src(src)
+    SU["via"] = kind
+    if kind == "github":
+        try:
+            return su_github(ref)
+        except OSError:
+            if ref != SU_GH_REPO:
+                raise
+        SU["via"] = "folder"   # Standard-Repo noch nicht öffentlich oder keine Release: Rückfall auf Drive (ohne Prüfsumme)
+        kind, ref = su_parse_src(SU_DRIVE_FALLBACK)
     if kind == "folder":
         files = su_folder_list(ref)
         if not files:
@@ -4433,6 +3473,7 @@ def su_check(user="system"):
             return
         best, data = max(good, key=lambda x: x[0]["release"])
         SU["latest"] = {k: best[k] for k in ("name", "size", "build", "release", "sha256")}
+        SU["latest"]["verified"] = SU["via"] == "github"   # Prüfsumme der Release bestätigt
         SU["found"] = dict(SU["latest"]) if best["release"] > RELEASE else None
         SU["bytes"] = data if SU["found"] else None
         SU["checked"] = int(time.time())
@@ -4544,7 +3585,7 @@ def selfupdate_watcher():
 def api_selfupdate(req):
     c = su_cfg()
     return {"release": RELEASE, "version": VERSION_FULL, "src": c["src"], "check": c["check"], "auto": c["auto"], "running": SU["running"], "found": SU["found"], "latest": SU["latest"],
-            "err": SU["err"], "checked": SU["checked"], "versions": su_versions(), "systemd": bool(shutil.which("systemd-run"))}
+            "err": SU["err"], "via": SU["via"], "checked": SU["checked"], "versions": su_versions(), "systemd": bool(shutil.which("systemd-run"))}
 
 
 def api_selfupdate_set(req):
@@ -4783,6 +3824,52 @@ def api_net(req):
     return {"backend": be, "writable": be in ("networkmanager", "ifupdown"), "interfaces": nics, "dns": net_dns(), "hostname": host, "gateway": default_gateway(),
             "client_ip": cip, "pending": net_pending(), "port": PORT, "tls": TLS_ON,
             "wol": {n["name"]: net_wol(n["name"]) for n in nics if n["kind"] == "ethernet"}, "ethtool": bool(shutil.which("ethtool"))}
+
+
+NET_PORT_NAMES = {22: "SSH (Fernzugriff per Terminal)", 25: "Mail", 53: "DNS", 80: "Webseiten (HTTP)", 443: "Webseiten (HTTPS)", 445: "Windows-Freigaben (SMB)", 139: "Windows-Freigaben (SMB)",
+                  2049: "NFS-Freigaben", 3306: "MySQL/MariaDB", 5432: "PostgreSQL", 25565: "Minecraft", 51820: "WireGuard"}
+
+
+def net_ports():
+    """Alle Programme, die auf einen Port warten (TCP und UDP). Nur lesen, nichts ändern."""
+    rc, out, _ = run(["ss", "-H", "-tulnp"], timeout=10)
+    if rc != 0:
+        return None
+    seen, res = set(), []
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        proto, local = f[0], f[4]
+        addr, _, port = local.rpartition(":")
+        addr = addr.strip("[]").split("%")[0]
+        if not port.isdigit():
+            continue
+        port = int(port)
+        m = re.search(r'\(\("([^"]+)"', line)
+        prog = m.group(1) if m else ""
+        if addr in ("127.0.0.1", "::1") or addr.startswith("127."):
+            where = "intern"                                  # nur von diesem Server selbst erreichbar
+        elif addr in ("0.0.0.0", "::", "*"):
+            where = "alle"                                    # von jedem Gerät im Netzwerk erreichbar
+        else:
+            where = "adresse"
+        key = (proto, port, prog, where)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = "ServerPanel (diese Seite)" if port == PORT and proto == "tcp" else NET_PORT_NAMES.get(port, "")
+        res.append({"proto": proto, "port": port, "addr": addr, "where": where, "prog": prog, "name": name})
+    order = {"alle": 0, "adresse": 1, "intern": 2}
+    res.sort(key=lambda x: (order[x["where"]], x["port"], x["proto"]))
+    return res
+
+
+def api_net_ports(req):
+    ports = net_ports()
+    if ports is None:
+        raise ApiError("Die Liste der offenen Ports lässt sich auf diesem Server nicht lesen (Programm „ss“ fehlt).")
+    return {"ports": ports}
 
 
 def api_net_check(req):
@@ -5065,6 +4152,276 @@ def net_alerts(admin):
     return out
 
 
+# Datei: py/fernzugriff.py
+# Fernzugriff über NetBird (Open Source, WireGuard): den Server von außen erreichen, ohne Ports im Router freizugeben.
+# Sicherheit zuerst: alles nur für Administratoren, nichts wird ins Internet geöffnet, der Schlüssel wird nie gespeichert oder protokolliert.
+
+NB_BIN = "/usr/local/bin/netbird"
+NB_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{8,200}$")
+NB_URL_RE = re.compile(r"^https://[A-Za-z0-9]([A-Za-z0-9.\-]{0,200}[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~\-/]{0,100})?$")
+NB_LOCK = threading.Lock()
+NB_LOGIN = {"state": "idle", "url": "", "msg": "", "t": 0.0, "proc": None}      # Anmeldung mit dem NetBird-Konto (SSO): idle / waiting / ok / fail
+NB_LOGIN_URL = re.compile(r"https://[^\s\"'<>]{8,400}")
+NB_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+NB_LOGIN_MAX = 600                                                              # so lange wartet das Panel auf die Anmeldung im Browser (Sekunden)
+
+
+def nb_ssh_pref():
+    """Gewünschter Zustand des NetBird-SSH-Zugangs. Standard: an."""
+    with cfg_lock:
+        return (CFG.get("netbird") or {}).get("ssh") is not False
+
+
+def nb_ssh_flag():
+    return "--allow-server-ssh=" + ("true" if nb_ssh_pref() else "false")
+
+
+def nb_bin():
+    return NB_BIN if os.path.exists(NB_BIN) else (shutil.which("netbird") or "")
+
+
+def nb_status():
+    b = nb_bin()
+    if not b:
+        return None
+    rc, out, err = run([b, "status", "--json"], timeout=20)
+    if rc != 0:
+        return {"daemon": False, "text": (err or out).strip()[-200:]}
+    try:
+        d = json.loads(out)
+    except ValueError:
+        return {"daemon": False, "text": "Unerwartete Antwort von NetBird."}
+    peers = d.get("peers") or {}
+    det = peers.get("details") or []
+    return {"daemon": True, "ip": str(d.get("netbirdIp") or "").split("/")[0], "fqdn": str(d.get("fqdn") or ""), "mgm": bool((d.get("management") or {}).get("connected")),
+            "mgm_url": str((d.get("management") or {}).get("url") or ""), "peers_total": int(peers.get("total") or 0), "peers_up": int(peers.get("connected") or 0),
+            "ssh": bool(d.get("sshServer", {}).get("enabled")) if isinstance(d.get("sshServer"), dict) else None,
+            "peers": [{"name": str(p.get("fqdn") or p.get("ip") or "")[:80], "ip": str(p.get("netbirdIp") or ""), "status": str(p.get("status") or "")[:20]} for p in det[:50]]}
+
+
+def nb_version():
+    b = nb_bin()
+    if not b:
+        return ""
+    rc, out, err = run([b, "version"], timeout=10)
+    return (out or err).strip().splitlines()[0][:30] if rc == 0 and (out or err).strip() else ""
+
+
+def nb_sshd():
+    for n in ("ssh", "sshd"):
+        if run(["systemctl", "is-active", n + ".service"], timeout=10)[0] == 0:
+            return True
+    return False
+
+
+def nb_login_run(b, env):
+    """Läuft im Hintergrund: „netbird up“ ohne Schlüssel, liest den Anmelde-Link aus der Ausgabe und wartet, bis der Nutzer sich angemeldet hat."""
+    try:
+        proc = subprocess.Popen([b, "up", nb_ssh_flag()], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, env=env)
+    except OSError as e:
+        with NB_LOCK:
+            NB_LOGIN.update(state="fail", msg="NetBird ließ sich nicht starten: " + str(e)[:100], proc=None)
+        return
+    with NB_LOCK:
+        NB_LOGIN["proc"] = proc
+    killer = threading.Timer(NB_LOGIN_MAX, lambda: proc.poll() is None and proc.kill())
+    killer.daemon = True
+    killer.start()
+    tail = []
+    try:
+        for line in proc.stdout:
+            line = NB_ANSI.sub("", line).strip()
+            if not line:
+                continue
+            tail = (tail + [line])[-3:]
+            m = NB_LOGIN_URL.search(line)
+            if m:
+                with NB_LOCK:
+                    if not NB_LOGIN["url"]:
+                        NB_LOGIN["url"] = m.group(0).rstrip(".,)")
+        rc = proc.wait()
+    finally:
+        killer.cancel()
+    with NB_LOCK:
+        cancelled = NB_LOGIN["state"] != "waiting"
+        if not cancelled:
+            if rc == 0:
+                NB_LOGIN.update(state="ok", url="", msg="")
+            else:
+                NB_LOGIN.update(state="fail", url="", msg=("Die Anmeldung hat nicht geklappt oder dauerte zu lange. " + " ".join(tail))[:200])
+        NB_LOGIN["proc"] = None
+
+
+def api_nb_login(req):
+    """Startet die Anmeldung mit dem NetBird-Konto. Der Link wird nur hier (nur Administratoren) angezeigt, nie gespeichert oder protokolliert."""
+    b = nb_bin()
+    if not b:
+        raise ApiError("NetBird ist nicht installiert.")
+    url = str((req.body or {}).get("url") or "").strip()
+    if url and not NB_URL_RE.match(url):
+        raise ApiError("Die Adresse des Management-Servers muss mit https:// beginnen.")
+    env = dict(os.environ)
+    env.pop("NB_SETUP_KEY", None)
+    if url:
+        env["NB_MANAGEMENT_URL"] = url
+    with NB_LOCK:
+        if NB_LOGIN["state"] == "waiting":
+            raise ApiError("Eine Anmeldung läuft schon. Öffne den Link weiter unten oder brich sie ab.")
+        NB_LOGIN.update(state="waiting", url="", msg="", t=time.time(), proc=None)
+    threading.Thread(target=nb_login_run, args=(b, env), daemon=True).start()
+    audit(req.user, "Fernzugriff: Anmeldung mit NetBird-Konto gestartet" + (" (eigener Management-Server)" if url else ""))
+    return {"ok": True}
+
+
+def api_nb_login_cancel(req):
+    with NB_LOCK:
+        proc = NB_LOGIN["proc"]
+        NB_LOGIN.update(state="idle", url="", msg="")
+    if proc and proc.poll() is None:
+        proc.kill()
+    audit(req.user, "Fernzugriff: Anmeldung abgebrochen")
+    return {"ok": True}
+
+
+def nb_login_view():
+    with NB_LOCK:
+        return {"state": NB_LOGIN["state"], "url": NB_LOGIN["url"] if NB_LOGIN["state"] == "waiting" else "", "msg": NB_LOGIN["msg"], "left": max(0, int(NB_LOGIN_MAX - (time.time() - NB_LOGIN["t"]))) if NB_LOGIN["state"] == "waiting" else 0}
+
+
+def api_nb(req):
+    st = nb_status()
+    if st and st.get("daemon") and st.get("ssh") is None:             # ältere NetBird-Versionen melden den SSH-Zustand nicht: dann gilt die Einstellung des Panels
+        st["ssh"] = nb_ssh_pref()
+    return {"login": nb_login_view(), "installed": bool(nb_bin()), "version": nb_version(), "st": st, "sshd": nb_sshd(), "port": PORT, "tls": TLS_ON, "fw": bool(fw_cfg_enabled())}
+
+
+def fw_cfg_enabled():
+    try:
+        return bool(fw_cfg()["enabled"])
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
+
+def api_nb_install(req):
+    import platform
+    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "armv6", "armv6l": "armv6"}.get(platform.machine().lower())
+    if not arch:
+        raise ApiError("Für diesen Prozessor gibt es kein fertiges NetBird-Programm.")
+    with NB_LOCK:
+        try:
+            rel = gm_json("https://api.github.com/repos/netbirdio/netbird/releases/latest")
+            tag = str(rel.get("tag_name") or "")
+            if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+                raise ApiError("Bei NetBird wurde keine gültige Version gefunden. Es wurde nichts installiert.")
+            ver = tag[1:]
+            tarname, sumname = f"netbird_{ver}_linux_{arch}.tar.gz", f"netbird_{ver}_checksums.txt"
+            base = f"https://github.com/netbirdio/netbird/releases/download/{tag}/"
+            names = [a.get("name") for a in rel.get("assets", [])]
+            if tarname not in names or sumname not in names:
+                raise ApiError("Bei NetBird wurde kein prüfbarer Download gefunden. Es wurde nichts installiert.")
+            sums = gm_http(base + sumname, 1024 * 1024).decode("utf-8", "replace")
+            m = re.search(r"^([0-9a-f]{64})\s+\*?" + re.escape(tarname) + r"\s*$", sums, re.M)
+            if not m:
+                raise ApiError("Die Prüfsumme fehlt. Es wurde nichts installiert.")
+            data = gm_http(base + tarname, 150 * 1024 * 1024)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise ApiError("Der Download hat nicht geklappt: " + str(e)[:100])
+        if hashlib.sha256(data).hexdigest() != m.group(1):
+            raise ApiError("Die geladene Datei ist nicht echt (Prüfsumme stimmt nicht). Es wurde nichts installiert.")
+        import tarfile, io
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+                mem = tf.getmember("netbird")
+                if not mem.isfile() or mem.size > 150 * 1024 * 1024:
+                    raise ValueError("kein Programm")
+                prog = tf.extractfile(mem).read()
+        except (KeyError, ValueError, tarfile.TarError, OSError):
+            raise ApiError("Das Paket enthält nicht das erwartete Programm. Es wurde nichts installiert.")
+        tmp = NB_BIN + ".part"
+        with open(tmp, "wb") as f:
+            f.write(prog)
+        os.chmod(tmp, 0o755)
+        rc, out, err = run([tmp, "version"], timeout=20)
+        if rc != 0:
+            os.remove(tmp)
+            raise ApiError("Das geladene Programm lässt sich nicht starten. Es wurde nichts installiert.")
+        os.replace(tmp, NB_BIN)
+        run([NB_BIN, "service", "install"], timeout=60)
+        run([NB_BIN, "service", "start"], timeout=60)
+    audit(req.user, f"Fernzugriff: NetBird {ver} installiert")
+    return {"ok": True}
+
+
+def api_nb_up(req):
+    b = nb_bin()
+    if not b:
+        raise ApiError("NetBird ist nicht installiert.")
+    b_ = req.body or {}
+    key = str(b_.get("key") or "").strip()
+    url = str(b_.get("url") or "").strip()
+    if not NB_KEY_RE.match(key):
+        raise ApiError("Der Schlüssel (Setup-Key) sieht nicht richtig aus.")
+    if url and not NB_URL_RE.match(url):
+        raise ApiError("Die Adresse des Management-Servers muss mit https:// beginnen.")
+    env = dict(os.environ, NB_SETUP_KEY=key)                         # Schlüssel nur per Umgebung, nicht in der Prozessliste
+    if url:
+        env["NB_MANAGEMENT_URL"] = url
+    try:
+        p = subprocess.run([b, "up", nb_ssh_flag()], capture_output=True, text=True, timeout=90, env=env)
+        rc, out, err = p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        rc, out, err = 124, "", "Zeitüberschreitung"
+    if rc != 0:
+        raise ApiError("Verbinden hat nicht geklappt: " + (err or out).replace(key, "***").strip()[-160:])
+    audit(req.user, "Fernzugriff: NetBird verbunden" + (" (eigener Management-Server)" if url else ""))
+    return {"ok": True}
+
+
+def api_nb_down(req):
+    b = nb_bin()
+    if not b:
+        raise ApiError("NetBird ist nicht installiert.")
+    need([b, "down"], timeout=40)
+    audit(req.user, "Fernzugriff: NetBird getrennt")
+    return {"ok": True}
+
+
+def api_nb_ssh(req):
+    """NetBird-SSH ein- oder ausschalten. Die Wahl wird gemerkt und gilt auch bei jedem neuen Verbinden."""
+    b = nb_bin()
+    if not b:
+        raise ApiError("NetBird ist nicht installiert.")
+    on = bool((req.body or {}).get("on"))
+    with cfg_lock:
+        c = dict(CFG.get("netbird") or {})
+        c["ssh"] = on
+        CFG["netbird"] = c
+        save_config()
+    flag = "--allow-server-ssh=" + ("true" if on else "false")
+    rc, out, err = run([b, "up", flag], timeout=60)
+    st = nb_status() or {}
+    if (rc != 0 or (st.get("ssh") is not None and st["ssh"] != on)) and st.get("daemon"):
+        rc, out, err = run([b, "down"], timeout=40)                      # Einstellung greift erst nach neuem Start der Verbindung (gespeicherte Anmeldung, kein neuer Key nötig)
+        rc, out, err = run([b, "up", flag], timeout=90)
+    if rc != 0:
+        raise ApiError("Das Umschalten hat nicht geklappt: " + ((err or out).strip().splitlines() or ["unbekannter Fehler"])[-1][:160])
+    audit(req.user, "Fernzugriff: NetBird-SSH " + ("erlaubt" if on else "abgeschaltet"))
+    return {"ok": True}
+
+
+def api_nb_remove(req):
+    b = nb_bin()
+    if not b:
+        return {"ok": True}
+    run([b, "down"], timeout=40)
+    run([b, "service", "stop"], timeout=40)
+    run([b, "service", "uninstall"], timeout=40)
+    try:
+        os.remove(NB_BIN)
+    except OSError:
+        pass
+    audit(req.user, "Fernzugriff: NetBird entfernt")
+    return {"ok": True}
 # Datei: py/spiele/grundlagen.py
 # Spiele-Server, Grundlagen: Konfiguration, Einträge der Server, Konstanten und gemeinsame Hilfen. Die
 # übrigen Dateien in spiele/ bauen darauf auf.
@@ -10364,7 +9721,8 @@ def spin_get(dev, default=0):
     """Ruhemodus-Einstellung dieser Platte in Minuten (-1 = Smart, 0 = aus). Gemerkt wird sie unter der stabilen Kennung."""
     sp = CFG.get("spindown", {})
     k = "id:" + disk_key(dev)
-    return int(sp[k]) if k in sp else int(sp.get(dev, default))
+    v = sp[k] if k in sp else sp.get(dev, default)
+    return int(v) if v is not None else None
 
 
 def spin_set(dev, m):
@@ -11755,6 +11113,13 @@ def web_body(s):
                 "    location ~ /\\. {", "        deny all;", "    }", "    location / {", "        try_files $uri $uri/ =404;", "        limit_except GET HEAD {", "            deny all;", "        }", "    }"]
 
 
+def web_v6_filter(text):
+    """Ohne IPv6 im System (zum Beispiel ipv6.disable=1) lehnt nginx jede Zeile „listen [::]:…“ ab: dann werden diese Zeilen weggelassen."""
+    if os.path.exists("/proc/net/if_inet6"):
+        return text
+    return "\n".join(x for x in text.split("\n") if not x.strip().startswith("listen [::]"))
+
+
 def web_build(sites, tunnel=False):
     out = ["# Von ServerPanel erzeugt. Änderungen von Hand gehen beim nächsten Speichern verloren.", "limit_req_zone $binary_remote_addr zone=sp_web:10m rate=20r/s;", "map $http_upgrade $sp_conn_upgrade {", "    default upgrade;", "    '' close;", "}", "",
            ] + ([] if os.path.exists(WEB_FRONT) else ["# Unbekannte Namen bekommen keine Antwort", "server {", "    listen 80;", "    listen [::]:80;", "    server_name _;", "    return 444;", "}", ""])
@@ -11772,10 +11137,10 @@ def web_build(sites, tunnel=False):
         out += ["# Tunnel: nur von diesem Server selbst erreichbar (127.0.0.1)", "server {", f"    listen 127.0.0.1:{WT_PORT} default_server;", "    server_name _;", "    return 444;", "}", ""]
         for s in sites:
             if own or ext or s.get("quick"):
-                cf = own or s.get("quick")                                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
+                cf = wk_site_cf(s["id"]) or s.get("quick")                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
                 out += [f"# tunnel {s['id']}", "server {", f"    listen 127.0.0.1:{WT_PORT};", f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{s['id']}.access.log;", f"    error_log {WEB_LOGS}/sp-{s['id']}.error.log warn;",
                         "    set_real_ip_from 127.0.0.1;", "    real_ip_header CF-Connecting-IP;" if cf else "    real_ip_header X-Forwarded-For;"] + ([] if cf else ["    real_ip_recursive on;"]) + web_body(s) + ["}", ""]
-    return "\n".join(out) + "\n"
+    return web_v6_filter("\n".join(out) + "\n")
 
 
 def web_front_text():
@@ -11785,13 +11150,13 @@ def web_front_text():
     if hn and WEB_HOST_RE.match(hn):
         name = '"~^' + re.escape(hn) + r'(\.(local|lan|home|internal|localdomain|fritz\.box))?$" 1;'
     scheme = "https" if TLS_ON else "http"
-    return "\n".join([
+    return web_v6_filter("\n".join([
         "# Von ServerPanel erzeugt. Wer die Adresse des Servers ohne Port aufruft, landet bei der Anmeldung des ServerPanels.",
         "map $host $sp_start_host {", "    default 0;", "    localhost 1;", '    "~^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" 1;', '    "~^\\[[0-9a-f:.]+\\]$" 1;'] + (["    " + name] if name else []) + ["}",
         "geo $sp_start_lan {", "    default 0;", "    127.0.0.0/8 1;", "    10.0.0.0/8 1;", "    172.16.0.0/12 1;", "    192.168.0.0/16 1;", "    169.254.0.0/16 1;", "    ::1/128 1;", "    fe80::/10 1;", "    fc00::/7 1;", "}",
         'map "$sp_start_host:$sp_start_lan" $sp_start_go {', "    default 0;", '    "1:1" 1;', "}", "",
         "server {", "    listen 80 default_server;", "    listen [::]:80 default_server;", "    server_name _;", "    server_tokens off;", "    access_log off;",
-        "    if ($sp_start_go = 0) {", "        return 444;", "    }", "    location / {", f"        return 302 {scheme}://$host:{PORT}/;", "    }", "}", ""])
+        "    if ($sp_start_go = 0) {", "        return 444;", "    }", "    location / {", f"        return 302 {scheme}://$host:{PORT}/;", "    }", "}", ""]))
 
 
 def web_is_stock(path):
@@ -12040,7 +11405,8 @@ def web_view(s):
     return {"id": sid, "name": s["name"], "domains": s["domains"], "kind": s["kind"], "proxy_port": s.get("proxy_port") or 0, "listing": bool(s.get("listing")), "auth_user": (s.get("auth") or {}).get("user", "") if (s.get("auth") or {}).get("hash") else "",
             "https": bool(s.get("https")), "cert_end": web_cert_end(sid) if s.get("https") else 0, "https_possible": all(web_public_name(d) for d in s["domains"]), "size": size, "files": files, "urls": urls,
             "quick": {"on": bool(s.get("quick")), "active": bool(s.get("quick")) and wt_active(wt_qname(sid)), "url": wt_quick_url(sid) if s.get("quick") and wt_active(wt_qname(sid)) else ""},
-            "cf_hosts": [h_ for h_, sid_ in web_cfg()["cf"].get("hosts", {}).items() if sid_ == sid and h_ in s["domains"]],
+            "cf_hosts": [x["host"] for x in wk_hosts_of(sid) if x["kind"] == "tunnel" and x["host"] in s["domains"]],
+            "verb": [x for x in wk_hosts_of(sid) if x["host"] in s["domains"]],
             "has_prev": s["kind"] == "static" and os.path.isdir(web_pub(sid) + ".prev"),
             "has_index": os.path.exists(os.path.join(web_pub(sid), "index.html")) or os.path.exists(os.path.join(web_pub(sid), "index.htm")) if s["kind"] == "static" else True}
 
@@ -12063,7 +11429,8 @@ def api_web(req):
     ng = web_nginx()
     ver = ""
     if ng:
-        ver = ((run([ng, "-v"], timeout=10)[2] or run([ng, "-v"], timeout=10)[1]) or "").strip().replace("nginx version: ", "")
+        _rc, _out, _err = run([ng, "-v"], timeout=10)
+        ver = (_err or _out or "").strip().replace("nginx version: ", "")
     return {"enabled": True, "nginx": {"installed": bool(ng), "version": ver, "active": bool(ng) and web_active()}, "certbot": bool(web_certbot()), "email": c["email"], "apt": apt_ok(), "root": WEB_ROOT,
             "sites": [web_view(s) for s in sorted(c["sites"].values(), key=lambda x: x["name"].lower())], "fw": web_fw_status(), "busy": web_busy_ports(), "panel_port": PORT, "tunnel": wt_view()}
 
@@ -12243,7 +11610,7 @@ def api_web_firewall(req):
 
 
 # Datei: py/webseiten/tunnel.py
-# Webseiten, Tunnel (Cloudflare): Seiten ohne Portfreigabe im Router erreichbar machen.
+# Webseiten, Tunnel und Konten: Seiten ohne Portfreigabe im Router erreichbar machen. Mehrere Anbieter-Konten, je Konto eigener Schlüssel und eigener Dienst.
 
 # ---- Tunnel (Cloudflare): Webseiten erreichbar machen, ohne im Router Ports freizugeben
 WT_BIN = "/usr/local/bin/cloudflared"
@@ -12252,6 +11619,12 @@ WT_UNIT_DIR = "/etc/systemd/system"
 WT_PORT = 18081                                                      # nur auf 127.0.0.1: hier holt der Tunnel die Seiten ab
 WT_OWN = "serverpanel-tunnel"
 WT_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/_=\-]{60,3000}$")
+WK_DIR = "/etc/serverpanel/konten"                                   # Schlüssel und Dienst-Umgebungen neuer Konten (Ordner 0700, Dateien 0600, nur root)
+CF_TOKEN_FILE = "/etc/serverpanel-cf.token"                          # das erste Konto („alt“) behält seine bisherigen Dateien
+CF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{20,80}$")
+WK_KID_RE = re.compile(r"^(alt|[a-z0-9]{4,12})$")
+WK_PROV = {"cloudflare": ("Cloudflare", "tunnel"), "ngrok": ("ngrok", "tunnel"), "tailscale": ("Tailscale", "tunnel"),
+           "ionos": ("IONOS", "dns"), "godaddy": ("GoDaddy", "dns"), "strato": ("Strato", "dns")}
 WT_URL_RE = re.compile(r"https://([a-z0-9][a-z0-9\-]{3,60})\.trycloudflare\.com")
 
 
@@ -12259,21 +11632,8 @@ def wt_bin():
     return WT_BIN if os.path.exists(WT_BIN) else (shutil.which("cloudflared") or "")
 
 
-def wt_own_set():
-    return os.path.exists(WT_ENV)
-
-
 def wt_qname(sid):
     return f"serverpanel-qtunnel-{sid}"
-
-
-def wt_unit_text(desc, execstart, env=False):
-    L = ["[Unit]", f"Description={desc}", "After=network-online.target", "Wants=network-online.target", "", "[Service]", "DynamicUser=yes", "Environment=HOME=/tmp"]
-    if env:
-        L.append(f"EnvironmentFile={WT_ENV}")
-    L += [f"ExecStart={execstart}", "Restart=on-failure", "RestartSec=5", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelTunables=yes",
-          "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK", "CapabilityBoundingSet=", "SystemCallArchitectures=native", "MemoryMax=300M", "", "[Install]", "WantedBy=multi-user.target", ""]
-    return "\n".join(L)
 
 
 def wt_write_unit(name, text):
@@ -12292,10 +11652,6 @@ def wt_remove_unit(name):
     run(["systemctl", "daemon-reload"], timeout=30)
 
 
-def wt_exec_own():
-    return f"{wt_bin()} tunnel --no-autoupdate --metrics 127.0.0.1:0 run"
-
-
 def wt_exec_quick(s):
     return f"{wt_bin()} tunnel --no-autoupdate --metrics 127.0.0.1:0 --url http://127.0.0.1:{WT_PORT} --http-host-header {s['domains'][0]}"
 
@@ -12309,41 +11665,6 @@ def wt_quick_url(sid):
     hits = WT_URL_RE.findall(out or "")
     hits = [h_ for h_ in hits if h_ != "api"]
     return f"https://{hits[-1]}.trycloudflare.com" if hits else ""
-
-
-def wt_wanted(sites):
-    return wt_own_set() or web_cfg()["tunnel_ext"] or any(s.get("quick") for s in sites)
-
-
-def wt_sync():
-    """Tunnel starten oder anhalten, je nachdem, ob Webseiten an sind."""
-    c = web_cfg()
-    on = c["enabled"] and bool(wt_bin())
-    if wt_own_set():
-        try:
-            wt_write_unit(WT_OWN, wt_unit_text("ServerPanel Tunnel", wt_exec_own(), True))
-        except OSError:
-            pass
-        run(["systemctl", "enable", "--now", WT_OWN + ".service"] if on else ["systemctl", "disable", "--now", WT_OWN + ".service"], timeout=60)
-    for s in c["sites"].values():
-        if s.get("quick"):
-            try:
-                wt_write_unit(wt_qname(s["id"]), wt_unit_text("ServerPanel Schnelltunnel " + s["id"], wt_exec_quick(s)))
-            except OSError:
-                pass
-            run(["systemctl", "enable", "--now", wt_qname(s["id"]) + ".service"] if on else ["systemctl", "disable", "--now", wt_qname(s["id"]) + ".service"], timeout=60)
-
-
-def wt_view():
-    b = wt_bin()
-    ver = ""
-    if b:
-        rc, out, err = run([b, "--version"], timeout=10)
-        m = re.search(r"version\s+(\S+)", out or "")
-        ver = m.group(1) if m else ""
-    c = web_cfg()
-    hosts = [{"host": h_, "site": sid_, "name": c["sites"][sid_]["name"]} for h_, sid_ in (c["cf"].get("hosts") or {}).items() if sid_ in c["sites"] and h_ in c["sites"][sid_]["domains"]]
-    return {"installed": bool(b), "version": ver, "ext": c["tunnel_ext"], "hosts": hosts, "cf_token": bool(wt_cf_saved()), "own": {"set": wt_own_set(), "active": wt_own_set() and wt_active(WT_OWN)}, "port": WT_PORT}
 
 
 def api_web_tunnel_install(req):
@@ -12383,29 +11704,6 @@ def api_web_tunnel_install(req):
     return {"ok": True}
 
 
-def wt_install_token(tok):
-    """Schlüssel speichern (nur für root lesbar), nginx-Abholstelle anlegen, Tunnel-Dienst starten."""
-    old = _read(WT_ENV, None) if os.path.exists(WT_ENV) else None
-    fd = os.open(WT_ENV, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(f"TUNNEL_TOKEN={tok}\n")
-    os.chmod(WT_ENV, 0o600)
-    try:
-        web_apply()
-    except ApiError:
-        if old is None:
-            os.remove(WT_ENV)
-        else:
-            with open(WT_ENV, "w") as f:
-                f.write(old)
-        raise
-    wt_write_unit(WT_OWN, wt_unit_text("ServerPanel Tunnel", wt_exec_own(), True))
-    rc, out, err = run(["systemctl", "enable", "--now", WT_OWN + ".service"], timeout=60)
-    run(["systemctl", "restart", WT_OWN + ".service"], timeout=60)
-    if rc != 0:
-        raise ApiError("Der Tunnel lässt sich nicht starten: " + (err or out).strip()[-200:])
-
-
 CF_API = "https://api.cloudflare.com/client/v4"
 
 
@@ -12432,179 +11730,6 @@ def wt_cf(method, path, token, body=None, what=""):
             raise ApiError((f"{what}: " if what else "") + f"Cloudflare erkennt den eingefügten Text nicht als API-Token (er hat {len(token)} Zeichen, ein Token hat meist 40). Kopiere beim Erstellen den langen „Token“-Wert aus dem grünen Feld ohne Leerzeichen, nicht die Token-ID oder Konto-ID.")
         raise ApiError((f"{what}: " if what else "") + "Cloudflare meldet: " + (msg or "Anfrage abgelehnt") + (" (Hat der Token die Rechte „Argo Tunnel (Legacy)“ (oder „Cloudflare One Connectors“) mit Edit sowie DNS · Edit und Zone · Read?)" if "uthenticat" in msg or "ermission" in msg else ""))
     return j.get("result")
-
-
-CF_TOKEN_FILE = "/etc/serverpanel-cf.token"
-CF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{20,80}$")
-
-
-def wt_cf_saved():
-    try:
-        t = open(CF_TOKEN_FILE).read().strip()
-    except OSError:
-        return ""
-    return t if CF_TOKEN_RE.match(t) else ""
-
-
-def wt_cf_store(tok):
-    fd = os.open(CF_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(tok + "\n")
-    os.chmod(CF_TOKEN_FILE, 0o600)
-
-
-def api_web_cf_token(req):
-    """Cloudflare-Token für alle Webseiten speichern (nur für root lesbar). Leer = vergessen."""
-    web_need_enabled()
-    tok = str(req.body.get("token") or "").strip()
-    if not tok:
-        try:
-            os.remove(CF_TOKEN_FILE)
-        except OSError:
-            pass
-        audit(req.user, "Webseiten: gespeicherter Cloudflare-Token gelöscht")
-        return {"ok": True, "zones": []}
-    if not CF_TOKEN_RE.match(tok):
-        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Token aus (Buchstaben, Ziffern, - und _).")
-    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Token prüfen") or []
-    wt_cf_store(tok)
-    audit(req.user, "Webseiten: Cloudflare-Token gespeichert")
-    return {"ok": True, "zones": [str(z.get("name")) for z in zones]}
-
-
-def api_web_cf_zones(req):
-    web_need_enabled()
-    tok = wt_cf_saved()
-    if not tok:
-        raise ApiError("Es ist noch kein Cloudflare-Token gespeichert.")
-    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Domains lesen") or []
-    return {"zones": [str(z.get("name")) for z in zones]}
-
-
-def api_web_cf_connect(req):
-    """Domain mit einem Klick über Cloudflare an die Webseite binden: Tunnel anlegen, Adresse eintragen, DNS setzen, Tunnel starten."""
-    web_need_enabled()
-    b = req.body
-    given = str(b.get("token") or "").strip()
-    tok = given or wt_cf_saved()
-    if not tok:
-        raise ApiError("Bitte den Cloudflare-API-Token einfügen.")
-    if not CF_TOKEN_RE.match(tok):
-        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Schlüssel aus (Buchstaben, Ziffern, - und _).")
-    host = web_domain_clean(b.get("hostname"))
-    if not web_public_name(host):
-        raise ApiError("Bitte eine Adresse deiner Domain angeben, zum Beispiel www.meine-seite.de.")
-    if not wt_bin():
-        raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
-    with WEB_LOCK:
-        s = dict(web_site(b.get("id")))
-        sites = dict(web_cfg()["sites"])
-        for o in sites.values():
-            if o["id"] != s["id"] and host in o["domains"]:
-                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
-        zones = wt_cf("GET", "/zones?per_page=50", tok, what="Schritt 1 von 5 (Domain suchen)") or []
-        fit = [z for z in zones if host == z.get("name") or host.endswith("." + str(z.get("name")))]
-        if not fit:
-            raise ApiError(f"Die Domain „{host}“ wurde in diesem Cloudflare-Konto nicht gefunden. Prüfe: Liegt die Domain bei Cloudflare, und darf der Token „Zone: Lesen“ für sie (Zonen-Ressource „Alle Zonen“ oder genau diese Domain)?" + (f" Gefundene Domains: {', '.join(str(z.get('name')) for z in zones[:5])}." if zones else " Der Token sieht gar keine Domains."))
-        zone = max(fit, key=lambda z: len(z["name"]))
-        if zone.get("status") not in (None, "active"):
-            raise ApiError(f"Die Domain „{zone['name']}“ ist bei Cloudflare noch nicht aktiv (Status „{zone.get('status')}“). Stelle zuerst bei deinem Domain-Anbieter die Nameserver auf die von Cloudflare um und warte, bis Cloudflare „Aktiv“ anzeigt.")
-        acc = (zone.get("account") or {}).get("id")
-        if not acc:
-            raise ApiError("Cloudflare hat die Konto-Kennung nicht geliefert.")
-        known = web_cfg()["cf"]
-        reuse = bool(known.get("tunnel")) and known.get("account") == acc and wt_own_set()
-        created, tid, tunnel_token = False, known.get("tunnel") if reuse else "", ""
-        try:
-            if reuse:
-                cfg_ = wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, what="Schritt 2 von 5 (Tunnel lesen)") or {}
-                ing = [dict(i, service=f"http://127.0.0.1:{WT_PORT}") for i in ((cfg_.get("config") or {}).get("ingress") or []) if i.get("hostname") and i.get("hostname") != host]
-            else:
-                t = wt_cf("POST", f"/accounts/{acc}/cfd_tunnel", tok, {"name": "serverpanel-" + re.sub(r"[^a-z0-9]+", "-", host)[:40] + "-" + secrets.token_hex(2), "config_src": "cloudflare"}, what="Schritt 2 von 5 (Tunnel anlegen)")
-                tid, created = t["id"], True
-                tunnel_token = t.get("token") or wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/token", tok, what="Schritt 2 von 5 (Tunnel-Schlüssel holen)")
-                ing = []
-            wt_cf("PUT", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, {"config": {"ingress": ing + [{"hostname": host, "service": f"http://127.0.0.1:{WT_PORT}"}, {"service": "http_status:404"}]}}, what="Schritt 3 von 5 (Adresse im Tunnel eintragen)")
-            have = wt_cf("GET", f"/zones/{zone['id']}/dns_records?name={host}&per_page=10", tok, what="Schritt 4 von 5 (DNS prüfen)") or []
-            rec = {"type": "CNAME", "name": host, "content": f"{tid}.cfargotunnel.com", "proxied": True, "comment": "ServerPanel"}
-            clash = [r for r in have if r.get("type") != "CNAME"]
-            if clash:
-                raise ApiError(f"Bei Cloudflare gibt es für „{host}“ schon einen {clash[0].get('type')}-Eintrag. Lösche ihn dort oder nimm eine andere Adresse.")
-            if have:
-                wt_cf("PUT", f"/zones/{zone['id']}/dns_records/{have[0]['id']}", tok, rec, what="Schritt 4 von 5 (DNS ändern)")
-            else:
-                wt_cf("POST", f"/zones/{zone['id']}/dns_records", tok, rec, what="Schritt 4 von 5 (DNS eintragen)")
-        except Exception:
-            if created:
-                try:
-                    wt_cf("DELETE", f"/accounts/{acc}/cfd_tunnel/{tid}", tok)
-                except ApiError:
-                    pass
-            raise
-        if host not in s["domains"]:
-            if len(s["domains"]) >= 5:
-                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
-            s["domains"] = s["domains"] + [host]
-            s["https"] = False                                           # ein vorhandenes Zertifikat deckt die neue Adresse nicht ab
-        sites[s["id"]] = s
-        web_commit(sites)
-        if created:
-            wt_install_token(tunnel_token)
-        hosts = dict(known.get("hosts") or {}) if reuse else {}
-        hosts[host] = s["id"]
-        web_save(cf={"account": acc, "tunnel": tid, "hosts": hosts})
-        if given and b.get("remember") is True:                           # ein Token für alle Webseiten: merken, nur für root lesbar
-            wt_cf_store(given)
-    status = ""
-    for _ in range(12):                                                  # bis zu 24 Sekunden warten, bis sich der Tunnel bei Cloudflare meldet
-        try:
-            status = str((wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}", tok, what="Schritt 5 von 5 (Tunnel prüfen)") or {}).get("status") or "")
-        except ApiError:
-            break
-        if status == "healthy":
-            break
-        time.sleep(2)
-    audit(req.user, f"Webseiten: Domain {host} über Cloudflare mit „{s['name']}“ verbunden (Tunnel: {status or 'unbekannt'})")
-    return {"ok": True, "url": "https://" + host, "new_tunnel": created, "status": status, "healthy": status == "healthy", "log": wt_log(WT_OWN) if status != "healthy" else []}
-
-
-def api_web_tunnel_token(req):
-    """Eigener Tunnel mit dem Schlüssel aus dem Cloudflare-Konto. Leer = entfernen."""
-    web_need_enabled()
-    tok = str(req.body.get("token") or "").strip()
-    with WEB_LOCK:
-        if not tok:
-            wt_remove_unit(WT_OWN)
-            try:
-                os.remove(WT_ENV)
-            except OSError:
-                pass
-            web_save(cf={})
-            web_apply()
-            audit(req.user, "Webseiten: eigener Tunnel entfernt")
-            return {"ok": True}
-        if not wt_bin():
-            raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
-        if tok.lower().startswith(("cloudflared ", "sudo ")) or " " in tok:
-            m = re.search(r"(eyJ[A-Za-z0-9+/_=\-]{50,})", tok)
-            tok = m.group(1) if m else tok                              # Aus dem Installationsbefehl von Cloudflare den Schlüssel herausholen
-        if not WT_TOKEN_RE.match(tok):
-            raise ApiError("Das sieht nicht wie ein Tunnel-Schlüssel aus. Er beginnt mit „eyJ“ und ist sehr lang (aus dem Cloudflare-Konto kopieren).")
-        wt_install_token(tok)
-    audit(req.user, "Webseiten: eigener Tunnel eingerichtet")
-    return {"ok": True}
-
-
-def wt_log(name):
-    rc, out, err = run(["journalctl", "-u", name + ".service", "-n", "25", "--no-pager", "-o", "cat"], timeout=15)
-    return [re.sub(r"eyJ[A-Za-z0-9+/_=\-]{20,}", "…", x)[:240] for x in (out or "").splitlines()[-25:]]
-
-
-def api_web_tunnel_log(req):
-    web_need_enabled()
-    sid = str(req.body.get("id") or "")
-    name = wt_qname(web_site(sid)["id"]) if sid else WT_OWN
-    return {"lines": wt_log(name), "active": wt_active(name)}
 
 
 def api_web_tunnel_ext(req):
@@ -12650,6 +11775,746 @@ def api_web_quick(req):
     return {"ok": True}
 
 
+# Datei: py/webseiten/konten.py
+# Webseiten, Konten: mehrere Konten je Anbieter (Tunnel: Cloudflare, ngrok, Tailscale; Domain/DNS: IONOS, GoDaddy, Strato).
+# Jedes Konto hat seinen eigenen Schlüssel (nur root lesbar, wird nie angezeigt oder protokolliert) und, bei Tunneln, einen eigenen Dienst.
+
+# ---- Konten: Verwaltung
+def wk_migrate():
+    """Das bisherige einzelne Cloudflare-Konto wird zum Konto „alt“ (gleiche Dateien, gleicher Dienst: nichts geht kaputt)."""
+    with cfg_lock:
+        w = dict(CFG.get("web") or {})
+        k = dict(w.get("konten") or {})
+        cf = w.get("cf") if isinstance(w.get("cf"), dict) else {}
+        if "alt" in k or not (cf or os.path.exists(WT_ENV) or os.path.exists(CF_TOKEN_FILE)):
+            return
+        k["alt"] = {"prov": "cloudflare", "label": "Cloudflare", "hosts": dict(cf.get("hosts") or {}), "meta": {"account": cf.get("account") or "", "tunnel": cf.get("tunnel") or "", "manual": not cf.get("tunnel")}}
+        w["konten"], w["cf"] = k, {}
+        CFG["web"] = w
+        save_config()
+
+
+def wk_all():
+    wk_migrate()
+    with cfg_lock:
+        k = (CFG.get("web") or {}).get("konten")
+        return {a: dict(b) for a, b in k.items() if WK_KID_RE.match(str(a)) and isinstance(b, dict) and b.get("prov") in WK_PROV} if isinstance(k, dict) else {}
+
+
+def wk_get(kid):
+    r = wk_all().get(str(kid or ""))
+    if not r:
+        raise ApiError("Dieses Konto gibt es nicht.", 404)
+    r["id"] = str(kid)
+    return r
+
+
+def wk_kind(rec):
+    return WK_PROV[rec["prov"]][1]
+
+
+def wk_put(kid, rec):
+    with cfg_lock:
+        w = dict(CFG.get("web") or {})
+        k = dict(w.get("konten") or {})
+        k[kid] = {x: y for x, y in rec.items() if x != "id"}
+        w["konten"] = k
+        CFG["web"] = w
+        save_config()
+
+
+def wk_drop(kid):
+    with cfg_lock:
+        w = dict(CFG.get("web") or {})
+        k = dict(w.get("konten") or {})
+        k.pop(kid, None)
+        w["konten"] = k
+        CFG["web"] = w
+        save_config()
+
+
+def wk_unit(kid):
+    return WT_OWN if kid == "alt" else "serverpanel-tunnel-" + kid
+
+
+def wk_envf(kid):
+    return WT_ENV if kid == "alt" else f"{WK_DIR}/{kid}.env"
+
+
+def wk_tokf(kid):
+    return CF_TOKEN_FILE if kid == "alt" else f"{WK_DIR}/{kid}.token"
+
+
+def wk_write(path, text):
+    """Geheimnis speichern: Ordner nur für root, Datei 0600, keine Links."""
+    d = os.path.dirname(path)
+    if d == WK_DIR:
+        os.makedirs(WK_DIR, mode=0o700, exist_ok=True)
+        os.chmod(WK_DIR, 0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
+
+
+def wk_secret(kid):
+    try:
+        return open(wk_tokf(kid)).read().strip()
+    except OSError:
+        return ""
+
+
+def wk_rm_files(kid):
+    for p in (wk_envf(kid), wk_tokf(kid)):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def wk_tunnels():
+    return {a: b for a, b in wk_all().items() if wk_kind(b) == "tunnel"}
+
+
+def wt_own_set():
+    return any(os.path.exists(wk_envf(a)) for a in wk_tunnels())
+
+
+def wt_wanted(sites):
+    return wt_own_set() or web_cfg()["tunnel_ext"] or any(s.get("quick") for s in sites)
+
+
+def wk_site_cf(sid):
+    """Kommen die Besucher dieser Webseite über Cloudflare (dann steht die Besucher-IP im Cloudflare-Kopf)?"""
+    t = wk_tunnels()
+    cfk = [b for b in t.values() if b["prov"] == "cloudflare"]
+    own = any(sid in (b.get("hosts") or {}).values() for b in cfk)
+    manual = any((b.get("meta") or {}).get("manual") for b in cfk)
+    other = any(sid in (b.get("hosts") or {}).values() for b in t.values() if b["prov"] != "cloudflare")
+    return own or manual or (bool(cfk) and not other)
+
+
+def wk_hosts_of(sid):
+    res = []
+    for a, b in wk_all().items():
+        for h_, s_ in (b.get("hosts") or {}).items():
+            if s_ == sid:
+                res.append({"host": h_, "konto": a, "prov": b["prov"], "name": WK_PROV[b["prov"]][0], "label": b.get("label") or WK_PROV[b["prov"]][0], "kind": wk_kind(b)})
+    return res
+
+
+# ---- Dienste der Tunnel-Konten
+def wt_unit_text(desc, execstart, env="", extra=None):
+    L = ["[Unit]", f"Description={desc}", "After=network-online.target", "Wants=network-online.target", "", "[Service]", "DynamicUser=yes", "Environment=HOME=/tmp"]
+    if env:
+        L.append(f"EnvironmentFile={env}")
+    L += list(extra or [])
+    L += [f"ExecStart={execstart}", "Restart=on-failure", "RestartSec=5", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelTunables=yes",
+          "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK", "CapabilityBoundingSet=", "SystemCallArchitectures=native", "MemoryMax=300M", "", "[Install]", "WantedBy=multi-user.target", ""]
+    return "\n".join(L)
+
+
+def wk_prog(prov):
+    """Programm des Anbieters: Pfad, sonst leer."""
+    if prov == "cloudflare":
+        return wt_bin()
+    if prov == "ngrok":
+        return shutil.which("ngrok") or ""
+    if prov == "tailscale":
+        return (shutil.which("tailscale") or "") if shutil.which("tailscaled") else ""
+    return "x"
+
+
+def wk_unit_for(kid, rec):
+    """Dienstdatei eines Tunnel-Kontos. Gibt (Text, Umgebungs-Datei) zurück."""
+    p, m = rec["prov"], rec.get("meta") or {}
+    prog = wk_prog(p)
+    if p == "cloudflare":
+        return wt_unit_text("ServerPanel Tunnel (Cloudflare) " + kid, f"{prog} tunnel --no-autoupdate --metrics 127.0.0.1:0 run", wk_envf(kid))
+    if p == "ngrok":
+        return wt_unit_text("ServerPanel Tunnel (ngrok) " + kid, f"{prog} http --url=https://{m['host']} --log=stdout 127.0.0.1:{WT_PORT}", wk_envf(kid))
+    tsd, name = shutil.which("tailscaled"), "serverpanel-ts-" + kid
+    sock = f"/run/{name}/ts.sock"
+    script = (f"{tsd} --tun=userspace-networking --state=/var/lib/{name}/ts.state --socket={sock} & sleep 4; "
+              f"{prog} --socket={sock} up --authkey=$$TS_AUTHKEY --hostname={m['hostname']} --accept-dns=false; {prog} --socket={sock} funnel --bg {WT_PORT}; wait")
+    return wt_unit_text("ServerPanel Tunnel (Tailscale) " + kid, "/bin/sh -c '" + script + "'", wk_envf(kid), [f"StateDirectory={name}", f"RuntimeDirectory={name}"])
+
+
+def wk_start(kid, rec, restart=False):
+    wt_write_unit(wk_unit(kid), wk_unit_for(kid, rec))
+    rc, out, err = run(["systemctl", "enable", "--now", wk_unit(kid) + ".service"], timeout=60)
+    if restart:
+        run(["systemctl", "restart", wk_unit(kid) + ".service"], timeout=60)
+    if rc != 0:
+        raise ApiError("Der Tunnel lässt sich nicht starten: " + (err or out).strip()[-200:])
+
+
+def wt_sync():
+    """Tunnel starten oder anhalten, je nachdem, ob Webseiten an sind."""
+    c = web_cfg()
+    for kid, rec in wk_tunnels().items():
+        on = c["enabled"] and bool(wk_prog(rec["prov"]))
+        if not os.path.exists(wk_envf(kid)):
+            continue
+        try:
+            wt_write_unit(wk_unit(kid), wk_unit_for(kid, rec))
+        except (OSError, KeyError):
+            pass
+        run(["systemctl", "enable", "--now", wk_unit(kid) + ".service"] if on else ["systemctl", "disable", "--now", wk_unit(kid) + ".service"], timeout=60)
+    on = c["enabled"] and bool(wt_bin())
+    for s in c["sites"].values():
+        if s.get("quick"):
+            try:
+                wt_write_unit(wt_qname(s["id"]), wt_unit_text("ServerPanel Schnelltunnel " + s["id"], wt_exec_quick(s)))
+            except OSError:
+                pass
+            run(["systemctl", "enable", "--now", wt_qname(s["id"]) + ".service"] if on else ["systemctl", "disable", "--now", wt_qname(s["id"]) + ".service"], timeout=60)
+
+
+def wk_install(kid, rec, envtext):
+    """Schlüssel für den Dienst speichern, nginx-Abholstelle anlegen, Dienst starten. Bei einem Fehler bleibt alles wie vorher."""
+    envp = wk_envf(kid)
+    old = _read(envp, None) if os.path.exists(envp) else None
+    wk_write(envp, envtext)
+    try:
+        web_apply()
+    except ApiError:
+        if old is None:
+            os.remove(envp)
+        else:
+            wk_write(envp, old)
+        raise
+    wk_start(kid, rec, restart=True)
+
+
+def wk_status(kid, rec):
+    if wk_kind(rec) == "tunnel":
+        return {"set": os.path.exists(wk_envf(kid)), "active": os.path.exists(wk_envf(kid)) and wt_active(wk_unit(kid))}
+    return {"set": True, "active": True}
+
+
+def wt_view():
+    b = wt_bin()
+    ver = ""
+    if b:
+        rc, out, err = run([b, "--version"], timeout=10)
+        m = re.search(r"version\s+(\S+)", out or "")
+        ver = m.group(1) if m else ""
+    c = web_cfg()
+    konten, hosts, any_active = [], [], False
+    for kid, rec in sorted(wk_all().items(), key=lambda x: (WK_PROV[x[1]["prov"]][1] != "tunnel", x[0])):
+        st = wk_status(kid, rec)
+        hs = [{"host": h_, "site": s_, "name": c["sites"][s_]["name"]} for h_, s_ in (rec.get("hosts") or {}).items() if s_ in c["sites"] and h_ in c["sites"][s_]["domains"]]
+        meta = rec.get("meta") or {}
+        k = wk_kind(rec)
+        if k == "tunnel":
+            hosts += hs
+            any_active = any_active or st["active"]
+        konten.append({"id": kid, "prov": rec["prov"], "name": WK_PROV[rec["prov"]][0], "kind": k, "label": str(rec.get("label") or WK_PROV[rec["prov"]][0]), "hosts": hs, "set": st["set"], "active": st["active"],
+                       "prog": bool(wk_prog(rec["prov"])), "token": os.path.exists(wk_tokf(kid)), "manual": bool(meta.get("manual")), "ip": str(meta.get("ip") or ""), "at": meta.get("at") or 0, "err": str(meta.get("err") or ""), "host": str(meta.get("host") or "")})
+    return {"installed": bool(b), "version": ver, "ext": c["tunnel_ext"], "hosts": hosts, "konten": konten, "own": {"set": wt_own_set(), "active": any_active},
+            "progs": {"cloudflare": bool(b), "ngrok": bool(wk_prog("ngrok")), "tailscale": bool(wk_prog("tailscale"))}, "port": WT_PORT,
+            "provs": [{"id": a, "name": n, "kind": k} for a, (n, k) in WK_PROV.items()]}
+
+
+def wk_label(b, prov):
+    t = re.sub(r"[\x00-\x1f\x7f<>]", "", str(b.get("label") or "")).strip()[:40]
+    return t or WK_PROV[prov][0]
+
+
+def wk_new_id():
+    taken = set(wk_all())
+    while True:
+        k = "k" + secrets.token_hex(3)
+        if k not in taken:
+            return k
+
+
+# ---- Cloudflare (API-Token, ein Tunnel je Cloudflare-Konto)
+def wk_cf_zone(tok, host):
+    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Schritt 1 von 5 (Domain suchen)") or []
+    fit = [z for z in zones if host == z.get("name") or host.endswith("." + str(z.get("name")))]
+    return zones, (max(fit, key=lambda z: len(z["name"])) if fit else None)
+
+
+def api_web_cf_token(req):
+    """Cloudflare-Token prüfen und (wenn ein Konto angegeben ist) für dieses Konto speichern. Leer = vergessen."""
+    web_need_enabled()
+    kid = str(req.body.get("konto") or "")
+    tok = str(req.body.get("token") or "").strip()
+    if not tok:
+        rec = wk_get(kid)
+        try:
+            os.remove(wk_tokf(kid))
+        except OSError:
+            pass
+        audit(req.user, f"Webseiten: gespeicherter Token von „{rec.get('label')}“ gelöscht")
+        return {"ok": True, "zones": []}
+    if not CF_TOKEN_RE.match(tok):
+        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Token aus (Buchstaben, Ziffern, - und _).")
+    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Token prüfen") or []
+    if kid:
+        rec = wk_get(kid)
+        wk_write(wk_tokf(kid), tok + "\n")
+        audit(req.user, f"Webseiten: Token von „{rec.get('label')}“ ersetzt")
+    return {"ok": True, "zones": [str(z.get("name")) for z in zones]}
+
+
+def api_web_cf_zones(req):
+    web_need_enabled()
+    tok = wk_secret(str(req.body.get("konto") or ""))
+    if not tok:
+        raise ApiError("Für dieses Konto ist kein Token gespeichert.")
+    zones = wt_cf("GET", "/zones?per_page=50", tok, what="Domains lesen") or []
+    return {"zones": [str(z.get("name")) for z in zones]}
+
+
+def api_web_cf_connect(req):
+    """Domain mit einem Klick über Cloudflare an die Webseite binden: Konto finden oder anlegen, Tunnel anlegen, Adresse eintragen, DNS setzen, Tunnel starten."""
+    web_need_enabled()
+    b = req.body
+    given = str(b.get("token") or "").strip()
+    kid0 = str(b.get("konto") or "")
+    rec0 = wk_get(kid0) if kid0 else None
+    if rec0 and rec0["prov"] != "cloudflare":
+        raise ApiError("Dieses Konto gehört nicht zu Cloudflare.")
+    tok = given or (wk_secret(kid0) if kid0 else "")
+    if not tok:
+        raise ApiError("Bitte den Cloudflare-API-Token einfügen.")
+    if not CF_TOKEN_RE.match(tok):
+        raise ApiError("Das sieht nicht wie ein Cloudflare-API-Schlüssel aus (Buchstaben, Ziffern, - und _).")
+    host = web_domain_clean(b.get("hostname"))
+    if not web_public_name(host):
+        raise ApiError("Bitte eine Adresse deiner Domain angeben, zum Beispiel www.meine-seite.de.")
+    if not wt_bin():
+        raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
+    with WEB_LOCK:
+        s = dict(web_site(b.get("id")))
+        sites = dict(web_cfg()["sites"])
+        for o in sites.values():
+            if o["id"] != s["id"] and host in o["domains"]:
+                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        zones, zone = wk_cf_zone(tok, host)
+        if not zone:
+            raise ApiError(f"Die Domain „{host}“ wurde in diesem Cloudflare-Konto nicht gefunden. Prüfe: Liegt die Domain bei Cloudflare, und darf der Token „Zone: Lesen“ für sie (Zonen-Ressource „Alle Zonen“ oder genau diese Domain)?" + (f" Gefundene Domains: {', '.join(str(z.get('name')) for z in zones[:5])}." if zones else " Der Token sieht gar keine Domains."))
+        if zone.get("status") not in (None, "active"):
+            raise ApiError(f"Die Domain „{zone['name']}“ ist bei Cloudflare noch nicht aktiv (Status „{zone.get('status')}“). Stelle zuerst bei deinem Domain-Anbieter die Nameserver auf die von Cloudflare um und warte, bis Cloudflare „Aktiv“ anzeigt.")
+        acc = (zone.get("account") or {}).get("id")
+        if not acc:
+            raise ApiError("Cloudflare hat die Konto-Kennung nicht geliefert.")
+        kid, rec = kid0, rec0
+        if rec and (rec.get("meta") or {}).get("account") not in (None, "", acc):
+            raise ApiError(f"Die Domain „{host}“ liegt in einem anderen Cloudflare-Konto als „{rec.get('label')}“. Wähle „Neues Konto“ und füge den Token des richtigen Kontos ein.")
+        if not rec:                                                      # ein Token aus einem schon bekannten Cloudflare-Konto gehört zu diesem Konto
+            for a_, r_ in wk_all().items():
+                if r_["prov"] == "cloudflare" and (r_.get("meta") or {}).get("account") == acc:
+                    kid, rec = a_, dict(r_, id=a_)
+                    break
+        new_konto = rec is None
+        if new_konto:
+            kid = wk_new_id()
+            rec = {"prov": "cloudflare", "label": wk_label(b, "cloudflare") if str(b.get("label") or "").strip() else "Cloudflare " + str(zone["name"]), "hosts": {}, "meta": {"account": acc, "tunnel": ""}}
+        meta = dict(rec.get("meta") or {})
+        reuse = bool(meta.get("tunnel")) and os.path.exists(wk_envf(kid))
+        created, tid, tunnel_token = False, meta.get("tunnel") if reuse else "", ""
+        try:
+            if reuse:
+                cfg_ = wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, what="Schritt 2 von 5 (Tunnel lesen)") or {}
+                ing = [dict(i, service=f"http://127.0.0.1:{WT_PORT}") for i in ((cfg_.get("config") or {}).get("ingress") or []) if i.get("hostname") and i.get("hostname") != host]
+            else:
+                t = wt_cf("POST", f"/accounts/{acc}/cfd_tunnel", tok, {"name": "serverpanel-" + re.sub(r"[^a-z0-9]+", "-", host)[:40] + "-" + secrets.token_hex(2), "config_src": "cloudflare"}, what="Schritt 2 von 5 (Tunnel anlegen)")
+                tid, created = t["id"], True
+                tunnel_token = t.get("token") or wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}/token", tok, what="Schritt 2 von 5 (Tunnel-Schlüssel holen)")
+                ing = []
+            wt_cf("PUT", f"/accounts/{acc}/cfd_tunnel/{tid}/configurations", tok, {"config": {"ingress": ing + [{"hostname": host, "service": f"http://127.0.0.1:{WT_PORT}"}, {"service": "http_status:404"}]}}, what="Schritt 3 von 5 (Adresse im Tunnel eintragen)")
+            have = wt_cf("GET", f"/zones/{zone['id']}/dns_records?name={host}&per_page=10", tok, what="Schritt 4 von 5 (DNS prüfen)") or []
+            dns = {"type": "CNAME", "name": host, "content": f"{tid}.cfargotunnel.com", "proxied": True, "comment": "ServerPanel"}
+            clash = [r for r in have if r.get("type") != "CNAME"]
+            if clash:
+                raise ApiError(f"Bei Cloudflare gibt es für „{host}“ schon einen {clash[0].get('type')}-Eintrag. Lösche ihn dort oder nimm eine andere Adresse.")
+            if have:
+                wt_cf("PUT", f"/zones/{zone['id']}/dns_records/{have[0]['id']}", tok, dns, what="Schritt 4 von 5 (DNS ändern)")
+            else:
+                wt_cf("POST", f"/zones/{zone['id']}/dns_records", tok, dns, what="Schritt 4 von 5 (DNS eintragen)")
+        except Exception:
+            if created:
+                try:
+                    wt_cf("DELETE", f"/accounts/{acc}/cfd_tunnel/{tid}", tok)
+                except ApiError:
+                    pass
+            raise
+        if host not in s["domains"]:
+            if len(s["domains"]) >= 5:
+                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
+            s["domains"] = s["domains"] + [host]
+            s["https"] = False                                           # ein vorhandenes Zertifikat deckt die neue Adresse nicht ab
+        sites[s["id"]] = s
+        web_commit(sites)
+        meta.update({"account": acc, "tunnel": tid})
+        rec["meta"] = meta
+        hosts = dict(rec.get("hosts") or {})
+        hosts[host] = s["id"]
+        rec["hosts"] = hosts
+        wk_put(kid, rec)                                                 # erst das Konto, dann der Dienst: wt_unit_for liest es von hier
+        if created:
+            wk_install(kid, rec, f"TUNNEL_TOKEN={tunnel_token}\n")
+        if given and b.get("remember") is not False:                     # Token merken (nur root lesbar), damit weitere Adressen nur die Adresse brauchen
+            wk_write(wk_tokf(kid), given + "\n")
+    status = ""
+    for _ in range(12):                                                  # bis zu 24 Sekunden warten, bis sich der Tunnel bei Cloudflare meldet
+        try:
+            status = str((wt_cf("GET", f"/accounts/{acc}/cfd_tunnel/{tid}", tok, what="Schritt 5 von 5 (Tunnel prüfen)") or {}).get("status") or "")
+        except ApiError:
+            break
+        if status == "healthy":
+            break
+        time.sleep(2)
+    audit(req.user, f"Webseiten: Domain {host} über Cloudflare-Konto „{rec.get('label')}“ mit „{s['name']}“ verbunden (Tunnel: {status or 'unbekannt'})")
+    return {"ok": True, "url": "https://" + host, "konto": kid, "new_tunnel": created, "status": status, "healthy": status == "healthy", "log": wt_log(wk_unit(kid)) if status != "healthy" else []}
+
+
+def api_web_tunnel_token(req):
+    """Cloudflare-Tunnel mit dem Schlüssel aus dem Cloudflare-Konto von Hand. Mit „konto“ wird der Schlüssel dieses Kontos ersetzt, sonst entsteht ein neues Konto."""
+    web_need_enabled()
+    tok = str(req.body.get("token") or "").strip()
+    kid = str(req.body.get("konto") or "")
+    with WEB_LOCK:
+        if not tok:
+            raise ApiError("Bitte den Tunnel-Schlüssel einfügen.")
+        if not wt_bin():
+            raise ApiError("Dafür muss zuerst das Tunnel-Programm installiert werden.")
+        if tok.lower().startswith(("cloudflared ", "sudo ")) or " " in tok:
+            m = re.search(r"(eyJ[A-Za-z0-9+/_=\-]{50,})", tok)
+            tok = m.group(1) if m else tok                              # Aus dem Installationsbefehl von Cloudflare den Schlüssel herausholen
+        if not WT_TOKEN_RE.match(tok):
+            raise ApiError("Das sieht nicht wie ein Tunnel-Schlüssel aus. Er beginnt mit „eyJ“ und ist sehr lang (aus dem Cloudflare-Konto kopieren).")
+        if kid:
+            rec = wk_get(kid)
+        else:
+            kid = wk_new_id()
+            rec = {"prov": "cloudflare", "label": wk_label(req.body, "cloudflare") if str(req.body.get("label") or "").strip() else "Cloudflare (Tunnel-Schlüssel)", "hosts": {}, "meta": {"manual": True}}
+            wk_put(kid, rec)
+        try:
+            wk_install(kid, rec, f"TUNNEL_TOKEN={tok}\n")
+        except ApiError:
+            if not wk_all().get(kid, {}).get("hosts") and not os.path.exists(wk_envf(kid)):
+                wk_drop(kid)
+            raise
+    audit(req.user, f"Webseiten: Tunnel „{rec.get('label')}“ mit Schlüssel eingerichtet")
+    return {"ok": True, "konto": kid}
+
+
+# ---- Tunnel mit Authtoken: ngrok, Tailscale
+KT_RE = {"ngrok": re.compile(r"^[A-Za-z0-9_]{20,120}$"), "tailscale": re.compile(r"^tskey-[A-Za-z0-9_\-]{10,200}$")}
+KT_VAR = {"ngrok": "NGROK_AUTHTOKEN", "tailscale": "TS_AUTHKEY"}
+
+
+def api_web_konto_add(req):
+    """Neues Konto. Tunnel (ngrok, Tailscale): Schlüssel und öffentliche Adresse, der Dienst startet sofort. Domain-Anbieter (IONOS, GoDaddy, Strato): nur die Zugangsdaten."""
+    web_need_enabled()
+    b = req.body
+    prov = str(b.get("prov") or "")
+    if prov not in WK_PROV or prov == "cloudflare":
+        raise ApiError("Diesen Anbieter gibt es nicht.")
+    a, c_ = str(b.get("a") or "").strip(), str(b.get("b") or "").strip()
+    if WK_PROV[prov][1] == "dns":
+        sec = wk_dns_secret(prov, a, c_)
+        with WEB_LOCK:
+            kid = wk_new_id()
+            rec = {"prov": prov, "label": wk_label(b, prov), "hosts": {}, "meta": {}}
+            if prov in ("ionos", "godaddy"):
+                try:
+                    wk_dns_domains(prov, sec)                            # Zugang gleich prüfen
+                except ApiError:
+                    raise
+            wk_write(wk_tokf(kid), sec + "\n")
+            wk_put(kid, rec)
+        audit(req.user, f"Webseiten: Konto „{rec['label']}“ ({WK_PROV[prov][0]}) angelegt")
+        return {"ok": True, "konto": kid}
+    if not wk_prog(prov):
+        raise ApiError(f"{WK_PROV[prov][0]} ist auf diesem Server noch nicht installiert. Die Anleitung (!) zeigt, wie.")
+    if not KT_RE[prov].match(a):
+        raise ApiError("Das sieht nicht wie ein " + ("ngrok-Authtoken" if prov == "ngrok" else "Tailscale-Auth-Key (beginnt mit „tskey-“)") + " aus.")
+    host = web_domain_clean(b.get("host"))
+    if not web_public_name(host):
+        raise ApiError("Bitte die öffentliche Adresse eintragen, zum Beispiel " + ("dein-name.ngrok-free.app." if prov == "ngrok" else "mein-server.dein-tailnet.ts.net."))
+    with WEB_LOCK:
+        s = dict(web_site(b.get("id")))
+        sites = dict(web_cfg()["sites"])
+        for o in sites.values():
+            if o["id"] != s["id"] and host in o["domains"]:
+                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        for r_ in wk_all().values():
+            if host in (r_.get("hosts") or {}) and (r_.get("hosts") or {})[host] != s["id"]:
+                raise ApiError(f"„{host}“ ist schon mit einem anderen Konto verbunden.")
+        old_sites = dict(sites)
+        if host not in s["domains"]:
+            if len(s["domains"]) >= 5:
+                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
+            s["domains"] = s["domains"] + [host]
+            s["https"] = False
+        sites[s["id"]] = s
+        kid = wk_new_id()
+        rec = {"prov": prov, "label": wk_label(b, prov) if str(b.get("label") or "").strip() else f"{WK_PROV[prov][0]} {host}", "hosts": {host: s["id"]}, "meta": {"host": host, "hostname": re.sub(r"[^a-z0-9\-]+", "-", host.split(".")[0])[:40] or "serverpanel"}}
+        web_commit(sites)
+        wk_put(kid, rec)
+        try:
+            wk_install(kid, rec, f"{KT_VAR[prov]}={a}\n")
+        except ApiError:
+            wk_drop(kid)
+            wk_rm_files(kid)
+            try:
+                web_commit(old_sites)
+            except ApiError:
+                pass
+            raise
+        wk_write(wk_tokf(kid), a + "\n")
+    audit(req.user, f"Webseiten: {WK_PROV[prov][0]}-Konto „{rec['label']}“ mit {host} und „{s['name']}“ verbunden")
+    time.sleep(3)
+    return {"ok": True, "konto": kid, "active": wt_active(wk_unit(kid)), "log": wt_log(wk_unit(kid))}
+
+
+def api_web_konto_del(req):
+    """Konto entfernen: Dienst, Schlüssel und Einträge hier. Bei Cloudflare, ngrok, IONOS usw. bleiben Tunnel und DNS-Einträge im Konto selbst bestehen."""
+    web_need_enabled()
+    with WEB_LOCK:
+        kid = str(req.body.get("id") or "")
+        rec = wk_get(kid)
+        if wk_kind(rec) == "tunnel":
+            wt_remove_unit(wk_unit(kid))
+        wk_rm_files(kid)
+        wk_drop(kid)
+        if rec["prov"] in ("ngrok", "tailscale"):                        # diese Adresse gibt es nur über das Konto: aus der Webseite entfernen (eine Adresse bleibt immer)
+            sites = dict(web_cfg()["sites"])
+            for h_, sid_ in (rec.get("hosts") or {}).items():
+                o = sites.get(sid_)
+                if o and h_ in o["domains"] and len(o["domains"]) > 1:
+                    sites[sid_] = dict(o, domains=[x for x in o["domains"] if x != h_])
+            try:
+                web_commit(sites)
+            except ApiError:
+                pass
+        else:
+            try:
+                web_apply()
+            except ApiError:
+                pass
+    audit(req.user, f"Webseiten: Konto „{rec.get('label')}“ ({WK_PROV[rec['prov']][0]}) entfernt")
+    return {"ok": True}
+
+
+def wt_log(name):
+    rc, out, err = run(["journalctl", "-u", name + ".service", "-n", "25", "--no-pager", "-o", "cat"], timeout=15)
+    return [re.sub(r"(eyJ|tskey-|authtoken[=: ]+)[A-Za-z0-9+/_=\-]{16,}", "…", x)[:240] for x in (out or "").splitlines()[-25:]]
+
+
+def api_web_tunnel_log(req):
+    web_need_enabled()
+    sid = str(req.body.get("id") or "")
+    kid = str(req.body.get("konto") or "")
+    name = wt_qname(web_site(sid)["id"]) if sid else (wk_unit(wk_get(kid)["id"]) if kid else WT_OWN)
+    return {"lines": wt_log(name), "active": wt_active(name)}
+
+
+# ---- Domain/DNS-Anbieter: IONOS, GoDaddy, Strato (Domain zeigt per A-Eintrag auf den Server; im Router müssen Port 80 und 443 offen sein)
+KD_KEY = re.compile(r"^[A-Za-z0-9._\-]{16,200}$")
+KD_GD = re.compile(r"^[A-Za-z0-9_\-]{6,100}$")
+KD_USER = re.compile(r"^[A-Za-z0-9._@\-]{2,100}$")
+
+
+def wk_dns_secret(prov, a, b):
+    if prov == "ionos":
+        if not KD_KEY.match(a):
+            raise ApiError("Das sieht nicht wie ein IONOS-API-Schlüssel aus (Form „Präfix.Schlüssel“, nur Buchstaben, Ziffern, Punkt, - und _).")
+        return a
+    if prov == "godaddy":
+        if not KD_GD.match(a) or not KD_GD.match(b):
+            raise ApiError("GoDaddy: Bitte Key und Secret aus dem Entwicklerportal einfügen (nur Buchstaben, Ziffern, - und _).")
+        return a + ":" + b
+    if not KD_USER.match(a) or not b or len(b) > 100 or re.search(r"[\x00-\x1f\x7f]", b):
+        raise ApiError("Strato: Bitte den DynDNS-Benutzernamen (meist die Domain) und das DynDNS-Passwort eintragen.")
+    return a + ":" + b
+
+
+def wk_http(method, url, hdr, body=None, what="", limit=2 * 1024 * 1024):
+    import urllib.request, urllib.error
+    h2 = {"User-Agent": "ServerPanel/" + VERSION_FULL}
+    h2.update(hdr)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        h2["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, method=method, data=data, headers=h2)
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return r.status, r.read(limit).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(64 * 1024).decode("utf-8", "replace")
+    except OSError as e:
+        raise ApiError((what + ": " if what else "") + "Keine Verbindung: " + str(e)[:80])
+
+
+def wk_json(txt):
+    try:
+        return json.loads(txt)
+    except ValueError:
+        return None
+
+
+def wk_ip():
+    """Öffentliche IPv4-Adresse dieses Anschlusses (fragt api.ipify.org, sendet nichts außer der Anfrage)."""
+    code, txt = wk_http("GET", "https://api.ipify.org", {}, what="Eigene Adresse ermitteln", limit=200)
+    try:
+        ip = ipaddress.IPv4Address(txt.strip())
+    except ValueError:
+        raise ApiError("Die öffentliche Adresse dieses Anschlusses konnte nicht ermittelt werden.")
+    if not ip.is_global:
+        raise ApiError("Dieser Anschluss hat keine öffentliche Adresse (" + str(ip) + "). Vermutlich Mobilfunk oder DS-Lite: Nimm dann einen Tunnel statt einer Domain beim Anbieter.")
+    return str(ip)
+
+
+def wk_ionos_hdr(sec):
+    return {"X-API-Key": sec, "Accept": "application/json"}
+
+
+def wk_dns_domains(prov, sec):
+    if prov == "ionos":
+        code, txt = wk_http("GET", "https://api.hosting.ionos.com/dns/v1/zones", wk_ionos_hdr(sec), what="IONOS")
+        j = wk_json(txt)
+        if code != 200 or not isinstance(j, list):
+            raise ApiError("IONOS lehnt den Schlüssel ab" + (" (Antwort " + str(code) + ")." if code else ".") + " Hat der Schlüssel Zugriff auf die DNS-Schnittstelle?")
+        return [{"id": str(z.get("id")), "name": str(z.get("name"))} for z in j if isinstance(z, dict)]
+    code, txt = wk_http("GET", "https://api.godaddy.com/v1/domains?statuses=ACTIVE", {"Authorization": "sso-key " + sec, "Accept": "application/json"}, what="GoDaddy")
+    j = wk_json(txt)
+    if code != 200 or not isinstance(j, list):
+        raise ApiError("GoDaddy lehnt Key und Secret ab (Antwort " + str(code) + "). Ist es ein Produktions-Schlüssel (nicht „OTE“)? GoDaddy erlaubt die Schnittstelle nur bei Konten mit mindestens 10 Domains.")
+    return [{"id": str(z.get("domain")), "name": str(z.get("domain"))} for z in j if isinstance(z, dict)]
+
+
+def wk_dns_set(kid, rec, host, ip):
+    """Den A-Eintrag von host auf ip setzen. Gibt einen kurzen Satz zurück, wirft ApiError bei Fehlern."""
+    sec, prov = wk_secret(kid), rec["prov"]
+    if not sec:
+        raise ApiError("Für dieses Konto ist kein Zugang gespeichert.")
+    if prov == "strato":
+        u, _, p = sec.partition(":")
+        import base64
+        auth = "Basic " + base64.b64encode((u + ":" + p).encode()).decode()
+        code, txt = wk_http("GET", f"https://dyndns.strato.com/nic/update?hostname={host}&myip={ip}", {"Authorization": auth}, what="Strato", limit=500)
+        w = txt.strip().split()[:1]
+        if w and w[0] in ("good", "nochg"):
+            return "Strato hat die Adresse übernommen."
+        raise ApiError("Strato meldet: " + (txt.strip()[:80] or str(code)) + {"badauth": " (Benutzername oder DynDNS-Passwort falsch)", "nohost": " (DynDNS ist für diese Adresse bei Strato nicht eingerichtet)"}.get(w[0] if w else "", ""))
+    doms = wk_dns_domains(prov, sec)
+    fit = [d for d in doms if host == d["name"] or host.endswith("." + d["name"])]
+    if not fit:
+        raise ApiError(f"Die Domain „{host}“ gehört nicht zu diesem {WK_PROV[prov][0]}-Konto." + (" Gefunden: " + ", ".join(d["name"] for d in doms[:5]) + "." if doms else ""))
+    d = max(fit, key=lambda x: len(x["name"]))
+    if prov == "godaddy":
+        sub = "@" if host == d["name"] else host[:-len(d["name"]) - 1]
+        code, txt = wk_http("PUT", f"https://api.godaddy.com/v1/domains/{d['name']}/records/A/{sub}", {"Authorization": "sso-key " + sec}, [{"data": ip, "ttl": 600}], what="GoDaddy")
+        if code not in (200, 204):
+            raise ApiError("GoDaddy lehnt die Änderung ab: " + str((wk_json(txt) or {}).get("message") or code)[:100])
+        return "GoDaddy hat den Eintrag gesetzt."
+    base = f"https://api.hosting.ionos.com/dns/v1/zones/{d['id']}"
+    code, txt = wk_http("GET", f"{base}?recordName={host}&recordType=A", wk_ionos_hdr(sec), what="IONOS")
+    j = wk_json(txt) or {}
+    have = [r for r in (j.get("records") or []) if isinstance(r, dict) and r.get("type") == "A" and str(r.get("name")).lower() == host]
+    if code != 200:
+        raise ApiError("IONOS meldet Antwort " + str(code) + " beim Lesen der Einträge.")
+    body = {"content": ip, "ttl": 300, "prio": 0, "disabled": False}
+    if have:
+        code, txt = wk_http("PUT", f"{base}/records/{have[0]['id']}", wk_ionos_hdr(sec), body, what="IONOS")
+    else:
+        code, txt = wk_http("POST", f"{base}/records", wk_ionos_hdr(sec), [dict(body, name=host, type="A")], what="IONOS")
+    if code not in (200, 201, 204):
+        raise ApiError("IONOS lehnt die Änderung ab (Antwort " + str(code) + ").")
+    return "IONOS hat den Eintrag gesetzt."
+
+
+def api_web_dns_connect(req):
+    """Eine Adresse über ein Domain-Konto auf diesen Server zeigen lassen und der Webseite zuweisen."""
+    web_need_enabled()
+    b = req.body
+    kid = str(b.get("konto") or "")
+    rec = wk_get(kid)
+    if wk_kind(rec) != "dns":
+        raise ApiError("Dieses Konto ist ein Tunnel-Konto.")
+    host = web_domain_clean(b.get("hostname"))
+    if not web_public_name(host):
+        raise ApiError("Bitte eine Adresse deiner Domain angeben, zum Beispiel www.meine-seite.de.")
+    with WEB_LOCK:
+        s = dict(web_site(b.get("id")))
+        sites = dict(web_cfg()["sites"])
+        for o in sites.values():
+            if o["id"] != s["id"] and host in o["domains"]:
+                raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        ip = wk_ip()
+        msg = wk_dns_set(kid, rec, host, ip)
+        if host not in s["domains"]:
+            if len(s["domains"]) >= 5:
+                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
+            s["domains"] = s["domains"] + [host]
+            s["https"] = False
+        sites[s["id"]] = s
+        web_commit(sites)
+        hosts = dict(rec.get("hosts") or {})
+        hosts[host] = s["id"]
+        rec["hosts"] = hosts
+        rec["meta"] = dict(rec.get("meta") or {}, ip=ip, at=int(time.time()), err="")
+        wk_put(kid, rec)
+    audit(req.user, f"Webseiten: {host} über {WK_PROV[rec['prov']][0]}-Konto „{rec.get('label')}“ auf {ip} gesetzt")
+    return {"ok": True, "ip": ip, "msg": msg, "url": "http://" + host, "fw": web_fw_status()}
+
+
+def wk_dns_run(kid, force=False):
+    """Alle Adressen dieses Domain-Kontos abgleichen (nur wenn sich die öffentliche Adresse geändert hat, oder mit force)."""
+    rec = wk_get(kid)
+    if not rec.get("hosts"):
+        return "Keine Adressen verbunden."
+    ip = wk_ip()
+    meta = dict(rec.get("meta") or {})
+    if not force and meta.get("ip") == ip and not meta.get("err"):
+        return "Unverändert (" + ip + ")."
+    errs = []
+    for h_ in list(rec["hosts"]):
+        try:
+            wk_dns_set(kid, rec, h_, ip)
+        except ApiError as e:
+            errs.append(h_ + ": " + e.msg[:80])
+    meta.update({"ip": ip if not errs else meta.get("ip", ""), "at": int(time.time()), "err": "; ".join(errs)[:300]})
+    rec["meta"] = meta
+    wk_put(kid, rec)
+    if errs:
+        raise ApiError("; ".join(errs))
+    return "Aktualisiert auf " + ip + "."
+
+
+def api_web_dns_sync(req):
+    web_need_enabled()
+    kid = str(req.body.get("id") or "")
+    if wk_kind(wk_get(kid)) != "dns":
+        raise ApiError("Dieses Konto ist ein Tunnel-Konto.")
+    with WEB_LOCK:
+        msg = wk_dns_run(kid, True)
+    return {"ok": True, "msg": msg}
+
+
+def wk_dns_loop():
+    """Im Hintergrund: ändert sich die öffentliche Adresse (DynDNS), werden die Einträge aller Domain-Konten nachgezogen."""
+    time.sleep(90)
+    while True:
+        try:
+            if web_cfg()["enabled"]:
+                for kid, rec in wk_all().items():
+                    if wk_kind(rec) == "dns" and rec.get("hosts"):
+                        try:
+                            wk_dns_run(kid)
+                        except ApiError:
+                            pass
+        except Exception:
+            pass
+        time.sleep(900)
 # Datei: py/webseiten/laender.py
 # Webseiten, Länder der Besucher: Herkunft der Aufrufe lokal bestimmen (DB-IP Country Lite), keine Adresse
 # verlässt den Server.
@@ -14831,7 +14696,7 @@ def api_disks_install(req):
 # Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
 
 # ---------------------------------------------------------------- Anordnung der Startseite
-LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "grid", "nas", "proc"]
+LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "nas", "proc"]
 LAYOUT_SIZES = (4, 6, 8, 12)                                          # Breite in Zwölfteln: ein Drittel, halb, zwei Drittel, ganz
 
 
@@ -14845,15 +14710,13 @@ def layout_get():
             order.insert(order.index(prev) + 1 if prev else 0, x)
     sizes = {k: v for k, v in (l.get("sizes") or {}).items() if k in LAYOUT_IDS and v in LAYOUT_SIZES}
     hidden = [x for x in l.get("hidden", []) if x in LAYOUT_IDS]
-    if "grid" not in (l.get("order") or []) and "grid" not in hidden:            # die Karte Netzstabilität ist neu: sie erscheint erst, wenn du sie hinzufügst
-        hidden.append("grid")
     if "nas" not in (l.get("order") or []) and "nas" not in hidden and not nas_cfg()["uuid"]:      # die Karte NAS-Speicher erscheint von selbst, sobald es ein NAS gibt
         hidden.append("nas")
     return {"order": order, "hidden": hidden, "sizes": sizes}
 
 
 def api_layout_add(req):
-    """Legt eine Karte (zum Beispiel die Netzstabilität) auf die Startseite."""
+    """Legt eine Karte auf die Startseite."""
     cid = str(req.body.get("id") or "")
     if cid not in LAYOUT_IDS:
         raise ApiError("Diese Karte gibt es nicht.")
@@ -14886,7 +14749,7 @@ def api_layout_save(req):
 # ================================================================ BENACHRICHTIGUNG per Telegram
 TG_API = os.environ.get("SERVERPANEL_TELEGRAM_API", "https://api.telegram.org")
 TG_TOKEN_RE = re.compile(r"^\d{5,14}:[A-Za-z0-9_-]{30,60}$")
-TG_EVENTS = {"watch": True, "backup_fail": True, "backup_ok": False, "restore": True, "disk": True, "disk_health": True, "grid": True, "service_fail": True, "temp": True, "fan": True, "updates": True, "net": True, "game": True, "game_join": False, "login_fail": True, "login_ok": False}
+TG_EVENTS = {"watch": True, "backup_fail": True, "backup_ok": False, "restore": True, "disk": True, "disk_health": True, "service_fail": True, "temp": True, "fan": True, "updates": True, "net": True, "game": True, "game_join": False, "login_fail": True, "login_ok": False}
 tg_last_sent = {}
 tg_lock = threading.Lock()
 
@@ -15124,6 +14987,40 @@ tg_pending = {}                       # chat -> (befehlsname, gültig bis)
 tg_cmd_last = [0.0]
 
 
+CMD_UNIT = r"[A-Za-z0-9][A-Za-z0-9@._-]{0,60}"
+CMD_ALLOW = {                         # erlaubte Programme und die einzig erlaubten Argumente (Muster)
+    "systemctl": rf"(restart|start|stop|reload|status|is-active) {CMD_UNIT}|reboot",
+    "service": rf"{CMD_UNIT} (restart|start|stop|status)",
+    "journalctl": rf"(-u {CMD_UNIT} )?(-n [0-9]{{1,4}} )?--no-pager",
+    "df": r"(-h)?", "free": r"(-h|-m)?", "uptime": r"", "reboot": r"", "shutdown": r"(-r|-h|-P) now",
+    "apt": r"(update|list --upgradable)", "apt-get": r"update|upgrade -y|-y upgrade",
+    "ping": r"-c [1-9] [A-Za-z0-9][A-Za-z0-9.:-]{0,100}",
+}
+CMD_BAD = re.compile(r"[;|`$<>\\\n\r(){}*?~!\"'#]|&&&|(?<!&)&(?!&)")
+CMD_HINT = "Erlaubt sind nur Befehle aus dieser Liste, ohne Sonderzeichen: " + ", ".join(sorted(CMD_ALLOW)) + ". Mehrere Befehle lassen sich mit && verbinden (höchstens 3). Beispiel: systemctl restart nginx"
+
+
+def cmd_parse(cmd):
+    """Zerlegt einen Befehl in Argumentlisten (ohne Shell) und prüft ihn gegen die Liste erlaubter Befehle."""
+    cmd = str(cmd).strip()
+    if CMD_BAD.search(cmd):
+        raise ApiError("Der Befehl enthält Sonderzeichen, die nicht erlaubt sind. " + CMD_HINT)
+    parts = [x.strip() for x in cmd.split("&&")]
+    if not 1 <= len(parts) <= 3 or not all(parts):
+        raise ApiError("Der Befehl ist leer oder hat mehr als 3 Teile. " + CMD_HINT)
+    out = []
+    for part in parts:
+        prog, _, args = " ".join(part.split()).partition(" ")
+        pat = CMD_ALLOW.get(prog)
+        if pat is None or not re.fullmatch(pat, args):
+            raise ApiError(f"„{part[:60]}“ ist nicht erlaubt. " + CMD_HINT)
+        path = shutil.which(prog, path="/usr/sbin:/usr/bin:/sbin:/bin")
+        if not path:
+            raise ApiError(f"„{prog}“ ist auf diesem Server nicht installiert.")
+        out.append([path] + args.split())
+    return out
+
+
 def cmd_clean(it):
     if not isinstance(it, dict):
         raise ApiError("Ungültiger Befehl.")
@@ -15135,6 +15032,7 @@ def cmd_clean(it):
     cmd = str(it.get("cmd", "")).strip()
     if not cmd or len(cmd) > 500 or "\0" in cmd:
         raise ApiError("Bitte gib den Befehl ein, der ausgeführt werden soll (höchstens 500 Zeichen).")
+    cmd_parse(cmd)
     desc = str(it.get("desc", "")).strip()[:60] or "Eigener Befehl"
     if any(ord(c) < 32 for c in desc):
         raise ApiError("Die Beschreibung enthält ungültige Zeichen.")
@@ -15146,14 +15044,24 @@ def cmd_list():
 
 
 def run_user_cmd(cmd):
-    """Führt einen vom Administrator angelegten Befehl aus. -> Text für die Antwort"""
+    """Führt einen vom Administrator angelegten Befehl aus (ohne Shell, nur erlaubte Befehle). -> (Code, Text für die Antwort)"""
     t0 = time.time()
     try:
-        p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, timeout=CMD_TIMEOUT, stdin=subprocess.DEVNULL, cwd="/",
-                           env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "LANG": "C.UTF-8", "HOME": "/root"})
-        out = ((p.stdout or "") + (p.stderr or "")).strip()
-        head = f"{'✅ Fertig' if p.returncode == 0 else '❌ Fehler (Code ' + str(p.returncode) + ')'} nach {time.time() - t0:.0f} s"
-        return p.returncode, head + ("\n\n" + out[-2800:] if out else "\n(keine Ausgabe)")
+        steps = cmd_parse(cmd)
+    except ApiError as e:
+        return 1, "❌ Der Befehl ist nicht mehr erlaubt und wurde nicht ausgeführt. Bitte im Panel neu anlegen. " + e.msg[:200]
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive"}
+    try:
+        rc, out = 0, ""
+        for argv in steps:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=max(5, CMD_TIMEOUT - (time.time() - t0)), stdin=subprocess.DEVNULL, cwd="/", env=env)
+            rc = p.returncode
+            out += ((p.stdout or "") + (p.stderr or "")).strip() + "\n"
+            if rc != 0:
+                break
+        out = out.strip()
+        head = f"{'✅ Fertig' if rc == 0 else '❌ Fehler (Code ' + str(rc) + ')'} nach {time.time() - t0:.0f} s"
+        return rc, head + ("\n\n" + out[-2800:] if out else "\n(keine Ausgabe)")
     except subprocess.TimeoutExpired:
         return 124, f"⏱️ Abgebrochen: Der Befehl brauchte länger als {CMD_TIMEOUT} Sekunden."
     except Exception as e:
@@ -15317,7 +15225,8 @@ NAS_RESERVED = {"global", "homes", "printers", "print", "ipc", "admin", "root", 
 NAS_LAN = "127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10"      # nur das Heimnetz, nie das Internet
 NAS_SPIN_CHOICES = (0, 1, 2, 5, 10, 30, 60)
 NAS_LOCK = threading.RLock()                                  # immer nur eine Änderung am NAS gleichzeitig
-NAS_STATE = {"install": "", "install_err": "", "alerts": {}, "spin_fail": [], "readd": []}
+NAS_STATE = {"install": "", "install_err": "", "alerts": {}, "spin_fail": [], "readd": [], "busy": "", "last": None}
+NAS_UID_MIN, NAS_UID_MAX = 30000, 60000                       # NAS-Benutzer bekommen feste Nummern aus diesem Bereich, die nie wieder vergeben werden
 FAKE_PORTS = json.loads(os.environ.get("SERVERPANEL_FAKE_PORTS") or "{}") if ALLOW_LOOP else {}      # nur für Tests: Platte -> Anschluss
 
 
@@ -15331,7 +15240,36 @@ def nas_cfg():
         n.setdefault("spin", 1)
         n.setdefault("replacing", None)                       # {"old", "new", "t"}: eine Platte wird gerade im laufenden Betrieb durch eine neue ersetzt
         n.setdefault("grow", None)                            # Ergebnis der letzten automatischen Vergrößerung
+        n.setdefault("single", False)                         # Verbund wurde bewusst mit nur einer Platte angelegt (kein Alarm, bis die zweite dazukommt)
+        n.setdefault("next_uid", NAS_UID_MIN)                 # nächste freie Benutzer-Nr. für NAS-Benutzer (wird nie zurückgesetzt)
         return n
+
+
+def nas_next_uid():
+    """Nächste Benutzer-Nr. für einen neuen NAS-Benutzer. Sie wurde noch nie vergeben: Sonst würde ein neuer Benutzer die Dateien eines gelöschten erben."""
+    used = set()
+    try:
+        used.update(u.pw_uid for u in pwd.getpwall())
+    except Exception:
+        pass
+    try:
+        for n in os.listdir(f"{NAS_MP}/privat"):                          # Reste gelöschter Benutzer: ihre Ordner gehören noch der alten Nr.
+            try:
+                used.add(os.lstat(f"{NAS_MP}/privat/{n}").st_uid)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    with cfg_lock:
+        n = nas_cfg()
+        uid = max(int(n.get("next_uid") or 0), NAS_UID_MIN)
+        while uid in used:
+            uid += 1
+        if uid >= NAS_UID_MAX:
+            raise ApiError("Es sind keine NAS-Benutzer-Nummern mehr frei.")
+        n["next_uid"] = uid + 1
+        save_config()
+    return uid
 
 
 def nas_user_names():
@@ -15719,6 +15657,7 @@ def nas_grow_try(force=False):
             return None
         if not run_lock.acquire(blocking=False):
             return None
+        NAS_STATE["busy"] = "Der Speicher wird gerade vergrößert. Das kann eine Weile dauern, das NAS bleibt nutzbar."
         try:
             blog(f"NAS: Der Verbund wird von {fmtsize(comp * 1024)} auf {fmtsize(pot * 1024)} pro Platte vergrößert …")
             rc, out, err = run(["mdadm", "--grow", "/dev/" + md, "--size=max"], timeout=180)
@@ -15736,6 +15675,7 @@ def nas_grow_try(force=False):
                 cfg["grow"] = res
                 save_config()
         finally:
+            NAS_STATE["busy"] = ""
             run_lock.release()
     if res["ok"]:
         audit("system", f"NAS vergrößert: pro Platte {fmtsize(res['from'])} -> {fmtsize(res['to'])}")
@@ -15863,27 +15803,39 @@ def nas_samba_state():
 
 
 def nas_state():
-    with NAS_LOCK:
-        ports, md, mem = nas_scan()
-        cfg = nas_cfg()
-        pool = None
-        if md:
-            pool = md_status(md)
-            pool["members"] = [{"disk": m["disk"], "state": m["state"]} for m in mem.values()]
-            pool["mounted"] = os.path.ismount(NAS_MP)
-            comp, pot = nas_capacity(md, list(mem.values()))
-            pool["capacity"] = {"now": comp * 1024, "possible": pot * 1024, "will_grow": bool(comp and pot > comp * 1.02 and pot - comp >= 1048576), "last": nas_cfg().get("grow"),
-                                "replacing": nas_cfg().get("replacing")}
-            try:
-                s = os.statvfs(NAS_MP) if pool["mounted"] else None
-                pool["total"], pool["free"] = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize) if s else (0, 0)
-            except OSError:
-                pool["total"] = pool["free"] = 0
-        pkgs = {"samba": bool(shutil.which("smbd")), "mdadm": bool(shutil.which("mdadm")), "hdparm": bool(shutil.which("hdparm"))}
-        cand = [p["dev"] for p in ports if p["selected"] and p.get("role") == "free" and not p.get("reason") and p["dev"]]
-        return {"pkgs": pkgs, "install": NAS_STATE["install"], "install_err": NAS_STATE["install_err"], "ports": ports, "pool": pool, "candidates": cand,
-                "users": list(cfg["users"]), "usage": nas_usage_view(), "shares": [dict(s) for s in cfg["shares"]], "spin": cfg["spin"], "smb": nas_samba_state() if pkgs["samba"] else "",
-                "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", []))}
+    """Zustand des NAS. Läuft gerade eine lange Arbeit (Einrichten, Formatieren, Vergrößern), wartet die Seite nicht ewig, sondern bekommt den letzten bekannten Stand mit dem Hinweis „busy“."""
+    if not NAS_LOCK.acquire(timeout=3):
+        last = NAS_STATE.get("last")
+        return dict(last or {}, busy=NAS_STATE.get("busy") or "Das NAS wird gerade bearbeitet. Das kann dauern.")
+    try:
+        st = _nas_state_locked()
+    finally:
+        NAS_LOCK.release()
+    NAS_STATE["last"] = st
+    return st
+
+
+def _nas_state_locked():
+    ports, md, mem = nas_scan()
+    cfg = nas_cfg()
+    pool = None
+    if md:
+        pool = md_status(md)
+        pool["members"] = [{"disk": m["disk"], "state": m["state"]} for m in mem.values()]
+        pool["mounted"] = os.path.ismount(NAS_MP)
+        comp, pot = nas_capacity(md, list(mem.values()))
+        pool["capacity"] = {"now": comp * 1024, "possible": pot * 1024, "will_grow": bool(comp and pot > comp * 1.02 and pot - comp >= 1048576), "last": nas_cfg().get("grow"),
+                            "replacing": nas_cfg().get("replacing")}
+        try:
+            s = os.statvfs(NAS_MP) if pool["mounted"] else None
+            pool["total"], pool["free"] = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize) if s else (0, 0)
+        except OSError:
+            pool["total"] = pool["free"] = 0
+    pkgs = {"samba": bool(shutil.which("smbd")), "mdadm": bool(shutil.which("mdadm")), "hdparm": bool(shutil.which("hdparm"))}
+    cand = [p["dev"] for p in ports if p["selected"] and p.get("role") == "free" and not p.get("reason") and p["dev"]]
+    return {"pkgs": pkgs, "install": NAS_STATE["install"], "install_err": NAS_STATE["install_err"], "ports": ports, "pool": pool, "candidates": cand,
+            "users": list(cfg["users"]), "usage": nas_usage_view(), "shares": [dict(s) for s in cfg["shares"]], "spin": cfg["spin"], "smb": nas_samba_state() if pkgs["samba"] else "",
+            "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", [])), "busy": ""}
 
 
 # Datei: py/nas/programme.py
@@ -16002,7 +15954,7 @@ def api_nas_user_create(req):
         if not shutil.which("smbpasswd"):
             raise ApiError("Samba ist noch nicht installiert.")
         run(["groupadd", "-f", NAS_GROUP], timeout=20)
-        need(["useradd", "-M", "-N", "-g", NAS_GROUP, "-s", shutil.which("nologin") or "/usr/sbin/nologin", "-c", "NAS-Benutzer (ServerPanel)", name], timeout=30)
+        need(["useradd", "-M", "-N", "-u", str(nas_next_uid()), "-g", NAS_GROUP, "-s", shutil.which("nologin") or "/usr/sbin/nologin", "-c", "NAS-Benutzer (ServerPanel)", name], timeout=30)
         rc, out, err = run(["smbpasswd", "-a", "-s", name], pw + "\n" + pw + "\n", timeout=30)
         if rc != 0:
             run(["userdel", name], timeout=30)
@@ -16044,6 +15996,8 @@ def api_nas_user_delete(req):
             for s in cfg["shares"]:
                 s["rw"] = [u for u in s["rw"] if u != name]
                 s["ro"] = [u for u in s["ro"] if u != name]
+            gone = [s["name"] for s in cfg["shares"] if not s["rw"] and not s["ro"]]
+            cfg["shares"] = [s for s in cfg["shares"] if s["rw"] or s["ro"]]      # eine Freigabe ohne einen einzigen Benutzer wäre nutzlos und nicht mehr speicherbar
             save_config()
         run(["smbpasswd", "-x", name], timeout=30)
         run(["userdel", name], timeout=30)
@@ -16051,7 +16005,7 @@ def api_nas_user_delete(req):
             nas_write_samba()
         except ApiError:
             pass
-    audit(req.user, f"NAS-Benutzer {name} gelöscht (sein privater Ordner mit den Dateien bleibt liegen: {NAS_MP}/privat/{name})")
+    audit(req.user, f"NAS-Benutzer {name} gelöscht (sein privater Ordner mit den Dateien bleibt liegen: {NAS_MP}/privat/{name})" + (f"; Freigaben ohne Benutzer entfernt (Dateien bleiben): {', '.join(gone)}" if gone else ""))
     return {"ok": True}
 
 
@@ -16082,6 +16036,8 @@ def api_nas_share_save(req):
         if os.path.lexists(path):
             if os.path.islink(path) or not os.path.isdir(path):
                 raise ApiError("Unter diesem Namen liegt schon etwas anderes auf dem NAS.")
+            if new and os.listdir(path) and not b.get("adopt"):
+                raise ApiError(f"Den Ordner „{name}“ gibt es auf dem NAS schon und er ist nicht leer. Als Freigabe bekommt er neue Zugriffsrechte (nur NAS-Benutzer). Möchtest du ihn trotzdem freigeben?", 409)
         else:
             os.mkdir(path)
         try:
@@ -16200,16 +16156,34 @@ def _nas_need_tools():
 
 
 def _nas_fstab(uid):
+    """Trägt den NAS-Speicher in /etc/fstab ein. Steht dort schon eine Zeile für den NAS-Ordner (altes NAS), wird sie auskommentiert und durch die neue ersetzt."""
     line = f"UUID={uid} {NAS_MP} ext4 defaults,noatime,nofail,x-systemd.device-timeout=15s 0 2\n"
     cur = _read("/etc/fstab")
-    if NAS_MP in [l.split()[1] for l in cur.splitlines() if len(l.split()) > 1 and not l.lstrip().startswith("#")]:
-        return
+    keep = []
+    for l in cur.splitlines():
+        f = l.split()
+        if len(f) > 1 and not l.lstrip().startswith("#") and f[1] == NAS_MP:
+            if f[0] == "UUID=" + uid:
+                return                                                     # schon richtig eingetragen
+            keep.append("# vom ServerPanel ersetzt (altes NAS): " + l)
+        else:
+            keep.append(l)
     try:
         shutil.copy2("/etc/fstab", "/etc/fstab.serverpanel-bak")
     except OSError:
         pass
-    with open("/etc/fstab", "a") as f:
-        f.write(("" if cur.endswith("\n") or not cur else "\n") + "# vom ServerPanel eingerichteter NAS-Speicher\n" + line)
+    txt = "\n".join(keep) + ("\n" if keep else "")
+    txt += "# vom ServerPanel eingerichteter NAS-Speicher\n" + line
+    tmp = "/etc/fstab.serverpanel-neu"
+    with open(tmp, "w") as f:
+        f.write(txt)
+    try:
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, "/etc/fstab")
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise ApiError("Die Datei /etc/fstab konnte nicht geschrieben werden.")
     run(["systemctl", "daemon-reload"], timeout=30)
 
 
@@ -16250,62 +16224,99 @@ def api_nas_create(req):
     _nas_need_tools()
     if not run_lock.acquire(blocking=False):
         raise ApiError("Es läuft gerade ein Backup oder eine Wiederherstellung. Bitte später noch einmal.")
+    made = {"parts": [], "md": ""}
     try:
         with NAS_LOCK:
             if nas_cfg()["uuid"] and nas_md():
                 raise ApiError("Es gibt schon einen NAS-Speicher.")
             if os.path.ismount(NAS_MP):
                 raise ApiError(f"{NAS_MP} ist schon belegt.")
+            if os.path.isdir(NAS_MP) and os.listdir(NAS_MP):
+                raise ApiError(f"Der Ordner {NAS_MP} ist nicht leer. Seine Dateien würden unter dem neuen NAS-Speicher verschwinden. Bitte räume ihn zuerst auf.")
             ports, _, _ = nas_scan()
             for d in devs:
                 _nas_check_disk(d, ports, d if d in confirm else "")
-            parts = []
-            for d in devs:
-                blog(f"NAS: Platte {d} wird vorbereitet …")
-                parts.append(_nas_prepare_disk(d, "nas"))
-            n = 2 if level == "raid1" else len(parts)
-            cmd = ["mdadm", "--create", "/dev/md/serverpanel-nas", "--run", "--metadata=1.2", "--level=" + level[4:], f"--raid-devices={n}", "--bitmap=internal", "--name=nas"] + parts + (["missing"] if len(parts) < n else [])
-            rc, out, err = run(cmd, timeout=120)
-            if rc != 0:
-                raise ApiError("Der Verbund konnte nicht angelegt werden: " + (err or out).strip()[-150:])
-            md = _nas_find_md(parts[0])
-            if not md:
-                raise ApiError("Der Verbund ist nicht aufgetaucht. Bitte starte den Server neu und versuche es noch einmal.")
-            uid = (re.search(r"MD_UUID=(\S+)", run(["mdadm", "--detail", "--export", "/dev/" + md], timeout=15)[1]) or [None, ""])[1].replace(":", "").lower()
-            if not uid:
-                raise ApiError("Die Kennung des Verbunds konnte nicht gelesen werden.")
-            rc, out, err = run(["mkfs.ext4", "-F", "-q", "-m", "1", "-L", "nas", "/dev/" + md], timeout=3600)
-            if rc != 0:
-                raise ApiError("Formatieren hat nicht geklappt: " + (err or out).strip()[-150:])
-            os.makedirs(NAS_MP, exist_ok=True)
-            run(["chattr", "+i", NAS_MP], timeout=10)                 # solange nichts eingebunden ist, kann niemand versehentlich auf die System-Platte schreiben
-            rc, out, err = run(["mount", "-o", "noatime", "/dev/" + md, NAS_MP], timeout=60)
-            if rc != 0:
-                raise ApiError("Einbinden hat nicht geklappt: " + (err or out).strip()[-150:])
-            os.chmod(NAS_MP, 0o755)
-            fsu = run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + md], timeout=20)[1].strip()
-            if not fsu:
-                raise ApiError("Die Kennung des Dateisystems konnte nicht gelesen werden. Das NAS ist eingebunden, aber startet nach einem Neustart nicht von selbst.")
-            _nas_fstab(fsu)
-            _nas_mdconf(md)
-            cfg = nas_cfg()
-            with cfg_lock:
-                cfg["uuid"] = uid
-                save_config()
-            nas_spin_apply({_disk_of_blk(os.path.basename(p)) for p in parts})
+            NAS_STATE["busy"] = "Der NAS-Speicher wird gerade eingerichtet. Das kann bei großen Platten lange dauern."
             try:
-                updatedb_protect(True, NAS_MP)
-            except Exception:
-                pass
-            nas_ensure_private()
-            try:
-                nas_write_samba()
-            except ApiError:
-                pass
+                md = _nas_create_locked(devs, level, made)
+            except BaseException:
+                _nas_create_undo(made)                               # halb fertigen Verbund wieder abbauen, damit man es noch einmal versuchen kann
+                raise
+            finally:
+                NAS_STATE["busy"] = ""
     finally:
         run_lock.release()
     audit(req.user, f"NAS-Speicher eingerichtet auf {', '.join(devs)} ({'RAID 5' if level == 'raid5' else 'gespiegelt' if len(devs) == 2 else 'eine Platte, Spiegel später möglich'})")
     return {"ok": True, "md": md}
+
+
+def _nas_create_undo(made):
+    """Nach einem Fehler beim Einrichten: Einbindung lösen, Verbund stoppen und seine Kennung von den neuen Partitionen löschen. Die Platten sind dann wieder frei (und leer)."""
+    try:
+        if os.path.ismount(NAS_MP):
+            run(["umount", NAS_MP], timeout=60)
+        if made.get("md"):
+            run(["mdadm", "--stop", "/dev/" + made["md"]], timeout=60)
+        for part in made.get("parts", []):
+            run(["mdadm", "--zero-superblock", "--force", part], timeout=30)
+        with cfg_lock:
+            if nas_cfg().get("uuid") and not nas_md():
+                nas_cfg()["uuid"] = ""
+                nas_cfg()["single"] = False
+                save_config()
+    except Exception:
+        pass
+
+
+def _nas_create_locked(devs, level, made):
+    parts = []
+    for d in devs:
+        blog(f"NAS: Platte {d} wird vorbereitet …")
+        parts.append(_nas_prepare_disk(d, "nas"))
+    made["parts"] = parts
+    n = 2 if level == "raid1" else len(parts)
+    cmd = ["mdadm", "--create", "/dev/md/serverpanel-nas", "--run", "--metadata=1.2", "--level=" + level[4:], f"--raid-devices={n}", "--bitmap=internal", "--name=nas"] + parts + (["missing"] if len(parts) < n else [])
+    rc, out, err = run(cmd, timeout=120)
+    if rc != 0:
+        raise ApiError("Der Verbund konnte nicht angelegt werden: " + (err or out).strip()[-150:])
+    md = _nas_find_md(parts[0])
+    made["md"] = md
+    if not md:
+        raise ApiError("Der Verbund ist nicht aufgetaucht. Bitte starte den Server neu und versuche es noch einmal.")
+    uid = (re.search(r"MD_UUID=(\S+)", run(["mdadm", "--detail", "--export", "/dev/" + md], timeout=15)[1]) or [None, ""])[1].replace(":", "").lower()
+    if not uid:
+        raise ApiError("Die Kennung des Verbunds konnte nicht gelesen werden.")
+    rc, out, err = run(["mkfs.ext4", "-F", "-q", "-m", "1", "-L", "nas", "/dev/" + md], timeout=3600)
+    if rc != 0:
+        raise ApiError("Formatieren hat nicht geklappt: " + (err or out).strip()[-150:])
+    os.makedirs(NAS_MP, exist_ok=True)
+    run(["chattr", "+i", NAS_MP], timeout=10)                 # solange nichts eingebunden ist, kann niemand versehentlich auf die System-Platte schreiben
+    rc, out, err = run(["mount", "-o", "noatime", "/dev/" + md, NAS_MP], timeout=60)
+    if rc != 0:
+        raise ApiError("Einbinden hat nicht geklappt: " + (err or out).strip()[-150:])
+    os.chmod(NAS_MP, 0o755)
+    fsu = run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + md], timeout=20)[1].strip()
+    if not fsu:
+        raise ApiError("Die Kennung des Dateisystems konnte nicht gelesen werden. Bitte versuche es noch einmal.")
+    _nas_fstab(fsu)
+    cfg = nas_cfg()
+    with cfg_lock:
+        cfg["uuid"] = uid
+        cfg["single"] = level == "raid1" and len(parts) == 1
+        save_config()
+    made["parts"], made["md"] = [], ""                        # ab hier ist alles eingerichtet: nichts mehr abbauen
+    _nas_mdconf(md)
+    nas_spin_apply({_disk_of_blk(os.path.basename(p)) for p in parts})
+    try:
+        updatedb_protect(True, NAS_MP)
+    except Exception:
+        pass
+    nas_ensure_private()
+    try:
+        nas_write_samba()
+    except ApiError:
+        pass
+    return md
 
 
 def api_nas_add(req):
@@ -16336,12 +16347,19 @@ def api_nas_add(req):
             if comp and (e["size"] // 1024) < comp:
                 raise ApiError(f"Die neue Platte ({fmtsize(e['size'])}) ist kleiner als die Plattenhälfte im Verbund. Bitte nimm eine gleich große oder größere.")
             blog(f"NAS: Platte {dev} wird hinzugefügt …")
-            part = _nas_prepare_disk(dev, "nas")
+            NAS_STATE["busy"] = "Eine Platte wird gerade hinzugefügt."
+            try:
+                part = _nas_prepare_disk(dev, "nas")
+            finally:
+                NAS_STATE["busy"] = ""
             run(["mdadm", "--manage", "/dev/" + md, "--remove", "failed"], timeout=30)
             run(["mdadm", "--manage", "/dev/" + md, "--remove", "detached"], timeout=30)
             rc, out, err = run(["mdadm", "--manage", "/dev/" + md, "--add", part], timeout=60)
             if rc != 0:
                 raise ApiError("Die Platte konnte nicht hinzugefügt werden: " + (err or out).strip()[-150:])
+            with cfg_lock:
+                nas_cfg()["single"] = False                          # ab jetzt zählt der Verbund als Spiegel und meldet Ausfälle
+                save_config()
             nas_spin_apply([dev])
             _nas_mdconf(md)
     finally:
@@ -16410,6 +16428,8 @@ def nas_watcher():
             if not nas_cfg()["uuid"]:
                 continue
             st, al = nas_state(), NAS_STATE["alerts"]
+            if st.get("busy"):
+                continue                                             # gerade wird eingerichtet oder vergrößert
             pool = st["pool"]
             if not pool:
                 if "gone" not in al:
@@ -16424,7 +16444,8 @@ def nas_watcher():
             if (time.time() - NAS_USAGE["t"] > 12 * 3600 and pool["mounted"] and not NAS_USAGE["scanning"]
                     and not any(p.get("asleep") for p in st["ports"] if p.get("role") == "member")):         # nur auffrischen, wenn die Platten sowieso laufen (sonst würden wir sie wecken)
                 threading.Thread(target=nas_usage_scan, daemon=True).start()
-            deg = pool["degraded"] > 0 or any(m["state"] == "defekt" for m in pool["members"])
+            single = nas_cfg().get("single") and pool["level"] == "raid1" and not any(m["state"] == "defekt" for m in pool["members"])
+            deg = (pool["degraded"] > 0 and not single) or any(m["state"] == "defekt" for m in pool["members"])
             if deg and "deg" not in al:
                 al["deg"] = 1
                 notify("disk", "🔴 NAS: Eine Platte im Verbund fehlt oder ist defekt. Die Daten sind noch da, aber nicht mehr gesichert. Stecke eine neue Platte an einen NAS-Anschluss und bestätige sie auf der Seite NAS.", key="nas-deg", min_gap=3600)
@@ -16566,12 +16587,25 @@ def api_ping_set(req):
 # Berechtigungen, HTTPS und Betrieb.
 
 # ================================================================ WEB-SERVER
+def real_ip(handler):
+    """Adresse des Besuchers. Hinter nginx oder dem Cloudflare-Tunnel (Verbindung kommt von 127.0.0.1) wird die vom Proxy gesetzte
+    Adresse genommen, sonst immer die echte Gegenstelle: von außen lässt sich die Adresse so nicht fälschen."""
+    peer = handler.client_address[0]
+    if peer.removeprefix("::ffff:") not in ("127.0.0.1", "::1"):
+        return peer
+    cand = handler.headers.get("CF-Connecting-IP") or (handler.headers.get("X-Forwarded-For") or "").split(",")[-1]
+    try:
+        return str(ipaddress.ip_address(cand.strip()))
+    except ValueError:
+        return peer
+
+
 class Req:
     def __init__(self, handler, parsed, body, sess):
         self.path, self.query, self.body = parsed.path, parse_qs(parsed.query), body
         self.sess = sess
         self.user = sess["user"] if sess else None
-        self.ip = handler.client_address[0]
+        self.ip = real_ip(handler)
 
     def q1(self, k):
         return (self.query.get(k) or [""])[0]
@@ -16587,13 +16621,6 @@ def api_me(req):
 ROUTES = {
     ("GET", "/api/me"): (api_me, "user"),
     ("POST", "/api/ping/set"): (api_ping_set, "admin"),
-    ("GET", "/api/grid"): (api_grid, "admin"),
-    ("POST", "/api/grid/set"): (api_grid_set, "admin"),
-    ("POST", "/api/grid/reset"): (api_grid_reset, "admin"),
-    ("POST", "/api/grid/cancel"): (api_grid_cancel, "admin"),
-    ("POST", "/api/grid/test"): (api_grid_test, "admin"),
-    ("GET", "/api/grid/push-info"): (api_grid_push_info, "admin"),
-    ("POST", "/api/grid/push-key"): (api_grid_push_key, "admin"),
     ("GET", "/api/nas"): (api_nas, "admin"),
     ("POST", "/api/nas/install"): (api_nas_install, "admin"),
     ("POST", "/api/nas/ports"): (api_nas_ports, "admin"),
@@ -16641,6 +16668,15 @@ ROUTES = {
     ("GET", "/api/watches/listening"): (api_watches_listening, "admin"),
     ("GET", "/api/metrics"): (api_metrics, "user"),
     ("GET", "/api/users"): (api_users, "admin"),
+    ("GET", "/api/users/sec"): (api_user_sec, "admin"),
+    ("POST", "/api/users/policy"): (api_user_policy, "admin"),
+    ("POST", "/api/users/key/add"): (api_user_key_add, "admin"),
+    ("POST", "/api/users/key/del"): (api_user_key_del, "admin"),
+    ("POST", "/api/users/panel"): (api_user_panel, "admin"),
+    ("POST", "/api/panel/adminsonly"): (api_panel_admins_only, "admin"),
+    ("POST", "/api/groups/members"): (api_group_members, "admin"),
+    ("GET", "/api/sessions"): (api_sessions, "admin"),
+    ("POST", "/api/sessions/end"): (api_session_end, "admin"),
     ("POST", "/api/users/create"): (api_user_create, "admin"),
     ("POST", "/api/users/password"): (api_user_password, "admin"),
     ("POST", "/api/users/sudo"): (api_user_sudo, "admin"),
@@ -16670,6 +16706,15 @@ ROUTES = {
     ("POST", "/api/selfupdate/install"): (api_selfupdate_install, "admin"),
     ("POST", "/api/selfupdate/rollback"): (api_selfupdate_rollback, "admin"),
     ("GET", "/api/net"): (api_net, "admin"),
+    ("GET", "/api/net/ports"): (api_net_ports, "admin"),
+    ("GET", "/api/nb"): (api_nb, "admin"),
+    ("POST", "/api/nb/install"): (api_nb_install, "admin"),
+    ("POST", "/api/nb/up"): (api_nb_up, "admin"),
+    ("POST", "/api/nb/login"): (api_nb_login, "admin"),
+    ("POST", "/api/nb/login/cancel"): (api_nb_login_cancel, "admin"),
+    ("POST", "/api/nb/down"): (api_nb_down, "admin"),
+    ("POST", "/api/nb/ssh"): (api_nb_ssh, "admin"),
+    ("POST", "/api/nb/remove"): (api_nb_remove, "admin"),
     ("POST", "/api/net/check"): (api_net_check, "admin"),
     ("POST", "/api/net/tool"): (api_net_tool, "admin"),
     ("POST", "/api/net/hostname"): (api_net_hostname, "admin"),
@@ -16710,6 +16755,10 @@ ROUTES = {
     ("POST", "/api/web/tunnel_install"): (api_web_tunnel_install, "admin"),
     ("POST", "/api/web/tunnel_token"): (api_web_tunnel_token, "admin"),
     ("POST", "/api/web/quick"): (api_web_quick, "admin"),
+    ("POST", "/api/web/konto_add"): (api_web_konto_add, "admin"),
+    ("POST", "/api/web/konto_del"): (api_web_konto_del, "admin"),
+    ("POST", "/api/web/dns_connect"): (api_web_dns_connect, "admin"),
+    ("POST", "/api/web/dns_sync"): (api_web_dns_sync, "admin"),
     ("POST", "/api/web/tunnel_ext"): (api_web_tunnel_ext, "admin"),
     ("POST", "/api/web/tunnel_log"): (api_web_tunnel_log, "admin"),
     ("POST", "/api/games/install"): (api_games_install, "admin"),
@@ -16811,19 +16860,6 @@ class Handler(BaseHTTPRequestHandler):
             if not u.path.startswith("/api/"):
                 return self._json(404, {"error": "Nicht gefunden"})
 
-            if method == "POST" and u.path == "/api/grid/push":
-                try:
-                    n = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    n = -1
-                if n < 0 or n > 2000:
-                    self.close_connection = True
-                    return self._json(413, {"error": "Anfrage zu groß oder ungültig."})
-                raw = self.rfile.read(n) if n else b""
-                tok = (parse_qs(u.query).get("t") or [""])[0] or self.headers.get("X-Grid-Token", "")
-                ok, why = grid_push_accept(self.client_address[0], tok, raw)
-                return self._json(200, {"ok": True}) if ok else self._json(403, {"error": why})
-
             body = {}
             if method == "POST":
                 if self.headers.get("Transfer-Encoding"):
@@ -16846,7 +16882,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "Ungültige Anfrage."})
 
-            ip = self.client_address[0]
+            ip = real_ip(self)
             if method == "POST" and u.path == "/api/login":
                 wait, mark = login_reserve(ip)
                 if wait:
@@ -16917,7 +16953,6 @@ def serve():
         threading.Thread(target=eco_apply, args=(True,), daemon=True).start()
     threading.Thread(target=apply_spindown, daemon=True).start()
     threading.Thread(target=nas_watcher, daemon=True).start()
-    threading.Thread(target=grid_watcher, daemon=True).start()
     threading.Thread(target=updates_watcher, daemon=True).start()
     threading.Thread(target=selfupdate_watcher, daemon=True).start()
     threading.Thread(target=gm_watcher, daemon=True).start()
@@ -16928,11 +16963,6 @@ def serve():
     PING.start()
     nas_usage_load()
     threading.Thread(target=nas_startup, daemon=True).start()                                    # einmal nach dem Start (die Platten laufen dann ohnehin)
-    if grid_cfg()["safe_write"]:
-        grid_writeback(True)                              # nach einem Neustart sind die Kernel-Werte wieder die alten
-    lt = grid_cfg()["last_trip"]
-    if lt and time.time() - lt.get("t", 0) < 6 * 3600:
-        notify("grid", f"🟢 Der Server läuft wieder. Er wurde vom Stromnetz-Wächter heruntergefahren: {lt.get('reason', '')}.", key="grid-back")
     threading.Thread(target=smart_sleeper, daemon=True).start()
     health_load()
     threading.Thread(target=health_poller, daemon=True).start()
@@ -16954,6 +16984,7 @@ def serve():
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}", flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()
+    threading.Thread(target=wk_dns_loop, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -17321,7 +17352,7 @@ a{color:var(--info)}
 /* Formulare */
 .field{display:flex;flex-direction:column;gap:6px}
 .field>span{font-weight:600;font-size:14.5px;color:var(--ink2)}
-input[type=text],input[type=password],input[type=time],input[type=number],input[type=search],select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line)}
+input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],input[type=search],select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line)}
 input[type=checkbox],input[type=radio]{accent-color:var(--info);flex:none}
 label.ck{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 .opt{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:2px solid var(--line);cursor:pointer;background:var(--panel)}
@@ -17667,7 +17698,7 @@ h1,h2,h3{font-family:var(--font)}
 .rocker[aria-checked=true] i{left:25px;background:#fff;border:0}
 
 /* Formulare */
-input[type=text],input[type=password],input[type=time],input[type=number],input[type=search],select,textarea{box-shadow:none;background:var(--panel)}
+input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],input[type=search],select,textarea{box-shadow:none;background:var(--panel)}
 input[type=text]:hover,input[type=password]:hover,input[type=number]:hover,select:hover,textarea:hover{border-color:color-mix(in srgb,var(--ink3) 60%,var(--line))}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 4px var(--ring)}
 input[type=checkbox],input[type=radio]{width:19px;height:19px}
@@ -17793,7 +17824,7 @@ body{transition:background-color .35s}
 .btn:not(:disabled):active{transform:translateY(0) scale(.97)}
 .btn.go:not(:disabled):hover,.btn.blue:not(:disabled):hover,.btn.stop:not(:disabled):hover{filter:brightness(1.08);box-shadow:0 8px 20px -10px currentColor}
 .btn:disabled{transition:opacity .25s}
-input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{transition:border-color .2s,box-shadow .25s,background .2s}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{transition:border-color .2s,box-shadow .25s,background .2s}
 input:focus,select:focus,textarea:focus{box-shadow:0 0 0 4px color-mix(in srgb,var(--info) 22%,transparent)}
 .rocker i{transition:left .22s cubic-bezier(.3,1.4,.4,1)}
 
@@ -17905,7 +17936,7 @@ body{background:radial-gradient(760px 520px at 8% -8%,color-mix(in srgb,var(--br
 .tab{border-radius:99px;padding:9px 18px}
 .tabs{flex-wrap:wrap;overflow:visible;border-radius:25px}
 .tab.on{background:var(--panel);box-shadow:var(--sh1),0 0 0 1px var(--edge)}
-input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
+input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{border-radius:14px;background:color-mix(in srgb,var(--panel) 70%,var(--well));border-color:var(--edge)}
 .notice{border-radius:16px;border-left-width:1px}
 .notice.bad{border-left-color:color-mix(in srgb,var(--bad) 50%,transparent)}.notice.warn{border-left-color:color-mix(in srgb,var(--warn) 55%,transparent)}.notice.ok{border-left-color:color-mix(in srgb,var(--ok) 50%,transparent)}.notice.info{border-left-color:color-mix(in srgb,var(--info) 50%,transparent)}
 .led i{border-radius:99px}
@@ -17991,7 +18022,7 @@ dialog{background:var(--panel);border-color:var(--edge)}
   .sfold>summary .pt{flex:1 1 0;min-width:0}
   .sfold>summary::after{order:1}
   .sfold>summary .fsum{order:2;flex:0 0 100%;margin:0;text-align:left}
-  input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{font-size:16px}
+  input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{font-size:16px}
   dialog{width:100%;max-width:100%;margin:auto 0 0;border-radius:24px 24px 0 0;max-height:92vh;max-height:92dvh}
   dialog .db{padding:16px;max-height:calc(92vh - 150px);max-height:calc(92dvh - 150px)}
   dialog .dh{padding:15px 16px}
@@ -18061,6 +18092,7 @@ function h(tag, attrs, ...kids) {
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const IC = {
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
   net: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
   gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4.2-5.4"/><circle cx="12" cy="16" r="1.3"/>',
   backup: '<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M12 3v8"/><path d="M8.5 7.5L12 11l3.5-3.5"/><circle cx="17.5" cy="17" r=".8"/>',
@@ -18380,8 +18412,6 @@ function ViewOverview(root) {
   const ecoSw = admin ? rocker(false, async on => { await api('/api/eco', { on }); toast(on ? 'Öko-Modus ist an.' : 'Öko-Modus ist aus.', 'ok'); poll(); }, 'Öko-Modus') : null;
   const pwSet = admin ? h('button', { class: 'btn grey sm', onclick: () => openPower() }, 'Einstellungen') : null;
   const pwHist = h('button', { class: 'btn grey sm', onclick: () => openPowerHistory() }, icon('gauge'), 'Verlauf');
-  const gridBanner = h('div');
-  root.prepend(gridBanner);
   pwBig.style.cursor = 'pointer'; pwBig.title = 'Klicken: Verlauf anzeigen'; pwBig.onclick = () => openPowerHistory();
   const pwrPlate = h('div', { class: 'plate s12', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus', h('span', { class: 'r row', style: 'gap:8px' }, pwHist, pwSet)),
     h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr;gap:26px' },
@@ -18523,7 +18553,6 @@ function ViewOverview(root) {
       h('p', { class: 'hint' }, pw.sensors.length ? 'Gefundene Strom-Sensoren: ' + pw.sensors.join(', ') + '.' : 'Es wurde kein Strom-Sensor im Server gefunden (kein Intel-/AMD-Zähler, kein Akku). Mit einer smarten Steckdose (Shelly, Tasmota) misst du den ganzen Server genau.'),
       inp('Adresse der smarten Steckdose (Shelly oder Tasmota, optional)', 'plug_url', 'Zum Beispiel http://192.168.178.50 – misst den ganzen Server. Mit Steckdose brauchst du keine Schätzwerte, die Felder darunter verschwinden dann.', { inputmode: 'url', placeholder: 'http://192.168.178.50', oninput: e => { v.plug_url = e.target.value; syncPlug(); } }),
       plugAuth,
-      h('div', { class: 'notice info' }, h('b', null, 'Stromnetz-Überwachung: '), 'Spannung, Frequenz und das sichere Herunterfahren bei Netzproblemen stellst du unter „Server“ ein. ', h('a', { href: '#/server', onclick: () => { document.querySelectorAll('dialog[open]').forEach(x => x.close()); } }, 'Dorthin wechseln')),
       h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr' }, inp('Strompreis in € pro kWh', 'price'), inp('Ersparnis pro schlafender Festplatte (Watt)', 'hdd_w', 'Üblich sind 3 bis 6 Watt.')),
       noPlug,
       h('div', { class: 'hint', style: 'margin-top:4px' }, 'Zusätzliche Sparmaßnahmen im Öko-Modus (Prozessor-Energiesparen und Festplatten-Schlaf sind immer dabei):'),
@@ -18535,99 +18564,6 @@ function ViewOverview(root) {
       const num = k => v[k] == null ? '' : String(v[k]).replace(',', '.');
       try { await api('/api/eco', { extras: v.extras, price: num('price'), hdd_w: num('hdd_w'), base_w: num('base_w'), idle_w: num('idle_w'), max_w: num('max_w'), plug_url: (v.plug_url || '').trim(), plug_user: v.plug_user, plug_pass: v.plug_pass }); d.close(); toast('Gespeichert.', 'ok'); poll(); } catch (e) { fail(e); }
     } }, 'Speichern')]);
-  }
-  // Netzstabilität: kurz und einfach. Oben der Zustand, darunter die Prognose und eine kleine Kurve. Alles Weitere steht unter „Details“.
-  let gridOn = false;
-  const gStat = h('div', { class: 'row wrap', style: 'gap:12px;align-items:center' }), gForecast = h('div', { class: 'stack', style: 'gap:3px' }), gChartBox = h('div'),
-    gDet = h('div', { class: 'stack advb', style: 'gap:10px' }), gHowBody = h('div', { class: 'stack advb', style: 'gap:8px' });
-  // Aufgeklappt oder zu: Der Wunsch des Nutzers wird gemerkt (auch über ein Neuladen der Seite) und bei jedem Aktualisieren wiederhergestellt, egal was die Seite zwischendurch tut.
-  const gOpen = {};
-  const gOpenSave = () => {};
-  const gSum = (text, key, box) => h('summary', { onclick: () => { gOpen[key] = !box.open; gOpenSave(); } }, text);   // beim Klick: der neue Zustand ist das Gegenteil des jetzigen
-  const gHow = h('details', { class: 'adv', open: !!gOpen.how });
-  gHow.append(gSum('So funktioniert es', 'how', gHow), gHowBody);
-  const gOuter = h('details', { class: 'adv', open: !!gOpen.det });
-  gOuter.append(gSum('Details', 'det', gOuter), gDet);
-  let gDetSig = '', gDetKv = {};
-  const gridPlate = h('div', { class: 'plate s12', id: 'p-grid' }, h('div', { class: 'pt' }, 'Netzstabilität', admin ? h('span', { class: 'r' }, h('a', { class: 'btn grey sm', href: '#/server' }, 'Einstellungen')) : null),
-    h('div', { class: 'stack', style: 'gap:14px' }, h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1.5fr;gap:26px;align-items:center' }, h('div', { class: 'stack', style: 'gap:10px' }, gStat, gForecast), gChartBox),
-      gOuter));
-  const EVT = { einbruch: 'Spannungseinbruch', sprung: 'Spannungssprung', frequenz: 'Frequenz auffällig', 'frequenz-sinkt': 'Frequenz sinkt', absinken: 'Spannung sinkt', rauschen: 'Spannung unruhig', aussetzer: 'Steckdose war kurz weg', ueberspannung: 'Überspannung', ansteigen: 'Spannung steigt', 'frequenz-steigt': 'Frequenz steigt', abweichung: 'Abweichung vom Normalwert' };
-  function gridSvg(gr) {
-    const pts = (gr.series || []).filter(p => p[1] != null);
-    if (pts.length < 3) return h('div', { class: 'hint' }, 'Die Kurve füllt sich gerade (alle 5 Sekunden kommt ein Punkt dazu).');
-    const W = 600, H = 150, past = 600, fut = 120, T = past + fut, lim = gr.v_crit, vnow = pts[pts.length - 1][1], base = (gr.learn && gr.learn.ref) || gr.base || 230, vs = pts.map(p => p[1]);
-    const vhi = gr.v_hi || 253, lo = Math.min(lim - 8, Math.min(...vs) - 4), hi = Math.max(base + 12, Math.max(...vs) + 4, Math.max(...vs) > base + 8 ? vhi + 4 : 0);
-    const X = sec => (past + sec) / T * W, Y = v => H - 6 - (v - lo) / (hi - lo) * (H - 14);
-    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Spannung der letzten 10 Minuten mit Hochrechnung' });
-    const ln = (x1, y1, x2, y2, col, dash, w) => { const l = svgEl('line', { x1, y1, x2, y2, 'vector-effect': 'non-scaling-stroke' }); l.style.stroke = col; l.style.strokeWidth = w || '1'; if (dash) l.style.strokeDasharray = dash; return l; };
-    svg.append(ln(0, Y(base), W, Y(base), 'var(--line2)'), ln(X(0), 0, X(0), H, 'var(--line)', '3 3'), ln(0, Y(lim), W, Y(lim), 'var(--bad)', '6 4', '1.5'));
-    if (vhi <= hi) svg.append(ln(0, Y(vhi), W, Y(vhi), 'var(--bad)', '6 4', '1.5'));
-    const pl = svgEl('polyline', { points: pts.map(p => X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' '), fill: 'none', 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
-    pl.style.stroke = 'var(--info)'; pl.style.strokeWidth = '2.4'; svg.append(pl);
-    const tr = gr.trend_v || 0, fcz = gr.forecast || {}, dots = [];
-    if (fcz.eta != null && tr > 0.02 && vnow < vhi) {                   // Hochrechnung nach oben (nur bei einer echten Prognose)
-      const secEnd = Math.min(fut, (hi - vnow) / tr);
-      svg.append(ln(X(0), Y(vnow), X(secEnd), Y(vnow + tr * secEnd), 'var(--warn)', '2 4', '2.2'));
-      const cross = (vhi - vnow) / tr;
-      if (cross > 0 && cross <= fut && vhi <= hi) dots.push([X(cross), Y(vhi)]);
-    }
-    if (fcz.eta != null && tr < -0.02) {                                // Hochrechnung nach unten
-      const secEnd = tr * fut + vnow < lo ? (lo - vnow) / tr : fut;
-      svg.append(ln(X(0), Y(vnow), X(secEnd), Y(vnow + tr * secEnd), 'var(--warn)', '2 4', '2.2'));
-      const cross = (lim - vnow) / tr;
-      if (cross > 0 && cross <= fut) dots.push([X(cross), Y(lim)]);
-    }
-    // Beschriftung und Punkte als normale Elemente über der Kurve: im gestreckten SVG würden sie verzerrt aussehen
-    const pct = (x, tot) => (x / tot * 100).toFixed(1) + '%';
-    const lab = (t, st) => h('span', { class: 'ax', style: st }, t);
-    return h('div', { class: 'chart', style: 'height:110px' }, svg,
-      lab('Grenze ' + nf(lim, 0) + ' V', 'right:6px;top:calc(' + pct(Y(lim), H) + ' - 16px)'),
-      vhi <= hi ? lab('Obergrenze ' + nf(vhi, 0) + ' V', 'right:6px;top:calc(' + pct(Y(vhi), H) + ' - 16px)') : lab(nf(hi, 0) + ' V', 'top:0;left:4px'),
-      lab('vor 10 Min', 'bottom:0;left:4px'), lab('jetzt', 'bottom:0;left:calc(' + pct(X(0), W) + ' - 4px);transform:translateX(-100%)'), lab('Hochrechnung', 'bottom:0;right:6px'),
-      ...dots.map(([x, y]) => h('span', { style: 'position:absolute;width:10px;height:10px;border-radius:50%;background:var(--bad);left:' + pct(x, W) + ';top:' + pct(y, H) + ';transform:translate(-50%,-50%)' })));
-  }
-  function drawGrid(gr) {
-    if (!gr || gr.mode === 'off') return;
-    const fc = gr.forecast || {}, st = gr.state, risk = fc.risk || 0;
-    const kind = st === 'countdown' ? 'bad' : st === 'warn' || risk >= 35 ? 'warn' : 'ok';
-    const sub = [gr.has_v ? nf(gr.v, 0) + ' V' + (gr.hz ? ' · ' + nf(gr.hz, 2) + ' Hz' : '') : null, gr.stability != null ? gr.stability + ' % ruhig' : null].filter(Boolean).join(' · ');
-    gStat.replaceChildren(lamp(kind), h('b', { style: 'font-size:22px;line-height:1.1' }, st === 'countdown' ? 'Gefahr' : st === 'warn' ? 'Unruhig' : risk >= 35 ? 'Wird schwächer' : 'Stabil'), h('span', { class: 'hint' }, sub));
-    const nodes = [], dur = sec => sec >= 90 ? Math.round(sec / 60) + ' Min' : sec + ' Sek', clock = t => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const sure = fc.conf == null ? '' : ' · Sicherheit ' + (fc.conf >= 75 ? 'hoch' : fc.conf >= 40 ? 'mittel' : 'niedrig');
-    if (fc.eta != null) {
-      nodes.push(h('div', { class: 'nm' }, 'Prognose: Grenze in etwa ' + dur(fc.eta)));
-      nodes.push(h('div', { class: 'hint' }, fc.what === 'Spannung'
-        ? (fc.dir === 'up' ? 'Spannung steigt um ' + nf(gr.trend_v, 2) + ' V/s, Obergrenze ' + nf(gr.v_hi, 0) + ' V' : 'Spannung sinkt um ' + nf(-gr.trend_v, 2) + ' V/s, Grenze ' + nf(gr.v_crit, 0) + ' V') + ' · gegen ' + clock(gr.eta_at) + ' Uhr' + sure
-        : 'Frequenz ' + (fc.dir === 'up' ? 'steigt' : 'sinkt') + ' um ' + nf(Math.abs(gr.hz_trend) * 60, 2) + ' Hz pro Minute · gegen ' + clock(gr.eta_at) + ' Uhr'));
-    } else nodes.push(h('div', { class: 'nm' }, risk >= 35 ? 'Prognose: angespannt, kein klarer Trend' : 'Prognose: kein Ausfall in Sicht'));
-    if (fc.pattern) nodes.push(h('div', { class: 'notice warn', style: 'padding:6px 10px' }, h('b', null, 'Muster erkannt: '), 'wie vor einer früheren Abschaltung'));
-    gForecast.replaceChildren(...nodes);
-    gChartBox.replaceChildren(gridSvg(gr));
-    const dur2 = d => d >= 90 ? Math.round(d / 60) + ' Min' : Math.round(d) + ' s';
-    const kvp = [];
-    if (gr.stability != null) kvp.push(['Stabilität (24 Std)', gr.stability + ' % ruhig, ' + gr.bad_min + ' unruhige Minuten']);
-    if (gr.learn && gr.learn.ready) kvp.push(['Normal bei dir', nf(gr.learn.ref, 0) + ' V ± ' + nf(gr.learn.sigma, 1)]);
-    kvp.push(['Gelernt', (gr.learn ? gr.learn.hours : 0) + ' von 24 Stunden']);
-    kvp.push(['Letzte Auffälligkeit', gr.last_event ? (EVT[gr.last_event[1]] || gr.last_event[1]) + ', ' + ago(gr.last_event[0]) : 'keine seit dem Start']);
-    if (gr.ups) kvp.push(['USV', /OB|LB/.test(gr.ups) ? 'läuft auf Batterie' : 'Netzbetrieb']);
-    const ddm = {};
-    const det = [h('dl', { class: 'kv' }, ...kvp.flatMap(([k, v]) => { ddm[k] = h('dd', null, v); return [h('dt', null, k), ddm[k]]; }))];
-    const pl = (gr.patterns || []).filter(p => p.n >= 2 || p.bad);
-    if (pl.length) det.push(h('div', { class: 'nm' }, 'Erkannte Muster'), h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Muster'), h('th', null, 'Stärke'), h('th', null, 'Wie oft'), h('th', null, 'Urteil'))),
-      h('tbody', null, ...pl.map(p => h('tr', null,
-        h('td', null, p.name.replace(/\s*\(.*?\)/g, '').replace(/, typisch:.*$/, '')),
-        h('td', null, nf(p.A, 0) + ' V, ' + dur2(p.D)),
-        h('td', null, p.n + '×' + (p.hours.length ? ', um ' + p.hours.join('/') + ' Uhr' : '') + (p.every ? ', alle ' + (p.every >= 5400 ? nf(p.every / 3600, 1) + ' Std' : Math.round(p.every / 60) + ' Min') : '') + (p.bad ? ', ' + p.bad + '× vor Abschaltung' : '')),
-        h('td', null, h('span', { class: 'chip ' + (p.state === 'gefährlich' ? 'bad' : p.state === 'harmlos' ? 'ok' : 'warn'), style: 'font-size:12px;padding:1px 8px' }, p.state)))))));
-    if (gOuter.open !== !!gOpen.det) gOuter.open = !!gOpen.det;       // so wie der Nutzer es zuletzt gewollt hat
-    if (gHow.open !== !!gOpen.how) gHow.open = !!gOpen.how;
-    gHowBody.replaceChildren(h('div', { class: 'hint' }, 'Eine Gerade und eine Kurve durch die letzten Sekunden zeigen, wann die Grenze erreicht wird. Das ist eine Hochrechnung, kein Versprechen. Ein plötzlicher Ausfall lässt sich nicht vorhersagen.'),
-      ...(gr.training ? [h('div', { class: 'hint' }, 'Vortraining: ' + gr.training.text)] : []));
-    det.push(gHow);
-    const sig = JSON.stringify([kvp.map(x => x[0]), pl, !!gr.training]);   // nur neu aufbauen, wenn sich die Muster oder die Zeilen ändern. Die Werte werden an Ort und Stelle ausgetauscht: so bleibt der Text beim Lesen ruhig und markierbar
-    if (sig !== gDetSig) { gDetSig = sig; gDetKv = ddm; gDet.replaceChildren(...det); }
-    else kvp.forEach(([k, v]) => { const d = gDetKv[k]; if (d && d.textContent !== v) d.textContent = v; });
   }
   // NAS-Speicher: Platz insgesamt und wie viel jeder Benutzer belegt
   let nasOn = false;
@@ -18654,14 +18590,14 @@ function ViewOverview(root) {
     h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Programm'), h('th', { class: 'hide-s' }, 'Benutzer'), h('th', null, 'Prozessor'), h('th', { class: 'r' }, 'Speicher'))), procBody));
 
   // ---- Überwachung (eigene Wächter) und Anordnung der Startseite
-  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', grid: 'Netzstabilität', nas: 'NAS-Speicher', proc: 'Prozesse' };
-  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, grid: 12, nas: 12, proc: 12 };
+  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', nas: 'NAS-Speicher', proc: 'Prozesse' };
+  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, nas: 12, proc: 12 };
   const SIZE_NAMES = [[0, 'Standard'], [4, 'Klein (⅓)'], [6, 'Mittel (½)'], [8, 'Groß (⅔)'], [12, 'Ganze Breite']];
-  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, grid: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, grid: 12, nas: 12, proc: 12 }]];
+  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, nas: 12, proc: 12 }]];
   const KINDS = [['port', 'Port eines Servers'], ['http', 'Webseite'], ['service', 'Dienst (systemd)'], ['process', 'Programm']];
   const kindsNow = () => KINDS.concat(S.me.games ? [['game', 'Spiele-Server']] : []);
   const KIND_TXT = { port: 'Server-Port', http: 'Webseite', service: 'Dienst', process: 'Programm', game: 'Spiele-Server' };
-  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'grid', 'nas', 'proc'];
+  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'nas', 'proc'];
   let W = { items: [], now: 0, max: 40, layout: { order: DEFAULT_ORDER.slice(), hidden: [], sizes: {} } }, editMode = false, layoutSig = '';
   const strip = x => { const o = { id: x.id, name: x.name, kind: x.kind }; for (const k of ['host', 'port', 'url', 'target']) if (x[k] != null) o[k] = x[k]; o.notify = x.notify !== false; return o; };
   const sinceTxt = s => { const d = Math.max(0, (W.now || Math.floor(Date.now() / 1000)) - s); return d < 60 ? 'gerade eben' : fmtDur(d); };
@@ -18672,7 +18608,7 @@ function ViewOverview(root) {
   const hlBox = h('div', { class: 'stack', style: 'gap:14px' });
   const hlGo = h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details');
   const healthPlate = h('div', { class: 'plate s12', id: 'p-health' }, h('div', { class: 'pt' }, 'Festplatten-Zustand', h('span', { class: 'r' }, hlGo)), hlBox);
-  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, grid: gridPlate, nas: nasPlate, proc: procPlate };
+  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, nas: nasPlate, proc: procPlate };
   Object.keys(plates).forEach(k => plates[k].dataset.lid = k);
   const gridEl = h('div', { class: 'grid' });
   const arrBtn = h('button', { class: 'btn grey sm', onclick: () => openArrange() }, icon('edit'), 'Startseite anpassen');
@@ -18685,7 +18621,7 @@ function ViewOverview(root) {
     const { order, hidden } = W.layout; const nodes = [];
     order.forEach(id => {
       const p = plates[id]; if (!p) return;
-      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'grid' && !gridOn) || (id === 'nas' && !nasOn)) return;
+      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'nas' && !nasOn)) return;
       ['s4', 's5', 's6', 's7', 's8', 's12'].forEach(c => p.classList.remove(c)); p.classList.add('s' + sizeOf(id));
       nodes.push(p);
     });
@@ -18703,7 +18639,7 @@ function ViewOverview(root) {
         const sel = h('select', { 'aria-label': 'Breite: ' + TITLES[id], onchange: async e => { const v = +e.target.value; const s = Object.assign({}, W.layout.sizes || {}); if (v) s[id] = v; else delete s[id]; W.layout.sizes = s; await apply(); } },
           ...SIZE_NAMES.map(([v, t]) => h('option', { value: v, selected: (sizes[id] || 0) === v }, v === 0 ? 'Standard (' + DEFAULT_SIZE[id] + '/12)' : t)));
         const row = h('div', { class: 'row arrrow', draggable: true, style: hid ? 'opacity:.55' : '' },
-          h('span', { class: 'hint', title: 'Zum Verschieben ziehen' }, '⠿'), h('span', { class: 'nm grow' }, TITLES[id], id === 'grid' && !gridOn ? h('span', { class: 'hint' }, 'Erst unter „Server“ einrichten, dann erscheint sie') : null),
+          h('span', { class: 'hint', title: 'Zum Verschieben ziehen' }, '⠿'), h('span', { class: 'nm grow' }, TITLES[id]),
           h('span', { class: 'arrctl' }, sel,
           h('button', { class: 'btn grey sm ib', type: 'button', 'aria-label': 'Nach oben: ' + TITLES[id], disabled: idx === 0, onclick: async () => { if (moveIn(W.layout.order, id, -1)) await apply(); } }, icon('up')),
           h('button', { class: 'btn grey sm ib', type: 'button', 'aria-label': 'Nach unten: ' + TITLES[id], disabled: idx === order.length - 1, onclick: async () => { if (moveIn(W.layout.order, id, 1)) await apply(); } }, icon('down')),
@@ -18916,29 +18852,22 @@ function ViewOverview(root) {
         ...(dt.gpu ? [chip('ok', '✓ Grafikkarten-Sensor')] : []),
         ...(dt.battery ? [chip('ok', '✓ Akku-Sensor')] : []),
         ...(pw.plug === 'auth' ? [chip('bad', '✗ Steckdose: Passwort fehlt oder stimmt nicht')] : pw.plug === 'fail' ? [chip('bad', '✗ Steckdose antwortet nicht')] : [])]));
-      const gr = pw.grid;
-      const on = !!gr && gr.mode !== 'off';
-      if (on !== gridOn) { gridOn = on; arrange(); }
-      drawGrid(gr);
-      gridBanner.replaceChildren(...(gr && gr.state === 'countdown' ? [h('div', { class: 'notice bad', style: 'margin-bottom:14px' }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:220px' },
-        h('b', null, gr.dry ? 'Test des Stromnetz-Wächters: ' : 'Stromnetz-Problem: '), (gr.reason || '') + '. ', gr.dry ? 'Der Server wird NICHT heruntergefahren.' : 'Der Server fährt in ' + gr.countdown + ' Sekunden sicher herunter. Alle Daten werden schon jetzt auf die Platten geschrieben.'),
-        admin ? h('button', { class: 'btn stop', onclick: guardClick(async () => { try { await api('/api/grid/cancel', {}); toast('Abgebrochen.', 'ok'); poll(); } catch (e) { fail(e); } }) }, gr.dry ? 'Test beenden' : 'Abbrechen (pausiert 30 Minuten)') : null))] : []));
       pwDay.textContent = 'Heute bisher: ' + fmtWh(eco.today.wh) + ' (' + fmtEur(eco.today.wh, eco.price) + ')';
       const mo = eco.month || {}, mt = [];
       if (mo.forecast_wh) mt.push('Hochrechnung: ' + fmtEur(mo.forecast_wh, eco.price) + ' pro Monat');
       if (mo.trend) { const p = mo.trend.pct; mt.push(Math.abs(p) < 5 ? '→ gleichbleibend' : p > 0 ? '↗ ' + p + ' % mehr als letzte Woche' : '↘ ' + (-p) + ' % weniger als letzte Woche'); }
       pwMonth.textContent = mt.join(' · ');
-      pwNote.textContent = pw.plug === 'auth' ? 'Die Steckdose verlangt ein Passwort. Trage es unter Einstellungen ein (Benutzername bei Shelly meistens „admin“). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : pw.plug === 'fail' ?'Die smarte Steckdose antwortet nicht (Adresse, WLAN oder Strom prüfen). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : est ?'Der Server hat keinen Strom-Sensor, den das ServerPanel auslesen kann. Genau wird es mit einer smarten Steckdose (Einstellungen).'
-        : !pw.full ? 'Gemessen wird nur der Prozessor' + (pw.source.includes('Grafik') ? ' und die Grafikkarte' : '') + '. Mainboard, Arbeitsspeicher, Platten und Netzteil kommen als geschätzter Zuschlag dazu (änderbar in den Einstellungen). Genauer wird es mit einer smarten Steckdose.' : '';
+      pwNote.textContent = pw.plug === 'auth' ? 'Die Steckdose verlangt ein Passwort. Trage es unter Einstellungen ein (Benutzername bei Shelly meistens „admin“). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : pw.plug === 'fail' ?'Die smarte Steckdose antwortet nicht (Adresse, WLAN oder Strom prüfen). Solange nimmt das ServerPanel ersatzweise den Wert von oben.' : est ?'Kein Strom-Sensor gefunden. Genauer geht es mit einer smarten Steckdose (Einstellungen).'
+        : !pw.full ? 'Gemessen wird nur der Prozessor' + (pw.source.includes('Grafik') ? ' und die Grafikkarte' : '') + '. Der Rest ist ein geschätzter Zuschlag (änderbar unter Einstellungen).' : '';
       if (ecoSw) ecoSw.setOn(eco.on);
       const ecoWarn = !eco.on ? [] : [eco.failed.includes('cpu') ? 'Der Energiespar-Modus des Prozessors ließ sich auf diesem Server nicht setzen.' : '', eco.turbo === true || eco.failed.includes('turbo') ? 'Der Turbo-Takt ließ sich nicht abschalten (das Mainboard oder der Treiber erlaubt es nicht).' : '', eco.turbo === null ? 'Der Turbo-Takt lässt sich auf diesem Server nicht schalten.' : ''].filter(Boolean);
-      pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, und drehende Festplatten schlafen im Smart-Modus, sobald nichts mehr auf sie zugreift.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
-        : 'Ist aus. Beim Einschalten spart der Prozessor Energie (ohne Turbo-Takt) und drehende Festplatten schlafen im Smart-Modus (Backup-Platte nach 2, andere nach 10 Minuten ohne Zugriff). Weitere Sparmaßnahmen wählst du unter Einstellungen.';
+      pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, Festplatten schlafen, wenn sie nicht gebraucht werden.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
+        : 'Ist aus. Einschalten: Prozessor ohne Turbo-Takt, Festplatten schlafen nach 2 bis 10 Minuten ohne Zugriff. Mehr unter Einstellungen.';
       const sv = [h('div', { class: 'nm' }, 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')'),
-        h('div', { class: 'hint' }, 'Davon Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor im Öko-Modus: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Stunden')];
-      if (est) sv.push(h('div', { class: 'hint' }, 'Mit geschätzten Werten kann die Ersparnis des Prozessors nicht berechnet werden, nur der Festplatten-Schlaf.'));
-      else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis braucht das ServerPanel erst Vergleichswerte ohne Öko-Modus. Schalte ihn dafür ein paar Stunden aus. Die Zahlen sind Schätzungen.'));
-      else sv.push(h('div', { class: 'hint' }, 'Die Zahlen sind Schätzungen: gemessen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
+        h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
+      if (est) sv.push(h('div', { class: 'hint' }, 'Bei geschätzten Werten lässt sich nur der Festplatten-Schlaf berechnen.'));
+      else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis fehlen Vergleichswerte: Schalte den Öko-Modus ein paar Stunden aus.'));
+      else sv.push(h('div', { class: 'hint' }, 'Alles Schätzungen: Verglichen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
       pwSave.replaceChildren(...sv);
     }
 
@@ -19293,22 +19222,35 @@ function ViewBackup(root) {
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
   let data = null, showSys = false;
-  const body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
+  const adminsR = rocker(false, async on => { await api('/api/panel/adminsonly', { on }); toast(on ? 'Nur noch Administratoren.' : 'Alle Benutzer dürfen sich anmelden.', 'ok'); load(); }, 'Nur Administratoren'), sessBox = h('div', { class: 'stack', style: 'gap:8px' }), body = h('tbody'), grpBox = h('div'), sysBtn = h('button', { class: 'btn grey sm', onclick: () => { showSys = !showSys; load(); } }, 'Systembenutzer anzeigen');
   root.append(head('Benutzer', 'Wer darf sich anmelden und was darf er? Administratoren dürfen alles auf dem Server verwalten.', h('button', { class: 'btn blue', onclick: newUser }, icon('plus'), 'Neuer Benutzer')),
     h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Benutzer', h('span', { class: 'r' }, sysBtn)),
       h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Rolle'), h('th', { class: 'hide-s' }, 'Gruppen'), h('th', null, 'Anmeldung'))), body)),
+    h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Angemeldet im Panel'), h('p', { class: 'hint', style: 'margin-bottom:8px' }, 'Wer gerade eingeloggt ist. Fremde Anmeldungen kannst du beenden, wenn dir eine verdächtig vorkommt (danach das Passwort ändern).'), sessBox, h('div', { class: 'row', style: 'margin-top:12px' }, adminsR, h('div', null, h('div', { class: 'nm' }, 'Nur Administratoren dürfen sich im Panel anmelden'), h('div', { class: 'hint' }, 'Gilt für alle. Einzelnen Benutzern kannst du den Zugang auch in ihrem Fenster sperren.')))),
     h('div', { class: 'sp' }), h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Gruppen', h('span', { class: 'r' }, h('button', { class: 'btn grey sm', onclick: newGroup }, icon('plus'), 'Neue Gruppe'))), h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Mit Gruppen steuerst du, wer auf bestimmte Dateien oder Programme zugreifen darf.'), grpBox));
 
   async function load() {
     try { data = await api('/api/users' + (showSys ? '?all=1' : '')); } catch (e) { fail(e); return; }
+    adminsR.setOn((data.panel || {}).admins_only);
     sysBtn.textContent = showSys ? 'Systembenutzer ausblenden' : 'Systembenutzer anzeigen';
     body.replaceChildren(...data.users.map(u => h('tr', { class: 'click', tabindex: 0, onclick: () => editUser(u.name), onkeydown: e => { if (e.key === 'Enter') editUser(u.name); } },
       h('td', null, h('div', { class: 'row' }, h('span', { class: 'av' }, u.name[0].toUpperCase()), h('div', null, h('div', { class: 'nm' }, u.name + (u.name === data.me ? ' (du)' : '')), h('div', { class: 'hint' }, u.comment || u.home)))),
       h('td', null, u.sudo ? h('span', { class: 'chip info' }, 'Administrator') : h('span', { class: 'chip' }, u.system ? 'System' : 'Benutzer')),
       h('td', { class: 'hide-s' }, h('div', { class: 'chips' }, ...u.groups.slice(0, 3).map(g => h('span', { class: 'chip' }, g)), u.groups.length > 3 ? h('span', { class: 'hint' }, '+' + (u.groups.length - 3)) : null)),
       h('td', { title: u.locked ? 'gesperrt' : u.nopass ? 'ohne Passwort' : u.can_login ? 'darf sich anmelden' : 'keine Anmeldung' }, h('div', { class: 'row', style: 'gap:8px' }, lamp(u.locked ? 'bad' : u.can_login ? 'ok' : ''), h('span', { class: 'hide-s' }, u.locked ? 'gesperrt' : u.nopass ? 'ohne Passwort' : u.can_login ? 'darf sich anmelden' : 'keine Anmeldung'))))));
+    try {
+      const ss = (await api('/api/sessions')).sessions;
+      sessBox.replaceChildren(...ss.map(x => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.user + (x.me ? ' (du)' : '')), h('div', { class: 'hint' }, 'von ' + x.ip + ' · ' + (x.idle < 60 ? 'gerade aktiv' : 'zuletzt aktiv vor ' + (x.idle < 3600 ? Math.round(x.idle / 60) + ' Min.' : Math.round(x.idle / 3600) + ' Std.')))),
+        x.me ? h('span', { class: 'chip ok' }, 'diese Sitzung') : h('button', { class: 'btn stop sm', onclick: guardClick(async () => { if (!await confirmBox('Anmeldung beenden?', x.user + ' von ' + x.ip + ' wird abgemeldet.')) return; try { await api('/api/sessions/end', { id: x.id }); toast('Anmeldung beendet.', 'ok'); load(); } catch (e) { fail(e); } }) }, 'Beenden'))));
+    } catch (e) { /* Liste ist nur eine Zugabe */ }
     const gs = data.groups.filter(g => !g.system);
-    grpBox.replaceChildren(...(gs.length ? gs.map(g => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'nm' }, g.name), h('div', { class: 'hint' }, g.members.length ? 'Mitglieder: ' + g.members.join(', ') : 'Noch keine Mitglieder')), h('button', { class: 'btn grey sm', 'aria-label': g.name + ' löschen', onclick: async () => { if (await confirmBox('Gruppe löschen?', 'Die Gruppe „' + g.name + '“ wird gelöscht. Dateien bleiben bestehen.', 'Löschen')) { try { await api('/api/groups/delete', { name: g.name }); toast('Gruppe gelöscht.'); load(); } catch (e) { fail(e); } } } }, icon('x')))) : [h('div', { class: 'hint' }, 'Es gibt noch keine eigenen Gruppen.')]));
+    grpBox.replaceChildren(...(gs.length ? gs.map(g => h('div', { class: 'li' }, h('div', { class: 'grow', style: g.gid >= 1000 ? 'cursor:pointer' : '', title: g.gid >= 1000 ? 'Mitglieder ändern' : '', onclick: () => { if (g.gid >= 1000) editGroup(g); } }, h('div', { class: 'nm' }, g.name), h('div', { class: 'hint' }, (g.members.length ? 'Mitglieder: ' + g.members.join(', ') : 'Noch keine Mitglieder') + (g.gid >= 1000 ? ' · tippen zum Ändern' : ''))), h('button', { class: 'btn grey sm', 'aria-label': g.name + ' löschen', onclick: async () => { if (await confirmBox('Gruppe löschen?', 'Die Gruppe „' + g.name + '“ wird gelöscht. Dateien bleiben bestehen.', 'Löschen')) { try { await api('/api/groups/delete', { name: g.name }); toast('Gruppe gelöscht.'); load(); } catch (e) { fail(e); } } } }, icon('x')))) : [h('div', { class: 'hint' }, 'Es gibt noch keine eigenen Gruppen.')]));
+  }
+  function editGroup(g) {
+    const people = data.users.filter(x => !x.system), chosen = new Set(g.members);
+    const chips = people.map(x => h('label', { class: 'chip', style: 'cursor:pointer' }, h('input', { type: 'checkbox', checked: chosen.has(x.name), onchange: e => { e.target.checked ? chosen.add(x.name) : chosen.delete(x.name); } }), ' ' + x.name));
+    const d = dialog('Gruppe ' + g.name, h('div', { class: 'stack' }, h('div', { class: 'hint' }, 'Wer gehört zu dieser Gruppe? Mitglieder bekommen die Rechte, die die Gruppe auf Dateien oder Programme hat.'), h('div', { class: 'chips' }, ...(chips.length ? chips : [h('span', { class: 'hint' }, 'Es gibt noch keine Benutzer.')]))),
+      [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn blue', onclick: async () => { try { await api('/api/groups/members', { name: g.name, members: [...chosen] }); toast('Gespeichert.', 'ok'); d.close(); load(); } catch (e) { fail(e); } } }, 'Speichern')]);
   }
   function newUser() {
     const name = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'zum Beispiel anna' }), pw = h('input', { type: 'password', autocomplete: 'new-password' }), com = h('input', { type: 'text', placeholder: 'zum Beispiel Anna Müller (freiwillig)' });
@@ -19342,12 +19284,38 @@ function ViewUsers(root) {
     }
     drawG();
     const delHome = h('input', { type: 'checkbox' });
+    const sec = (title, ...kids) => h('details', { class: 'fold' }, h('summary', null, title), h('div', { class: 'stack', style: 'gap:10px;padding:8px 0 4px' }, ...kids));
+    const secBox = h('div', { class: 'hint' }, 'Wird geladen …'), keyBox = h('div', { class: 'hint' }, 'Wird geladen …');
+    const lockedPol = self || u.uid === 0;
+    async function loadSec() {
+      let r; try { r = await api('/api/users/sec?name=' + encodeURIComponent(u.name)); } catch (e) { secBox.textContent = keyBox.textContent = e.message; return; }
+      const mx = h('select', { 'aria-label': 'Passwort läuft ab nach', disabled: lockedPol }, ...[[0, 'nie'], [30, '30 Tagen'], [60, '60 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, t]) => h('option', { value: v, selected: v === r.pw_max }, t)));
+      const ex = h('input', { type: 'date', value: r.expire || '', 'aria-label': 'Konto läuft ab am', disabled: lockedPol });
+      const panelR = rocker(r.panel_ok, async on => { await api('/api/users/panel', { name: u.name, allow: on }); toast(on ? 'Darf das Panel benutzen.' : 'Panel-Zugang gesperrt.', 'ok'); }, 'Zugang zum ServerPanel');
+      if (self) panelR.disabled = true;
+      secBox.className = 'stack'; secBox.style.gap = '10px';
+      secBox.replaceChildren(
+        h('div', { class: 'hint' }, (r.pw_age == null ? 'Passwort-Alter unbekannt' : 'Passwort zuletzt geändert vor ' + r.pw_age + ' Tagen') + ' · ' + (r.last ? 'zuletzt am Server angemeldet: ' + r.last : 'noch nie am Server angemeldet')),
+        h('div', { class: 'row' }, panelR, h('div', null, h('div', { class: 'nm' }, 'Darf das ServerPanel benutzen'), h('div', { class: 'hint' }, 'Aus: Das Linux-Konto bleibt, nur die Anmeldung hier im Panel ist gesperrt.'))),
+        h('label', { class: 'field' }, h('span', null, 'Passwort muss neu gesetzt werden nach'), mx), h('label', { class: 'field' }, h('span', null, 'Konto läuft ab am (leer = nie)'), ex),
+        lockedPol ? h('div', { class: 'hint' }, 'Für root und dich selbst ist das gesperrt, damit du dich nicht aussperrst.') : h('div', null, h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { await api('/api/users/policy', { name: u.name, max_days: +mx.value, expire: ex.value }); toast('Gespeichert.', 'ok'); } catch (e) { fail(e); } }) }, 'Speichern')));
+      const area = h('textarea', { rows: 3, spellcheck: 'false', placeholder: 'ssh-ed25519 AAAA… mein-laptop', 'aria-label': 'Öffentlicher SSH-Schlüssel', style: 'font-family:var(--mono,monospace)' });
+      keyBox.className = 'stack'; keyBox.style.gap = '10px';
+      keyBox.replaceChildren(
+        h('div', { class: 'hint' }, 'Mit einem Schlüssel meldet sich ein Gerät per SSH ohne Passwort an. Füge nur den öffentlichen Teil ein (Datei mit .pub, beginnt mit ssh-ed25519 oder ssh-rsa), niemals den privaten.'),
+        ...(r.keys_err ? [h('div', { class: 'notice warn' }, r.keys_err)] : []),
+        ...(r.keys.length ? r.keys.map(k => h('div', { class: 'li' }, h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'nm' }, k.type + (k.comment ? ' · ' + k.comment : '')), h('div', { class: 'hint', style: 'word-break:break-all' }, k.fp)),
+          h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Schlüssel entfernen?', 'Das Gerät mit diesem Schlüssel kommt danach nicht mehr ohne Passwort herein.', 'Entfernen')) return; try { await api('/api/users/key/del', { name: u.name, fp: k.fp }); toast('Entfernt.', 'ok'); loadSec(); } catch (e) { fail(e); } }) }, 'Entfernen'))) : [h('div', { class: 'hint' }, 'Noch kein Schlüssel eingetragen.')]),
+        area, h('div', null, h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { await api('/api/users/key/add', { name: u.name, key: area.value }); area.value = ''; toast('Schlüssel hinzugefügt.', 'ok'); loadSec(); } catch (e) { fail(e); } }) }, 'Schlüssel hinzufügen')));
+    }
+    loadSec();
     const d = dialog(u.name, h('div', { class: 'stack' },
       h('div', { class: 'hint' }, 'Benutzer-Nr. ' + u.uid + ', Home-Ordner ' + u.home + ', Programm ' + u.shell),
       h('div', { class: 'row' }, sudoR, h('div', null, h('div', { class: 'nm' }, 'Administrator'), h('div', { class: 'hint' }, self ? 'Du kannst dir die Rechte nicht selbst wegnehmen.' : 'Darf alles auf dem Server verwalten.'))),
       h('div', { class: 'row' }, lockR, h('div', null, h('div', { class: 'nm' }, 'Konto gesperrt'), h('div', { class: 'hint' }, 'Ein gesperrter Benutzer kann sich nicht mehr anmelden.'))),
       h('div', null, h('div', { class: 'nm', style: 'margin-bottom:8px' }, 'Passwort ändern'), h('div', { class: 'row' }, pw, h('button', { class: 'btn blue sm', onclick: async () => { try { await api('/api/users/password', { name: u.name, password: pw.value }); toast('Passwort geändert.', 'ok'); pw.value = ''; } catch (e) { fail(e); } } }, 'Ändern'))),
       h('div', null, h('div', { class: 'nm', style: 'margin-bottom:8px' }, 'Gruppen'), gbox, h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn blue sm', onclick: async () => { const hidden = u.groups.filter(g => !data.groups.some(x => x.name === g && (!x.system || allG || common.includes(x.name)))); try { await api('/api/users/groups', { name: u.name, groups: [...checked, ...hidden] }); toast('Gruppen gespeichert.', 'ok'); load(); } catch (e) { fail(e); } } }, 'Gruppen speichern'), h('button', { class: 'btn lnk', onclick: () => { allG = !allG; drawG(); } }, 'Alle Gruppen zeigen oder verbergen'))),
+      sec('Sicherheit und Anmeldung', secBox), sec('SSH-Schlüssel (Anmeldung ohne Passwort)', keyBox),
       u.uid >= 1000 && !self ? h('div', { class: 'notice bad' }, h('div', { class: 'nm', style: 'margin-bottom:8px' }, 'Benutzer löschen'), h('label', { class: 'ck' }, delHome, 'Auch den Home-Ordner mit allen Dateien löschen'), h('div', { class: 'sp' }), h('button', { class: 'btn stop sm', onclick: async () => { if (await confirmBox('Benutzer löschen?', 'Der Benutzer „' + u.name + '“ wird gelöscht' + (delHome.checked ? ' – samt allen seinen Dateien.' : '. Seine Dateien bleiben liegen.'), 'Endgültig löschen')) { try { await api('/api/users/delete', { name: u.name, remove_home: delHome.checked }); toast('Benutzer gelöscht.'); d.close(); load(); } catch (e) { fail(e); } } } }, 'Benutzer löschen')) : null), []);
   }
   load();
@@ -19409,7 +19377,21 @@ function ViewFiles(root) {
 function ViewNas(root) {
   let st = null, busy = false, working = false;
   const body = h('div', { class: 'stack' });
-  root.append(head('NAS', 'Dein Netzwerk-Speicher. Wähle die SATA-Anschlüsse für die NAS-Platten, lege Benutzer und Freigaben an. Wenn niemand zugreift, gehen die Platten schlafen.'), body);
+  const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
+  function openHelp() {
+    const d = dialog('Anleitung: NAS einrichten', h('div', { class: 'stack' },
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, '1. Anschlüsse: '), 'Schalte die Anschlüsse ein, an denen deine NAS-Platten hängen. Die System- und Backup-Platte sind gesperrt.'),
+        li(h('b', null, '2. Speicher: '), 'Wähle die Platten und „Einrichten“. Eine Platte geht auch, dann hast du noch keinen Ausfallschutz. Eine zweite kannst du später dazustecken, dann wird gespiegelt. Zum Bestätigen musst du bei Platten mit Daten deren Namen eintippen. Alles darauf wird gelöscht.'),
+        li(h('b', null, '3. Benutzer: '), 'Lege für jede Person einen NAS-Benutzer an. Er bekommt einen privaten Ordner, den nur er sieht, und kann sich nicht am Server anmelden.'),
+        li(h('b', null, '4. Freigaben: '), 'Eine Freigabe ist ein Ordner im Netzwerk. Bestimme pro Benutzer: kein Zugriff, nur lesen oder lesen + schreiben.'),
+        li(h('b', null, 'Verbinden: '), 'Windows: im Explorer \\\\' + ip + '\\Freigabe eingeben. Mac: Finder, „Mit Server verbinden“, smb://' + ip + '/Freigabe. Handy: eine SMB-App.'),
+        li(h('b', null, 'Platte kaputt oder tauschen: '), 'Neue Platte anstecken und unten „Als Ersatz“ oder „Als Reserve“ wählen. Das NAS bleibt dabei nutzbar.')),
+      h('div', { class: 'notice warn' }, 'Das NAS ist nur im Heimnetz erreichbar. Leite den Port 445 niemals im Router weiter. Ein Spiegel ersetzt kein Backup: Löschst du eine Datei, ist sie auf beiden Platten weg.')),
+      [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
+  }
+  const helpBtn = h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => openHelp() }, '!');
+  root.append(head('NAS', 'Dein Netzwerk-Speicher: Platten wählen, Benutzer und Freigaben anlegen. Ohne Zugriff gehen die Platten schlafen.', helpBtn), body);
   const ip = location.hostname;
   const MIN = [[1, '1 Minute'], [2, '2 Minuten'], [5, '5 Minuten'], [10, '10 Minuten'], [30, '30 Minuten'], [60, '1 Stunde'], [0, 'nie (immer an)']];
   const pNum = id => { const x = st && st.ports.find(q => q.port === id); return x && x.label ? x.label : id; };
@@ -19464,7 +19446,8 @@ function ViewNas(root) {
         chip, r);
     });
     return h('div', { class: 'plate' }, h('div', { class: 'pt' }, '1. Anschlüsse fürs NAS'),
-      h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'Schalte die Anschlüsse ein, an denen NAS-Platten hängen oder hängen sollen. SATA, USB und Thunderbolt gehen. USB- und Thunderbolt-Anschlüsse erscheinen hier, sobald eine Platte angesteckt ist: Erst anstecken, dann einschalten. Die System-Platte und die Backup-Platte lassen sich nicht auswählen. Die SATA-Nummer kann vom Aufdruck auf dem Mainboard abweichen, darum siehst du bei jedem Anschluss, welche Platte dran hängt.'),
+      h('p', { class: 'hint', style: 'margin-bottom:6px' }, 'Schalte die Anschlüsse ein, an denen NAS-Platten hängen sollen.'),
+      h('details', { class: 'fold', style: 'margin-bottom:10px' }, h('summary', null, 'Mehr dazu'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'SATA, USB und Thunderbolt gehen. USB- und Thunderbolt-Anschlüsse erscheinen erst, wenn eine Platte angesteckt ist: erst anstecken, dann einschalten. Die System- und die Backup-Platte lassen sich nicht auswählen. Die SATA-Nummer kann vom Aufdruck auf dem Mainboard abweichen, darum siehst du bei jedem Anschluss, welche Platte dran hängt.')),
       rows.length ? h('div', null, ...rows) : h('div', { class: 'empty' }, h('b', null, 'Keine Anschlüsse gefunden'), 'Stecke eine Platte an (SATA, USB oder Thunderbolt), dann erscheint ihr Anschluss hier.'));
   }
 
@@ -19479,7 +19462,7 @@ function ViewNas(root) {
       const info = h('p', { class: 'hint' });
       const showInfo = () => { info.textContent = level === 'raid1'
         ? 'Spiegel (RAID 1): Mit einer Platte hast du noch keinen Ausfallschutz, kannst aber später jederzeit eine zweite dazustecken. Mit zwei Platten wird sofort gespiegelt, eine darf ausfallen. Nutzbar ist die Größe einer Platte.'
-        : 'RAID 5: Du brauchst jetzt drei bis sechs Platten, eine darf ausfallen. Nutzbar ist der Platz aller Platten außer einer. Nachträglich Platten hinzufügen geht bei RAID 5 nicht. Platten verschiedener Größe: Es zählt nur die kleinste. Der Aufbau dauert bei großen Platten viele Stunden. Bei Stromausfall während des Schreibens ist ein Verlust einzelner Dateien möglich, ein kleines Notstromgerät (USV) hilft.'; };
+        : 'RAID 5: Drei bis sechs Platten, eine darf ausfallen. Nutzbar ist der Platz aller Platten außer einer, bei verschiedenen Größen zählt die kleinste. Platten nachträglich hinzufügen geht nicht. Der Aufbau dauert viele Stunden. Bei Stromausfall sind einzelne Dateien in Gefahr, eine USV hilft.'; };
       const lv = h('select', { 'aria-label': 'RAID-Art', onchange: e => { level = e.target.value; showInfo(); } }, h('option', { value: 'raid1' }, 'Spiegel (RAID 1), eine bis zwei Platten'), h('option', { value: 'raid5' }, 'RAID 5, drei bis sechs Platten'));
       showInfo();
       return h('div', { class: 'plate' }, t, h('div', { class: 'stack' }, h('label', { class: 'field' }, h('span', null, 'Art'), lv), info,
@@ -19519,7 +19502,7 @@ function ViewNas(root) {
     if (cp.will_grow) capNodes.push(h('div', { class: 'notice ok' }, h('b', null, 'Größere Platten erkannt: '), 'Der Speicher wächst gleich von selbst, pro Platte von ' + fmtB(cp.now) + ' auf ' + fmtB(cp.possible) + '. Währenddessen kannst du das NAS ganz normal benutzen.'));
     if (cp.last && cp.last.ok && cp.last.t > Date.now() / 1000 - 7 * 86400) capNodes.push(h('div', { class: 'hint' }, 'Zuletzt gewachsen ' + ago(cp.last.t) + ': pro Platte von ' + fmtB(cp.last.from) + ' auf ' + fmtB(cp.last.to) + '.'));
     if (cp.last && cp.last.ok === false) capNodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Das automatische Vergrößern hat nicht geklappt: '), cp.last.msg));
-    const memHint = h('div', { class: 'hint' }, 'Platten tauschen: Neue (größere) Platte an einen NAS-Anschluss stecken, unten als Reserve übernehmen, dann bei der alten Platte auf „Ersetzen“ klicken. Sind am Ende alle Platten größer, wächst der Speicher automatisch. Bei einem Spiegel mit einer Platte: neue Platte als Ersatz übernehmen, abwarten, dann die alte „Herausnehmen“.');
+    const memHint = h('details', { class: 'fold' }, h('summary', null, 'Platten tauschen oder vergrößern'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'Neue (größere) Platte an einen NAS-Anschluss stecken, unten als Reserve übernehmen, dann bei der alten Platte auf „Ersetzen“ klicken. Sind am Ende alle Platten größer, wächst der Speicher automatisch. Bei einem Spiegel mit einer Platte: neue Platte als Ersatz übernehmen, abwarten, dann die alte „Herausnehmen“.'));
     const spinFail = (st.spin_fail || []).length ? h('div', { class: 'notice warn' }, h('b', null, 'Ruhemodus klappt nicht bei ' + st.spin_fail.join(', ') + '. '), 'Das ist bei USB-Gehäusen häufig: Sie reichen den Befehl nicht an die Platte weiter. Die Platte läuft dann durch. Ein anderes Gehäuse oder SATA hilft.') : null;
     const sel = h('select', { 'aria-label': 'Schlafen nach', onchange: async e => { try { await api('/api/nas/spin', { minutes: +e.target.value }); toast('Gespeichert.', 'ok'); } catch (er) { fail(er); load(); } } }, ...MIN.map(([v, l]) => h('option', { value: v, selected: v === st.spin }, l)));
     return h('div', { class: 'plate' }, t, h('div', { class: 'stack' },
@@ -19530,7 +19513,7 @@ function ViewNas(root) {
       cand.length ? h('div', null, ...cand) : null,
       spinFail,
       h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('div', { class: 'nm' }, 'Platten schlafen legen'), h('div', { class: 'hint' }, 'Nach so langer Zeit ohne Zugriff gehen die NAS-Platten aus. Beim nächsten Zugriff laufen sie in ein paar Sekunden wieder an.')), sel),
-      h('div', { class: 'hint' }, 'Gut zu wissen: Linux prüft einen Spiegel einmal im Monat komplett. Dann laufen die Platten einige Stunden. Das ist gewollt, es findet versteckte Fehler früh.')));
+      h('details', { class: 'fold' }, h('summary', null, 'Gut zu wissen'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'Linux prüft einen Spiegel einmal im Monat komplett. Dann laufen die Platten einige Stunden. Das ist gewollt, es findet versteckte Fehler früh.'))));
   }
 
   const usageOf = u => (st.usage && st.usage.users || []).find(x => x.name === u);
@@ -19567,7 +19550,7 @@ function ViewNas(root) {
       h('button', { class: 'btn grey sm', 'aria-label': s.name + ' entfernen', onclick: async () => { if (await confirmBox('Freigabe entfernen?', '„' + s.name + '“ ist danach im Netzwerk nicht mehr sichtbar. Die Dateien bleiben auf dem NAS liegen.', 'Entfernen')) act('/api/nas/shares/delete', { name: s.name }, 'Freigabe entfernt.'); } }, icon('x'))));
     return h('div', { class: 'plate' }, h('div', { class: 'pt' }, '4. Freigaben (Ordner im Netzwerk)', h('span', { class: 'r' }, h('button', { class: 'btn blue sm', disabled: !ready, onclick: () => shareDialog(null) }, icon('plus'), 'Neue Freigabe'))),
       rows.length ? h('div', null, ...rows) : h('div', { class: 'hint' }, ready ? 'Noch keine Freigaben. Eine Freigabe ist ein Ordner, den du ausgewählten Benutzern im Netzwerk zeigst.' : 'Dafür brauchst du erst den Speicher und mindestens einen NAS-Benutzer.'),
-      h('div', { class: 'hint', style: 'margin-top:10px' }, 'Sicherheit: Das NAS ist nur in deinem Heimnetz erreichbar (nicht aus dem Internet), nur mit Benutzername und Passwort, die Verbindung wird verschlüsselt, wenn dein Gerät das kann. Leite den Port 445 niemals im Router weiter.'));
+      h('div', { class: 'hint', style: 'margin-top:10px' }, 'Nur im Heimnetz, nur mit Passwort. Leite den Port 445 niemals im Router weiter.'));
   }
   function shareDialog(s) {
     const name = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'zum Beispiel familie', value: s ? s.name : '', disabled: !!s });
@@ -19580,14 +19563,21 @@ function ViewNas(root) {
       h('div', { class: 'nm' }, 'Wer darf was?'), h('div', { class: 'whogrid' }, ...sels.flatMap(([u, sel]) => [h('span', null, u), sel]))),
       [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn blue', onclick: guardClick(async () => {
         const rw = sels.filter(([, x]) => x.value === 'rw').map(([u]) => u), ro = sels.filter(([, x]) => x.value === 'ro').map(([u]) => u);
-        if (await act('/api/nas/shares/save', { name: name.value.trim(), rw, ro }, 'Gespeichert.')) d.close();
+        const nm = name.value.trim();
+        try { await api('/api/nas/shares/save', { name: nm, rw, ro }); toast('Gespeichert.', 'ok'); d.close(); await load(); return; }
+        catch (e) {
+          if (e.status !== 409) { fail(e); return; }
+          if (!await confirmBox('Vorhandenen Ordner freigeben?', e.message, 'Freigeben', 'blue')) return;
+        }
+        if (await act('/api/nas/shares/save', { name: nm, rw, ro, adopt: true }, 'Gespeichert.')) d.close();
       }) }, 'Speichern')]);
     if (!s) name.focus();
   }
 
   function draw() {
     const smb = st.smb;
-    body.replaceChildren(...[installPlate(), portsPlate(), poolPlate(), usersPlate(), sharesPlate(),
+    if (st.busy && !st.pkgs) { body.replaceChildren(h('div', { class: 'notice info' }, h('b', null, 'Bitte warten. '), st.busy)); return; }
+    body.replaceChildren(...[st.busy ? h('div', { class: 'notice info' }, h('b', null, 'Bitte warten. '), st.busy + ' Die Anzeige unten ist der Stand von vorhin.') : null, installPlate(), portsPlate(), poolPlate(), usersPlate(), sharesPlate(),
       st.pkgs.samba && st.pool ? h('div', { class: 'hint' }, 'Samba (Netzwerk-Freigabe): ' + (smb === 'active' ? 'läuft' : 'läuft nicht (' + (smb || 'unbekannt') + ')')) : null].filter(Boolean));
   }
   async function load() {
@@ -19678,7 +19668,7 @@ function ViewDisks(root) {
     toast(r.msg, 'ok'); await load(false);
   }
   const topBtn = h('button', { class: 'btn blue', onclick: guardClick(async () => { try { toast('Ich prüfe die Platten …'); if (await load(true)) toast('Fertig.', 'ok'); } catch (e) { fail(e); } }) }, icon('check'), 'Alle jetzt prüfen');
-  root.append(head('Festplatten', 'Wie gesund sind deine Festplatten? Das ServerPanel liest ihre Gesundheitswerte (SMART) und warnt dich, bevor eine Platte kaputtgeht. Hier siehst du auch, wann sie schlafen und wer sie aufweckt, kannst Selbsttests starten und dein System auf eine neue Platte umziehen (Klonen).', topBtn), box);
+  root.append(head('Festplatten', 'Wie gesund sind deine Festplatten? Das ServerPanel liest die Gesundheitswerte (SMART) und warnt dich früh.', topBtn), box);
   const facts = d => {
     const f = d.facts || {}, o = [];
     if (f.temp != null) o.push(['Temperatur', f.temp + ' °C']);
@@ -19866,7 +19856,7 @@ function ViewDisks(root) {
         h('div', { class: 'hint' }, 'Orange = nachweislich Zugriff auf diese Platte, grau = nur gleichzeitig aktiv (nicht sicher, auf welcher Platte). Für eine sichere Antwort nimm die Messung oben.'),
         ...wakes.map(w => h('div', { class: 'wrow' }, h('span', { class: 'nm' }, tfmt(w.t)), h('span', { class: 'hint' }, 'nach ' + fmtDur(w.idle) + ' Ruhe'),
           h('span', { class: 'chips' }, ...(w.procs.length ? w.procs.map(p => chip(shortName(p), p.on ? 'warn' : '', longName(p))) : [h('span', { class: 'hint' }, 'nicht erkannt (zu kurz)')]))))));
-    } else kids.push(h('div', { class: 'hint' }, 'Aufwecker: Bisher wurde die Platte nach einer Ruhepause noch nicht angefasst. Wird sie aufgeweckt, steht hier, wer es war.'));
+    } else kids.push(h('div', { class: 'hint' }, 'Aufwecker: noch keiner erfasst. Wird die Platte aufgeweckt, steht hier, wer es war.'));
     return h('div', { class: 'stack', style: 'gap:10px;margin-top:12px' }, ...kids);
   };  function card(d) {
     const f = facts(d), testing = !!(d.test && d.test.running);
@@ -19874,7 +19864,7 @@ function ViewDisks(root) {
       h('div', { class: 'pt' }, d.model || d.dev, d.system ? h('span', { class: 'chip info' }, 'System-Platte') : null, d.backup ? h('span', { class: 'chip' }, 'Backup-Platte') : null, d.clone ? h('span', { class: 'chip ' + (d.clone.ok ? 'ok' : 'warn') }, 'Klon') : null, d.cloned_to ? h('span', { class: 'chip' }, 'Original') : null, h('span', { class: 'hint', style: 'font-weight:500' }, d.dev + (d.type ? ' · ' + d.type : '') + (d.size ? ' · ' + fmtB(d.size) : '')),
         h('span', { class: 'r' }, h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %')))),
       healthBar(d.score, d.status),
-      h('div', { class: 'stack', style: 'gap:6px;margin:12px 0' }, ...d.reasons.map(([lv, t]) => h('div', { class: lv === 'bad' || lv === 'warn' ? 'nm' : 'hint' }, (SYM[lv] || '') + t))),
+      h('div', { class: 'stack', style: 'gap:6px;margin:12px 0' }, ...d.reasons.filter(([lv, t]) => !(!d.checked && /^Noch nicht geprüft/.test(t))).map(([lv, t]) => h('div', { class: lv === 'bad' || lv === 'warn' ? 'nm' : 'hint' }, (SYM[lv] || '') + t))),
       f.length ? h('div', { class: 'kvg' }, ...f.map(([k, v]) => h('div', { class: 'kvi' }, h('span', null, k), h('b', null, v)))) : null,
       d.clone ? h('div', { class: 'notice ' + (d.clone.ok ? 'ok' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Das ist die geklonte Platte. '),
         'Am ' + fmtShort(d.clone.time) + ' aus ' + ((d.clone.source && d.clone.source.model) || 'deiner alten Platte') + ' kopiert. '
@@ -19885,14 +19875,16 @@ function ViewDisks(root) {
       d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue', onclick: () => openClone() }, 'Auf neue Platte klonen …'))) : null,
       testBox(d),
-      hddBox(d),
-      h('div', { class: 'row wrap', style: 'margin-top:14px;gap:8px' },
-        act('Jetzt prüfen', 'grey', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
-        d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null,
+      h('div', { class: 'row wrap', style: 'margin-top:12px;gap:8px' },
+        act('Jetzt prüfen', 'blue', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
         d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
-        testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
-        testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
-        h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')));
+        h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')),
+      fold('disk-' + d.dev, 'Mehr: Selbsttests, Schlaf und Zugriffe' + (d.hdd ? (d.hdd.minutes ? ' · Schlaf nach ' + d.hdd.minutes + ' Min' : ' · schläft nie von selbst') : ''),
+        h('div', { class: 'row wrap', style: 'gap:8px' },
+          testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
+          testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
+          d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null),
+        hddBox(d)));
   }
   function draw() {
     if (!data) return;
@@ -19905,22 +19897,20 @@ function ViewDisks(root) {
     out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Wann werden die Platten geprüft?'),
       h('div', { class: 'row wrap', style: 'gap:12px' }, modeSel, pl.time ? h('span', { class: 'row', style: 'gap:8px' }, h('span', { class: 'hint' }, 'um'), timeIn, h('span', { class: 'hint' }, 'Uhr')) : null),
       h('p', { class: 'hint', style: 'margin-top:10px' }, pl.time
-        ? 'Zu dieser Uhrzeit prüft das ServerPanel alle Platten (jeden Tag, im Öko-Modus nur jeden 4. Tag). Eine schlafende Platte wird dafür nicht geweckt, sie wird erst geprüft, wenn sie sowieso wach ist, zum Beispiel nach einem Backup. Nur wenn sie ' + nf(pl.wake_days, 0) + ' Tage lang nie wach war, weckt das ServerPanel sie einmal.'
-        : 'Das ServerPanel entscheidet selbst: Es prüft, wenn eine Platte sowieso wach ist (zum Beispiel nach einem Backup), und weckt schlafende Platten nur ganz selten. Das spart Strom und schont die Platten.')));
+        ? 'Zu dieser Uhrzeit werden alle Platten geprüft (im Öko-Modus nur jeden 4. Tag). Schlafende Platten werden nicht geweckt, außer sie waren ' + nf(pl.wake_days, 0) + ' Tage nie wach.'
+        : 'Das ServerPanel prüft, wenn eine Platte sowieso wach ist, und weckt schlafende Platten nur selten. Das spart Strom und schont die Platten.')));
     if (!data.disks.length) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')));
     data.disks.forEach(d => out.push(card(d)));
     const cl = data.clone || {};
     out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Umzug auf eine neue Platte (Klonen)'),
       cl.running ? h('div', { class: 'notice info', style: 'margin-bottom:12px' }, h('b', null, (cl.dry ? 'Testlauf' : 'Klonen') + ' auf ' + cl.target + ' läuft: ' + cl.pct + ' %. '), h('button', { class: 'btn sm blue', onclick: () => openClone() }, 'Fortschritt anzeigen')) : null,
-      h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Wird deine System-Platte alt oder schlecht, kannst du dein ganzes Linux hier auf eine andere Platte kopieren, so ähnlich wie mit Clonezilla, nur bei laufendem Server. Danach ziehst du die alte Platte ab und startest von der neuen. Mit dem Testlauf siehst du vorher, was passieren würde, ohne etwas zu verändern.'),
+      h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Wird deine System-Platte alt oder schlecht, kopierst du dein ganzes Linux bei laufendem Server auf eine andere Platte. Der Testlauf zeigt vorher, was passieren würde.'),
       h('div', { class: 'row wrap', style: 'gap:8px' }, h('button', { class: 'btn grey', onclick: () => openClone() }, 'System klonen …'), h('button', { class: 'btn grey', onclick: () => openRepair().catch(fail) }, 'Neue Platte automatisch reparieren'), h('button', { class: 'btn grey', onclick: () => openCloneHelp('') }, 'Hilfe: Die neue Platte startet nicht'))));
     out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'So bewertet das ServerPanel'),
       h('div', { class: 'stack', style: 'gap:6px' },
-        h('div', { class: 'hint' }, '✓ Gut (90 bis 100 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen, zum Beispiel ersetzte Sektoren oder eine stark abgenutzte SSD. Halte ein aktuelles Backup bereit.'),
-        h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler, die sich meist verschlimmern. Sichere deine Daten und tausche sie bald aus.'),
-        h('div', { class: 'hint' }, (data.plan.time ? 'Das ServerPanel prüft zur festen Uhrzeit im Hintergrund' + (data.plan.eco ? ' (im Öko-Modus nur jeden 4. Tag)' : '') + ' und merkt sich die Werte, damit es sieht, ob es schlechter wird.'
-          : 'Das ServerPanel prüft ganz von allein im Hintergrund, etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden' + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + ', und merkt sich die Werte, damit es sieht, ob es schlechter wird. Eine schlafende Platte wird dafür nicht geweckt: Sie wird geprüft, sobald sie sowieso wach ist, zum Beispiel nach einem Backup. Nur wenn sie ' + nf(data.plan.wake_days, 0) + ' Tage lang nicht wach war, weckt das ServerPanel sie einmal.')
-          + ' Eine Wertung ist keine Garantie: Platten können auch ohne Vorwarnung ausfallen. Backups bleiben wichtig.'))));
+        h('div', { class: 'hint' }, '✓ Gut (ab 90 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen. Halte ein aktuelles Backup bereit.'),
+        h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler. Sichere deine Daten und tausche sie bald aus.'),
+        h('div', { class: 'hint' }, 'Geprüft wird ' + (data.plan.time ? 'zur festen Uhrzeit' : 'etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden') + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + '. Eine Wertung ist keine Garantie, Backups bleiben wichtig.'))));
     box.replaceChildren(...out);
   }
   load(false).catch(fail);
@@ -20034,15 +20024,29 @@ function ViewNetwork(root) {
     det.addEventListener('toggle', () => { open[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const pendBox = h('div', { class: 'stack' }), nicBox = h('div', { class: 'stack' }), testBox = h('div', { class: 'stack' }), hostBox = h('div', { class: 'stack' }), wolBox = h('div', { class: 'stack' }), toolBox = h('div', { class: 'stack' });
+  const pendBox = h('div', { class: 'stack' }), nicBox = h('div', { class: 'stack' }), testBox = h('div', { class: 'stack' }), hostBox = h('div', { class: 'stack' }), wolBox = h('div', { class: 'stack' }), portBox = h('div', { class: 'stack' }), toolBox = h('div', { class: 'stack' });
   const fwBox = h('div', { class: 'stack' });
-  const F = { fw: mk('fw', 'Firewall', 'n-fw', fwBox), test: mk('test', 'Verbindung prüfen', 'n-test', testBox), nic: mk('nic', 'Netzwerkkarten und IP-Adresse', 'n-nic', nicBox), host: mk('host', 'Name des Servers', 'n-host', hostBox), wol: mk('wol', 'Wake-on-LAN', 'n-wol', wolBox), tool: mk('tool', 'Werkzeuge (Ping, DNS, Weg ins Internet)', 'n-tool', toolBox) };
+  const F = { fw: mk('fw', 'Firewall', 'n-fw', fwBox), test: mk('test', 'Verbindung prüfen', 'n-test', testBox), nic: mk('nic', 'Netzwerkkarten und IP-Adresse', 'n-nic', nicBox), host: mk('host', 'Name des Servers', 'n-host', hostBox), wol: mk('wol', 'Wake-on-LAN', 'n-wol', wolBox), ports: mk('ports', 'Offene Ports', 'n-ports', portBox), tool: mk('tool', 'Werkzeuge (Ping, DNS, Weg ins Internet)', 'n-tool', toolBox) };
   root.append(head('Netzwerk', 'Die Netzwerkkarten, die IP-Adresse, der Name des Servers und Werkzeuge, um Probleme zu finden. Tippe auf einen Bereich, um ihn zu öffnen.'), pendBox,
-    h('div', { class: 'grid' }, F.nic.el, F.fw.el, F.test.el, F.host.el, F.wol.el, F.tool.el));
+    h('div', { class: 'grid' }, F.nic.el, F.fw.el, F.ports.el, F.test.el, F.host.el, F.wol.el, F.tool.el));
   const fw = fwInit(fwBox, F.fw.sum);
   let N = null, sig = '', countT = null;
   const lampOf = ok => lamp(ok ? 'ok' : 'bad');
   const speedTxt = n => n.speed ? (n.speed >= 1000 ? nf(n.speed / 1000, 0) + ' GBit/s' : n.speed + ' MBit/s') : '–';
+
+  async function loadPorts() {                                      // nur ansehen: welche Programme von außen erreichbar sind
+    portBox.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lese …'));
+    try {
+      const ps = (await api('/api/net/ports')).ports, ext = ps.filter(x => x.where !== 'intern'), inn = ps.filter(x => x.where === 'intern');
+      const rowOf = x => h('div', { class: 'row' }, h('span', { class: 'nm' }, (x.proto === 'udp' ? 'UDP ' : '') + x.port), h('span', { class: 'hint grow' }, [x.name, x.prog].filter(Boolean).join(' · ') || 'unbekannt'),
+        h('span', { class: 'chip ' + (x.where === 'alle' ? 'warn' : 'info') }, x.where === 'alle' ? 'für alle im Netzwerk' : x.where === 'intern' ? 'nur intern' : 'Adresse ' + x.addr));
+      portBox.replaceChildren(h('p', { class: 'hint' }, 'Diese Programme warten auf Verbindungen. „Für alle im Netzwerk“ heißt: jedes Gerät im Heimnetz kommt heran, mit offener Firewall auch aus dem Internet. Schließe, was du nicht brauchst, mit der Firewall oder beim jeweiligen Dienst.'),
+        ...(ext.length ? ext.map(rowOf) : [h('div', { class: 'notice ok' }, 'Nichts ist von außen erreichbar.')]),
+        ...(inn.length ? [h('details', null, h('summary', { class: 'hint' }, inn.length + ' nur interne Ports anzeigen'), h('div', { class: 'stack' }, ...inn.map(rowOf)))] : []),
+        h('div', null, h('button', { class: 'btn grey', onclick: guardClick(loadPorts) }, 'Neu lesen')));
+      F.ports.sum.textContent = ext.length + (ext.length === 1 ? ' Port offen' : ' Ports offen');
+    } catch (e) { portBox.replaceChildren(h('div', { class: 'notice warn' }, e.message || 'Fehler')); }
+  }
 
   async function runCheck() {
     testBox.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Prüfe …'));
@@ -20126,14 +20130,94 @@ function ViewNetwork(root) {
   }
   testBox.replaceChildren(h('p', { class: 'hint' }, 'Prüft der Reihe nach: Kabel, Router, Internet, Namen und Webseiten. So siehst du, wo es hakt.'), h('div', null, h('button', { class: 'btn blue', onclick: guardClick(runCheck) }, 'Jetzt prüfen')));
   F.test.sum.textContent = 'Kabel, Router, Internet, DNS';
-  drawTools(); load();
+  drawTools(); load(); loadPorts();
   return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000 };
 }
 
+/* Datei: web/js/fernzugriff.js – Oberfläche, Seite Fernzugriff: NetBird (Open Source). Sicherheit zuerst: nichts wird ins Internet geöffnet. */
+/* ===================== Seite: Fernzugriff ===================== */
+function ViewRemote(root) {
+  const box = h('div', { class: 'stack' });
+  const helpBtn = h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => openHelp() }, '!');
+  function openHelp() {
+    const port = D && D.port ? D.port : 8080;
+    const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
+    const d = dialog('Anleitung: Fernzugriff einrichten', h('div', { class: 'stack' },
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, 'Anmelden: '), 'Hier im Panel „NetBird installieren“, dann „Mit NetBird-Konto anmelden“. Es erscheint ein Link. Öffne ihn, melde dich bei NetBird an (Google, GitHub …) und bestätige das Gerät. Danach erscheint hier eine Adresse wie 100.x.x.x. Einen Key brauchst du dafür nicht.'),
+        li(h('b', null, 'Alternativ mit Setup-Key: '), 'Auf app.netbird.io „Peer to Peer“ → „Install with a setup key“ wählen. Dort steht netbird up --setup-key XXXX… Kopiere nur den Key. Im Panel unter „Manuell mit Setup-Key“ einfügen.'),
+        li(h('b', null, 'Handy: '), 'NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.'),
+        li(h('b', null, 'Benutzen: '), 'Im Handy-Browser http://100.x.x.x:' + port + ' öffnen. Für die Konsole eine SSH-App (zum Beispiel Termius) mit derselben Adresse.')),
+      h('div', { class: 'notice warn' }, 'Ist die Firewall an, erlaube das Netz 100.64.0.0/10. Teile Links und Setup-Keys mit niemandem.')),
+      [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
+  }
+  root.append(head('Fernzugriff', 'Mit NetBird (Open Source, WireGuard) erreichst du den Server von unterwegs, auch die Konsole per SSH. Im Router wird nichts freigegeben, nur deine eigenen Geräte im NetBird-Netz kommen drauf.', helpBtn), box);
+  let D = null, sig = '';
+  const copyBtn = txt => h('button', { class: 'btn grey sm', onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('Kopiert.', 'ok'); } catch (e) { toast('Kopieren ging nicht. Bitte von Hand markieren.', 'warn'); } } }, 'Kopieren');
+  const row = (title, hint, ctl) => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, title), hint ? h('div', { class: 'hint' }, hint) : null), ctl ? h('div', { class: 'ct' }, ctl) : null);
+  async function load() {
+    try {
+      const r = await api('/api/nb'); const s = JSON.stringify(r);
+      if (s !== sig && !anyDialogOpen()) { sig = s; D = r; render(); }
+    } catch (e) { if (!D) box.replaceChildren(h('div', { class: 'hint' }, e.message)); }
+  }
+  let fastT = null;
+  async function startLogin() {                                      // Hauptweg: Anmeldung mit dem NetBird-Konto, kein Key nötig
+    try { await api('/api/nb/login', {}); } catch (e) { fail(e); return; }
+    sig = ''; await load();
+    clearInterval(fastT);
+    fastT = setInterval(async () => { if (!document.getElementById('main') || !D || !D.login || D.login.state !== 'waiting') { clearInterval(fastT); sig = ''; load(); return; } await load(); }, 2500);
+  }
+  function connectDialog() {
+    const key = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Setup-Key', 'aria-label': 'Setup-Key' });
+    const url = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'leer lassen = NetBird-Cloud', 'aria-label': 'Adresse des Management-Servers' });
+    const body = h('div', { class: 'stack' }, h('p', null, 'Lege in der NetBird-Verwaltung (Cloud oder dein eigener Server) einen Setup-Key an. Am sichersten: „einmalig verwendbar“ und mit kurzer Gültigkeit. Der Key wird hier nicht gespeichert.'),
+      h('label', { class: 'field' }, h('span', null, 'Setup-Key'), key), h('label', { class: 'field' }, h('span', null, 'Eigener Management-Server (nur https://, optional)'), url));
+    const d = dialog('Mit NetBird verbinden', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
+      try { await api('/api/nb/up', { key: key.value.trim(), url: url.value.trim() }); key.value = ''; d.close(); toast('Verbunden.', 'ok'); sig = ''; load(); } catch (e) { fail(e); }
+    }) }, 'Verbinden')]);
+  }
+  function render() {
+    if (!D) return;
+    const st = D.st, nodes = [];
+    nodes.push(h('div', { class: 'notice' }, h('b', null, 'Sicherheit: '), 'Es gibt nur den Weg über das verschlüsselte NetBird-Netz. Öffne weder das Panel noch SSH zusätzlich im Router. Lege in NetBird fest (Zugriffsregeln), welche Geräte den Server erreichen dürfen, und benutze Setup-Keys nur einmal.'));
+    if (!D.installed) {
+      nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, '1. NetBird installieren'), row('NetBird-Programm', 'Lädt das offizielle Programm von GitHub (netbirdio/netbird), prüft die Prüfsumme und richtet den Dienst ein. Der Dienst läuft als Administrator, das braucht NetBird für die Netzwerkkarte.',
+        h('button', { class: 'btn blue sm', onclick: guardClick(async () => { if (!await confirmBox('NetBird installieren?', 'Es wird ein Dienst eingerichtet, der als Administrator läuft und eine Netzwerkkarte „wt0“ anlegt.', 'Installieren', 'blue')) return; try { toast('Wird heruntergeladen …', 'info'); await api('/api/nb/install', {}); toast('NetBird ist installiert.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Installieren'))));
+    } else {
+      const up = !!(st && st.daemon && st.mgm && st.ip);
+      nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindung', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, D.version || '')),
+        row(up ? 'Verbunden' : 'Nicht verbunden', up ? 'Adresse im NetBird-Netz: ' + st.ip + (st.fqdn ? ' (' + st.fqdn + ')' : '') + ' · Geräte online: ' + st.peers_up + ' von ' + st.peers_total : (st && !st.daemon ? 'Der NetBird-Dienst antwortet nicht: ' + (st.text || '') : 'Verbinde den Server mit deinem NetBird-Netz.'),
+          up ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Verbindung trennen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Trennen')) return; try { await api('/api/nb/down', {}); toast('Getrennt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Trennen') : D.login && D.login.state === 'waiting' ? null : h('button', { class: 'btn blue sm', onclick: guardClick(startLogin) }, 'Mit NetBird-Konto anmelden'))));
+      if (!up) {
+        const lg = D.login || {};
+        if (lg.state === 'waiting') nodes.push(h('div', { class: 'notice' }, h('b', null, 'Anmeldung läuft. '), lg.url ? 'Öffne diesen Link, melde dich bei NetBird an und bestätige das Gerät. Diese Seite erkennt die Verbindung selbst.' : 'Der Anmelde-Link wird geholt …',
+          lg.url ? h('div', { class: 'row wrap', style: 'gap:8px;margin-top:10px' }, h('a', { class: 'btn go sm', href: lg.url, target: '_blank', rel: 'noopener noreferrer' }, 'Anmeldeseite öffnen'), copyBtn(lg.url)) : h('div', { style: 'margin-top:8px' }, h('span', { class: 'spin' })),
+          h('div', { class: 'hint', style: 'margin-top:8px' }, 'Der Link gilt nur für dich und wird nicht gespeichert. Teile ihn mit niemandem. Er verfällt nach etwa ' + Math.ceil(lg.left / 60) + ' Minuten.'),
+          h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { await api('/api/nb/login/cancel', {}); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Abbrechen'))));
+        else if (lg.state === 'fail') nodes.push(h('div', { class: 'notice warn' }, lg.msg || 'Die Anmeldung hat nicht geklappt.'));
+        nodes.push(h('details', { class: 'gmgroup' }, h('summary', { class: 'gh', style: 'cursor:pointer' }, 'Manuell mit Setup-Key'), row('Setup-Key', 'Für Fälle ohne Browser oder mit eigenem Management-Server: Key in der NetBird-Verwaltung anlegen und hier einfügen.', h('button', { class: 'btn grey sm', onclick: connectDialog }, 'Mit Setup-Key verbinden'))));
+      }
+      if (up) {
+        const proto = D.tls ? 'https' : 'http';
+        const url = proto + '://' + st.ip + ':' + D.port, ssh = 'ssh BENUTZER@' + st.ip;
+        nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Von unterwegs zugreifen'),
+          row('Panel', 'Öffne das Panel im Browser, wenn dein Gerät im selben NetBird-Netz ist: ' + url + (D.tls ? '' : ' (der Weg ist durch NetBird verschlüsselt)'), h('div', { class: 'row', style: 'gap:8px' }, h('a', { class: 'btn grey sm', href: url, target: '_blank', rel: 'noopener' }, 'Öffnen'), copyBtn(url))),
+          row('Konsole (SSH)', D.sshd ? 'Auf dem Server läuft SSH. Verbinde dich von einem Gerät im NetBird-Netz: ' + ssh : 'Auf dem Server läuft kein SSH-Dienst (ssh). Installiere „openssh-server“, dann geht die Konsole über ' + ssh + '.', D.sshd ? copyBtn(ssh) : null),
+          row('NetBird-eigener SSH-Zugang', 'Standardmäßig an: Geräte im NetBird-Netz, die deine NetBird-Regeln erlauben, bekommen eine Konsole auf dem Server. Schalte ihn aus, wenn du ihn nicht brauchst (SSH des Systems reicht).', rocker(!!st.ssh, async on => { if (on && !await confirmBox('NetBird-SSH erlauben?', 'Geräte im NetBird-Netz, die laut deinen NetBird-Regeln dürfen, bekommen dann eine Konsole auf dem Server. Prüfe vorher dort die Zugriffsregeln.', 'Erlauben')) { sig = ''; load(); return; } try { toast('Wird umgestellt …', 'info'); await api('/api/nb/ssh', { on }); toast(on ? 'Erlaubt.' : 'Aus.', 'ok'); } catch (e) { fail(e); } sig = ''; load(); }, 'NetBird-SSH'))));
+        if (D.fw) nodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Die Firewall des Panels ist an. '), 'Sie lässt Verbindungen über die NetBird-Karte „wt0“ nur durch, wenn eine passende Regel besteht (Adressen 100.64.0.0/10 als „bestimmte Adresse“). Sonst kommst du von außen nicht drauf. Prüfe das im Bereich Netzwerk.'));
+        if (st.peers && st.peers.length) nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Geräte im Netz'), ...st.peers.map(p => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, p.name || p.ip), h('div', { class: 'hint' }, p.ip)), h('div', { class: 'ct' }, h('span', { class: 'chip ' + (p.status === 'Connected' ? 'ok' : '') }, p.status === 'Connected' ? 'online' : p.status || '–'))))));
+      }
+      nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Entfernen'), row('NetBird entfernen', 'Trennt die Verbindung, stoppt den Dienst und löscht das Programm.', h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('NetBird entfernen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Entfernen')) return; try { await api('/api/nb/remove', {}); toast('Entfernt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Entfernen'))));
+    }
+    box.replaceChildren(...nodes);
+  }
+  load();
+  return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 10000 };
+}
 /* Datei: web/js/server.js – Oberfläche, Seite Server: Updates, Einstellungen sichern, Telegram, Selbst-Update, Entfernen. */
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
-  const gridStat = h('div', { class: 'stack', style: 'gap:10px' }), gridBox = h('div', { class: 'stack' });
   const updBox = h('div', { class: 'stack' }), setBox = h('div', { class: 'stack' }), fanBox = h('div', { class: 'stack' }), verBox = h('div', { class: 'stack' });
   const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), logBox = h('div', { class: 'logbox well', style: 'max-height:360px' });
   const srvOpen = {};                                           // nur in dieser Ansicht gemerkt: nach Neu laden oder erneutem Aufrufen ist alles zugeklappt
@@ -20143,7 +20227,7 @@ function ViewServer(root) {
     det.addEventListener('toggle', () => { srvOpen[key] = det.open; });
     return { el: det, sum: sumEl };
   };
-  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), grid: fold('grid', 'Stromnetz-Überwachung', 'p-grid', gridStat, gridBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
+  const F = { fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
     games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', logBox) };
   const sum = (k, t) => { F[k].sum.textContent = t; };
   sum('set', 'Komplett-Sicherung mit Passwort');
@@ -20168,7 +20252,7 @@ function ViewServer(root) {
           h('button', { class: 'btn stop', onclick: async () => { if (await confirmBox('Server herunterfahren?', 'Der Server schaltet sich aus. Du musst ihn danach von Hand wieder einschalten.', 'Herunterfahren')) try { const r = await api('/api/system/power', { action: 'poweroff' }); toast(r.note || 'Der Server fährt herunter …'); } catch (e) { fail(e); } } }, 'Herunterfahren')),
         h('div', { class: 'sp' }), h('button', { class: 'btn grey', onclick: logout }, icon('out'), 'Abmelden'),
         h('div', { class: 'row', style: 'margin-top:14px' }, rocker(true, async on => { await api('/api/ping/set', { on }); toast(on ? 'Der Ping ins Internet wird gemessen.' : 'Der Ping ins Internet ist aus.', 'ok'); }, 'Internet-Ping messen'), h('span', null, h('span', { class: 'nm' }, 'Internet-Ping messen'), h('span', { class: 'hint' }, ' Alle 10 Sekunden ein kleines Paket an 1.1.1.1 und 8.8.8.8, damit du auf der Startseite siehst, wie gut die Verbindung ist.')))),
-      h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.grid.el, F.hdd.el,
+      h('div', { class: 's12 grp' }, 'Kühlung und Strom'), F.fan.el, F.hdd.el,
       h('div', { class: 's12 grp' }, 'Wartung'), F.games.el, F.ver.el, F.upd.el, F.set.el,
       h('div', { class: 's12 grp' }, 'Meldungen und Protokoll'), F.tg.el, F.log.el));
   async function tryCmd(c) {
@@ -20187,7 +20271,7 @@ function ViewServer(root) {
     const ex = isNew ? h('div', null, h('div', { class: 'hint', style: 'margin-bottom:6px' }, 'Vorlagen zum Anklicken:'), h('div', { class: 'chips' },
       ...[['Dienst neu starten', 'neustart_nginx', 'Webserver neu starten', 'systemctl restart nginx'], ['Server neu starten', 'neustart', 'Ganzen Server neu starten', 'systemctl reboot'], ['Updates installieren', 'updates', 'Debian-Updates installieren', 'apt-get update && apt-get -y upgrade']].map(([t, n, ds, cm]) => h('button', { class: 'chip info pbtn', type: 'button', onclick: () => fill(n, ds, cm) }, t)))) : null;
     const body = h('div', { class: 'stack' }, ex, h('label', { class: 'field' }, h('span', null, 'Name im Chat'), h('div', { style: 'position:relative' }, h('span', { style: 'position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--ink3)' }, '/'), name), h('span', { class: 'hint' }, 'Kleinbuchstaben, Ziffern und _')),
-      h('label', { class: 'field' }, h('span', null, 'Beschreibung (erscheint in /hilfe)'), desc), h('label', { class: 'field' }, h('span', null, 'Befehl auf dem Server'), cmd),
+      h('label', { class: 'field' }, h('span', null, 'Beschreibung (erscheint in /hilfe)'), desc), h('label', { class: 'field' }, h('span', null, 'Befehl auf dem Server'), cmd, h('span', { class: 'hint' }, 'Aus Sicherheitsgründen nur diese Programme, ohne Sonderzeichen: systemctl, service, journalctl, df, free, uptime, reboot, shutdown, apt, apt-get, ping. Mit && lassen sich bis zu 3 verbinden.')),
       h('label', { class: 'ck' }, ck, h('span', null, 'Vorher nachfragen (empfohlen): Der Bot zeigt den Befehl und wartet auf „/ja“.')));
     const save = async items => { try { await api('/api/notify/commands', { enabled: d0.cmds_enabled, items }); dlg.close(); toast('Gespeichert.', 'ok'); loadTg(); } catch (e) { fail(e); } };
     const del = isNew ? null : h('button', { class: 'btn stop', style: 'margin-right:auto', onclick: async () => { if (await confirmBox('„/' + c.name + '“ entfernen?', 'Der Befehl steht dann im Bot nicht mehr zur Verfügung.', 'Entfernen')) save(list.filter(x => x.name !== c.name)); } }, 'Entfernen');
@@ -20209,7 +20293,7 @@ function ViewServer(root) {
           h('div', { class: 'row wrap' }, h('button', { class: 'btn blue', onclick: guard(async () => { try { const r = await api('/api/notify/find', {}); toast('Verbunden mit ' + r.chat_name + '.', 'ok'); await loadTg(); } catch (e) { fail(e); } }) }, 'Empfänger suchen'), h('button', { class: 'btn grey', onclick: async () => { if (await confirmBox('Verbindung entfernen?', 'Der Schlüssel wird vom Server gelöscht.', 'Entfernen')) { await api('/api/notify/forget', {}); loadTg(); } } }, 'Abbrechen und Schlüssel löschen')));
       } else {
         const groups = [['Überwachung und Backup', [['watch', 'Eine Überwachungskarte geht offline oder kommt zurück'], ['backup_fail', 'Ein Backup ist fehlgeschlagen'], ['backup_ok', 'Ein Backup war erfolgreich'], ['restore', 'Eine Wiederherstellung ist fertig oder gescheitert']]],
-          ['Server', [['disk', 'Eine Festplatte ist fast voll'], ['disk_health', 'Eine Festplatte wird schlechter oder geht kaputt'], ['service_fail', 'Ein Dienst ist gestört'], ['temp', 'Der Server wird zu heiß'], ['fan', 'Ein Lüfter steht still oder dreht zu langsam'], ['grid', 'Das Stromnetz ist instabil (Stromnetz-Wächter)'], ['updates', 'Es gibt Updates (vor allem Sicherheitsupdates)'], ['net', 'Das Netzwerkkabel ist ab oder die Verbindung ist weg'], ['game', 'Ein Spielserver ist abgestürzt oder eine Sicherung ist fehlgeschlagen'], ['game_join', 'Jemand tritt einem Spielserver bei']]],
+          ['Server', [['disk', 'Eine Festplatte ist fast voll'], ['disk_health', 'Eine Festplatte wird schlechter oder geht kaputt'], ['service_fail', 'Ein Dienst ist gestört'], ['temp', 'Der Server wird zu heiß'], ['fan', 'Ein Lüfter steht still oder dreht zu langsam'], ['updates', 'Es gibt Updates (vor allem Sicherheitsupdates)'], ['net', 'Das Netzwerkkabel ist ab oder die Verbindung ist weg'], ['game', 'Ein Spielserver ist abgestürzt oder eine Sicherung ist fehlgeschlagen'], ['game_join', 'Jemand tritt einem Spielserver bei']]],
           ['Sicherheit', [['login_fail', 'Mehrere falsche Anmeldungen am ServerPanel'], ['login_ok', 'Jemand meldet sich am ServerPanel an']]]];
         const save = async (patch) => { try { await api('/api/notify/save', Object.assign({ enabled: d.enabled, events: d.events, disk_pct: d.disk_pct, temp_c: d.temp_c }, patch)); } catch (e) { fail(e); loadTg(); } };
         const sel = (label, key, vals, unit) => h('label', { class: 'field', style: 'max-width:300px' }, h('span', null, label), h('select', { 'aria-label': label, onchange: async e => { d[key] = +e.target.value; await save({ [key]: d[key] }); toast('Gespeichert.', 'ok'); } }, ...vals.map(v => h('option', { value: v, selected: d[key] === v }, v + ' ' + unit))));
@@ -20253,92 +20337,6 @@ function ViewServer(root) {
       sum('hdd', !hd.length ? 'keine drehende Platte' : hd.length + (hd.length === 1 ? ' Platte' : ' Platten') + ' · ' + (hs ? hs + ' schlafen' : 'alle laufen'));
     } catch (e) { fail(e); }
   }
-  const chipG = (cls, txt) => h('span', { class: 'chip ' + cls }, txt);
-  let noV = 0;
-  async function statGrid() {
-    try {
-      const d = await api('/api/grid'), gr = d.grid, kids = [];
-      if (gr.state === 'countdown') kids.push(h('div', { class: 'notice bad' }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:220px' }, h('b', null, gr.dry ? 'Test: ' : 'Stromnetz-Problem: '), (gr.reason || '') + '. ', gr.dry ? 'Der Server wird NICHT heruntergefahren.' : 'Der Server fährt in ' + gr.countdown + ' Sekunden sicher herunter.'),
-        h('button', { class: 'btn stop', onclick: guardClick(async () => { try { await api('/api/grid/cancel', {}); toast('Abgebrochen.', 'ok'); statGrid(); } catch (e) { fail(e); } }) }, gr.dry ? 'Test beenden' : 'Abbrechen (pausiert 30 Minuten)'))));
-      noV = d.plug && !gr.has_v ? noV + 1 : 0;
-      if (noV >= 3) kids.push(h('div', { class: 'notice warn' }, 'Deine Steckdose meldet im Moment keine Spannung. Shelly Gen2/3 (Plus Plug, Plug S Gen3) und Tasmota mit Energiemessung können das, Shelly Gen1 nicht. Ohne Spannung erkenne ich nur Aussetzer der Steckdose.'));
-      const chips = [];
-      if (gr.has_v) chips.push(chipG(gr.v < 200 || gr.v > 255 || (gr.hz && (gr.hz < 49.5 || gr.hz > 50.5)) ? 'bad' : gr.v < 210 || gr.v > 250 || (gr.hz && (gr.hz < 49.8 || gr.hz > 50.2)) ? 'warn' : 'ok', 'Netz: ' + nf(gr.v, 0) + ' Volt' + (gr.hz ? ', ' + nf(gr.hz, 2) + ' Hz' : '')));
-      else if (gr.mode !== 'off') chips.push(chipG('warn', 'Keine Spannung von der Steckdose'));
-      if (gr.mode !== 'off' && gr.forecast) chips.push(chipG(gr.forecast.risk >= 70 ? 'bad' : gr.forecast.risk >= 35 ? 'warn' : 'ok', 'Prognose: ' + (gr.forecast.eta != null ? gr.forecast.what + ' erreicht die Grenze in etwa ' + (gr.forecast.eta >= 90 ? Math.round(gr.forecast.eta / 60) + ' Min' : gr.forecast.eta + ' Sek') : gr.forecast.risk >= 35 ? 'Netz wird schwächer' : 'Netz stabil') + ' · Risiko ' + gr.forecast.risk + ' %'));
-      if (gr.source === 'push' && gr.mode !== 'off') chips.push(chipG(gr.push && gr.push.age != null && gr.push.age < 4 ? 'ok' : 'warn', gr.push && gr.push.age != null && gr.push.age < 4 ? 'Shelly-Skript sendet' : 'Shelly-Skript: keine Daten (ich frage selbst ab)'));
-      if (gr.ups) chips.push(chipG(/OB|LB/.test(gr.ups) ? 'bad' : 'ok', 'USV: ' + (/OB|LB/.test(gr.ups) ? 'läuft auf Batterie' : 'Netzbetrieb')));
-      chips.push(chipG(gr.mode === 'off' ? '' : gr.state === 'countdown' ? 'bad' : gr.state === 'warn' ? 'warn' : 'ok', gr.mode === 'off' ? 'Wächter ist aus' : gr.state === 'countdown' ? 'Wächter: Herunterfahren!' : gr.state === 'warn' ? 'Wächter: Netz unruhig' : 'Wächter: Netz ruhig'));
-      kids.push(h('div', { class: 'chips' }, ...chips));
-      if (gr.log && gr.log.length) kids.push(h('div', { class: 'hint' }, 'Zuletzt: ' + gr.log.slice(-3).map(x => fmtShort(x[0]) + ' ' + x[1]).join(' · ')));
-      gridStat.replaceChildren(...kids);
-      sum('grid', gr.mode === 'off' ? 'aus' : (gr.mode === 'warn' ? 'Nur melden' : 'Sicher herunterfahren') + ' · ' + (gr.state === 'countdown' ? 'Herunterfahren!' : gr.state === 'warn' ? 'Netz unruhig' : 'Netz ruhig') + (gr.has_v ? ' · ' + nf(gr.v, 0) + ' V' : ''));
-    } catch (e) { /* beim nächsten Mal wieder */ }
-  }
-  async function loadGrid() {
-    let gdata;
-    try { gdata = await api('/api/grid'); } catch (e) { fail(e); return; }
-    const gr0 = gdata.grid || { mode: 'off', sens: 'normal', usv: false, has_v: false };
-    const lr = gr0.learn || {};
-    const gv = { source: gr0.source || 'poll', mode: gr0.mode, sens: gr0.sens, usv: gr0.usv, safe_write: !!gr0.safe_write, rate: gr0.rate || '4hz', nut: gr0.nut || '' };
-    const gsel = (label, key, opts) => h('label', { class: 'field' }, h('span', null, label), h('select', { 'aria-label': label, onchange: e => { gv[key] = e.target.value; if (key === 'source') drawPush(); } }, ...opts.map(([a, b]) => h('option', { value: a, selected: a === gv[key] }, b))));
-    const pushBox = h('div', { class: 'stack', style: 'display:none' });
-      const drawPush = async () => {
-        pushBox.style.display = gv.source === 'push' ? '' : 'none';
-        if (gv.source !== 'push') return;
-        let info; try { info = await api('/api/grid/push-info'); } catch (e) { pushBox.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
-        const host = h('input', { type: 'text', value: location.hostname + ':' + (location.port || (location.protocol === 'https:' ? '443' : '80')), 'aria-label': 'Adresse des ServerPanels', spellcheck: 'false' });
-        const area = h('textarea', { readonly: true, rows: 9, spellcheck: 'false', style: 'font-family:ui-monospace,Consolas,monospace;font-size:13px;width:100%' });
-        const script = () => ['// ServerPanel Stromnetz-Wächter: meldet Spannung und Frequenz in dem Moment, in dem sie sich ändern.',
-        '// Nur ein Zusatz für schnellere Erkennung. Ohne dieses Skript fragt das ServerPanel die Steckdose selbst ab.',
-        'let TARGET_URL = "' + (location.protocol === 'https:' ? 'https' : 'http') + '://' + host.value.trim() + '/api/grid/push?t=' + info.token + '";',
-        'let CHECK_MS = 50;      // Sicherheitsnetz: so oft wird zusätzlich selbst nachgesehen (das Ereignis unten kommt ohnehin sofort)',
-        'let LIFESIGN = 2;       // ohne Änderung alle 2 Sekunden ein Lebenszeichen', '',
-        'let cur = { v: null, f: null };   // aktuelle Werte', 'let sent = { v: null, f: null };  // zuletzt gesendete Werte', 'let busy = false, again = false, quiet = 0;', '',
-        'function send() {', '  if (cur.v === null) return;', '  if (busy) { again = true; return; }   // läuft gerade eine Übertragung: danach sofort die neuesten Werte', '  busy = true; again = false; quiet = 0;',
-        '  sent.v = cur.v; sent.f = cur.f;', '  let data = { voltage: cur.v };', '  if (cur.f !== null) data.frequency = cur.f;',
-        '  Shelly.call("HTTP.POST", {', '    url: TARGET_URL,', '    body: JSON.stringify(data),', '    content_type: "application/json",', '    timeout: 1' + (location.protocol === 'https:' ? ',' : ''), ...(location.protocol === 'https:' ? ['    ssl_ca: "*" // das ServerPanel nutzt ein selbst erstelltes Zertifikat'] : []),
-        '  }, function () {', '    busy = false;', '    if (again) send();', '  });', '}', '',
-        'function update(v, f) {              // nur senden, wenn sich wirklich etwas geändert hat', '  if (typeof v === "number") cur.v = v;', '  if (typeof f === "number") cur.f = f;',
-        '  if (cur.v !== sent.v || cur.f !== sent.f) send();', '}', '',
-        '// 1) Ereignis: die Steckdose meldet selbst, sobald sich ein Wert ändert (schnellster Weg, kostet nichts)',
-        'Shelly.addStatusHandler(function (e) {', '  if (e.component === "switch:0" && e.delta) update(e.delta.voltage, e.delta.freq);', '});', '',
-        '// 2) Sicherheitsnetz: regelmäßig selbst nachsehen, falls ein Ereignis ausbleibt', 'let st = Shelly.getComponentStatus("switch", 0);', 'if (st) update(st.voltage, st.freq);',
-        'let ticks = 0;', 'Timer.set(CHECK_MS, true, function () {', '  let s = Shelly.getComponentStatus("switch", 0);', '  if (s) update(s.voltage, s.freq);',
-        '  ticks++;', '  if (ticks * CHECK_MS >= 1000) { ticks = 0; quiet++; if (quiet >= LIFESIGN && !busy) send(); }   // Lebenszeichen', '});'].join('\n');
-      const fill = () => { area.value = script(); }; host.addEventListener('input', fill); fill();
-        const stat = h('div', { class: 'hint' });
-        const upd = async () => { try { const i = await api('/api/grid/push-info'); stat.textContent = i.age != null && i.age < 4 ? '✓ Das Skript sendet gerade (' + nf(i.hz, 1) + ' Pakete pro Sekunde). Neue Werte liefert die Steckdose etwa ' + nf(i.chg, 1) + '-mal pro Sekunde. Dazwischen kommt nur das Lebenszeichen.' : i.n ? 'Das Skript hat zuletzt vor ' + fmtDur(Math.round(i.age)) + ' gesendet. Das ServerPanel fragt die Steckdose solange selbst ab.' : 'Es ist noch nichts angekommen. (Erst speichern, dann das Skript auf dem Shelly starten.)'; } catch (e) { /* egal */ } };
-        upd(); const tm = setInterval(() => { if (!pushBox.isConnected) clearInterval(tm); else upd(); }, 2000);
-        pushBox.replaceChildren(
-          h('div', { class: 'hint' }, 'Nur für Shelly Gen2/Gen3. Das Skript sitzt auf der Steckdose und meldet die Werte in dem Moment, in dem sie sich ändern. Gesendet wird nur bei einer Änderung, dazu alle 2 Sekunden ein Lebenszeichen. Fällt es aus, fragt das ServerPanel wieder selbst ab.'),
-          h('ol', { class: 'hint', style: 'margin:0;padding-left:20px' }, ...['Unten auf „Speichern“ klicken.', 'Auf der Shelly-Webseite: Skripte, Skript erstellen.', 'Das Skript hier kopieren und dort einfügen.', 'Speichern, Starten und „Beim Start ausführen“ einschalten.'].map(t => h('li', null, t))),
-          h('label', { class: 'field' }, h('span', null, 'Adresse dieses ServerPanels'), host), area,
-          h('div', { class: 'row wrap' }, h('button', { class: 'btn blue sm', onclick: async () => { try { await navigator.clipboard.writeText(area.value); toast('Skript kopiert.', 'ok'); } catch (e) { area.select(); toast('Bitte mit Strg+C kopieren.'); } } }, 'Skript kopieren'),
-            h('button', { class: 'btn grey sm', onclick: async () => { if (await confirmBox('Neuen Schlüssel erzeugen?', 'Das Skript auf der Steckdose funktioniert dann nicht mehr, bis du das neue Skript dort einträgst.', 'Neuen Schlüssel erzeugen', 'blue')) { try { await api('/api/grid/push-key', {}); toast('Neuer Schlüssel erzeugt.', 'ok'); drawPush(); } catch (e) { fail(e); } } } }, 'Neuen Schlüssel erzeugen')),
-          stat, h('div', { class: 'hint' }, 'Im Skript steckt dein geheimer Schlüssel. Zeig es niemandem.'));
-      };
-      const adv = h('details', { class: 'adv' }, h('summary', null, 'Weitere Einstellungen'), h('div', { class: 'stack advb' },
-      gsel('Empfindlichkeit', 'sens', [['ruhig', 'Gelassen'], ['normal', 'Normal'], ['empfindlich', 'Empfindlich (mehr Fehlalarme möglich)']]),
-      gsel('Woher kommen die Messwerte?', 'source', [['poll', 'Das ServerPanel fragt die Steckdose ab (geht mit jeder)'], ['push', 'Shelly-Skript auf der Steckdose (nur Shelly, schneller)']]), pushBox,
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: gv.safe_write, onchange: e => { gv.safe_write = e.target.checked; } }), h('span', null, h('b', null, 'Daten schneller sichern. '), 'Schreibt Zwischengespeichertes nach 3 statt 30 Sekunden auf die Platte. Das schützt bei einem plötzlichen Stromausfall am besten.')),
-      h('div', { class: 'nm' }, 'Mit USV (Notstrom)'),
-      h('label', { class: 'field' }, h('span', null, 'Name der USV (NUT)'), h('input', { type: 'text', value: gv.nut, placeholder: 'zum Beispiel ups@localhost', autocomplete: 'off', oninput: e => { gv.nut = e.target.value; } }), h('span', { class: 'hint' }, 'Nur mit USV reagiert der Server in Millisekunden: Sie meldet den Stromausfall, das ServerPanel fährt in Ruhe herunter.' + (gr0.nut ? ' Gerade meldet sie: ' + (gr0.ups || 'keine Antwort') + '.' : ''))),
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: gv.usv, onchange: e => { gv.usv = e.target.checked; } }), h('span', null, h('b', null, 'Steckdose hängt nicht an der USV. '), 'Ist sie länger als eine Minute weg und der Router auch, gilt das als Stromausfall.')),
-      h('div', { class: 'hint' }, lr.hours != null ? 'Lernstand: ' + lr.hours + ' von 24 Stunden' + (lr.ready ? ' · normal bei dir: ' + nf(lr.ref, 0) + ' Volt' : '') + '. Der Wächter lernt dein Netz und wird nach jedem von Hand abgebrochenen Alarm gelassener.' : 'Der Wächter lernt dein Netz, sobald Messwerte da sind.'),
-      h('div', { class: 'row wrap' }, h('button', { class: 'btn grey sm', onclick: async () => {
-        if (await confirmBox('Gelerntes zurücksetzen?', 'Der Wächter vergisst, was bei dir normal ist: die Spannung und Frequenz zu jeder Uhrzeit, die erkannten Muster, die Stabilität und den Verlauf. Er fängt von vorn an zu lernen. Das brauchst du zum Beispiel nach einem Umzug oder wenn die Steckdose an einen anderen Ort kommt. Deine Einstellungen bleiben.', 'Zurücksetzen')) { try { await api('/api/grid/reset', {}); toast('Alles Gelernte ist zurückgesetzt. Der Wächter lernt jetzt von vorn.', 'ok'); loadGrid(); statGrid(); } catch (e) { fail(e); } } } }, 'Gelerntes zurücksetzen'),
-        h('span', { class: 'hint' }, 'Zum Beispiel nach einem Umzug.'))));
-    gridBox.replaceChildren(
-      h('div', { class: 'hint' }, 'Beobachtet Spannung und Frequenz deiner Steckdose. Bei Gefahr fährt der Server sofort sicher herunter. Ein ganz plötzlicher Stromausfall lässt sich ohne USV nicht verhindern.'),
-      gsel('Was soll passieren?', 'mode', [['off', 'Nichts (aus)'], ['warn', 'Nur melden'], ['shutdown', 'Melden und sicher herunterfahren']]), adv,
-      h('div', { class: 'row wrap' }, h('button', { class: 'btn go', onclick: guardClick(async () => {
-        try { await api('/api/grid/set', { mode: gv.mode, sens: gv.sens, usv: gv.usv, safe_write: gv.safe_write, rate: gv.rate, nut: gv.nut.trim(), fast: true, source: gv.source }); toast('Gespeichert.', 'ok'); loadGrid(); statGrid(); } catch (e) { fail(e); }
-      }) }, 'Speichern'),
-        h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/grid/test', {}); toast('Test läuft 15 Sekunden. Der Server wird NICHT heruntergefahren.', 'ok'); statGrid(); } catch (e) { fail(e); } }) }, 'Testen'),
-        gdata.grid.mode !== 'off' ? h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/layout/add', { id: 'grid' }); toast('Die Karte „Netzstabilität“ ist jetzt auf der Startseite.', 'ok'); } catch (e) { fail(e); } }) }, 'Auf die Startseite legen') : null));
-    drawPush(); statGrid();
-  }
   function drawSet() {
     const file = h('input', { type: 'file', accept: '.spbak,.json,application/json', hidden: true, 'aria-label': 'Sicherungsdatei auswählen' });
     const save = (name, obj) => { const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: 'application/json' })), download: name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); };
@@ -20379,7 +20377,7 @@ function ViewServer(root) {
       } catch (e) { fail(e); }
     });
     setBox.replaceChildren(
-      h('p', { class: 'hint' }, 'Die Komplett-Sicherung speichert alles, was das ServerPanel selbst weiß: alle Einstellungen, Telegram-Zugang und -Befehle, Backup-Plan, NAS-Einstellungen, Überwachungskarten, Stromnetz-Wächter, Lüftersteuerung samt allem Gelernten, den Stromverbrauch und den Platten-Verlauf und das Sicherheitszertifikat. Nach einer Neuinstallation spielst du sie ein, und alles ist wieder da, ohne etwas neu einzurichten.'),
+      h('p', { class: 'hint' }, 'Die Komplett-Sicherung speichert alles, was das ServerPanel selbst weiß: alle Einstellungen, Telegram-Zugang und -Befehle, Backup-Plan, NAS-Einstellungen, Überwachungskarten, Lüftersteuerung samt allem Gelernten, den Stromverbrauch und den Platten-Verlauf und das Sicherheitszertifikat. Nach einer Neuinstallation spielst du sie ein, und alles ist wieder da, ohne etwas neu einzurichten.'),
       h('p', { class: 'hint' }, 'Weil darin Schlüssel und Zugänge stecken, wird die Datei mit einem Passwort verschlüsselt. Ohne das Passwort kann niemand sie lesen, und du auch nicht: Merke es dir gut. Nicht gesichert werden Linux-Benutzer mit ihren Passwörtern, die Passwörter der NAS-Benutzer, die Daten auf den Platten und installierte Programme.'),
       h('div', { class: 'row wrap' }, h('button', { class: 'btn blue', onclick: guardClick(async () => {
         const pw = await pwDialog('Komplett-Sicherung erstellen', 'Wähle ein Passwort für die Datei (mindestens 8 Zeichen). Du brauchst es beim Einspielen.', true, 'Sicherung erstellen');
@@ -20503,19 +20501,19 @@ function ViewServer(root) {
     verSig = sig;
     sum('ver', u.running === 'install' ? 'wird installiert …' : u.running ? 'sucht …' : !u.src ? 'keine Quelle eingestellt' : u.err ? 'Fehler' : u.found ? 'Neue Version bereit' : u.checked ? 'aktuell' : 'noch nicht geprüft');
     const rows = [];
-    rows.push(h('p', { class: 'hint' }, 'So bekommst du neue ServerPanel-Versionen ohne Befehle: Lege die Datei in Google Drive ab (am besten eine einzelne Datei, die du bei neuen Versionen mit „Verwalten von Versionen → Neue Version hochladen“ ersetzt, dann bleibt der Link gleich). Das ServerPanel schaut dort nach, zeigt dir, was neu ist, und installiert nach deinem Klick. Die alte Version wird aufgehoben, und wenn die neue nicht startet, kommt die alte von selbst zurück.'));
+    rows.push(h('p', { class: 'hint' }, 'So bekommst du neue ServerPanel-Versionen ohne Befehle: Das ServerPanel schaut standardmäßig bei den GitHub-Releases nach (Adresse https://github.com/Besitzer/Projekt). Jede Release hat eine Prüfsummen-Datei, und das ServerPanel installiert nur, wenn die Datei dazu passt. Alternativ geht auch ein Google-Drive-Link zu einer Datei oder einem Ordner, dort gibt es aber keine Prüfsumme. Das ServerPanel zeigt dir, was neu ist, und installiert nach deinem Klick. Die alte Version wird aufgehoben, und wenn die neue nicht startet, kommt die alte von selbst zurück.'));
     rows.push(h('div', { class: 'row wrap' }, h('span', { class: 'hint' }, 'Installiert: Version ' + u.version + ' (Nr. ' + u.release + ')')));
-    const inp = h('input', { type: 'text', value: u.src, placeholder: 'https://drive.google.com/file/d/…/view?usp=sharing', 'aria-label': 'Link zur Datei oder zum Ordner in Google Drive', style: 'width:100%' });
-    rows.push(h('label', { class: 'field' }, h('span', null, 'Link zur Datei oder zum Ordner'), inp));
+    const inp = h('input', { type: 'text', value: u.src, placeholder: 'https://github.com/Besitzer/Projekt oder ein Google-Drive-Link', 'aria-label': 'GitHub-Adresse oder Google-Drive-Link', style: 'width:100%' });
+    rows.push(h('label', { class: 'field' }, h('span', null, 'Quelle (GitHub-Release oder Google Drive)'), inp));
     rows.push(h('div', { class: 'row wrap' }, h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/selfupdate/set', { src: inp.value.trim(), check: u.check, auto: u.auto }); toast('Gespeichert.', 'ok'); verSig = ''; loadVer(); } catch (e) { fail(e); } }) }, 'Link speichern'),
       h('button', { class: 'btn blue', disabled: !u.src || !!u.running, onclick: guardClick(async () => { try { await api('/api/selfupdate/check', {}); verSig = ''; setTimeout(loadVer, 500); } catch (e) { fail(e); } }) }, 'Jetzt nach einer neuen Version suchen')));
     if (u.running) rows.push(h('div', { class: 'notice info' }, h('b', null, u.running === 'install' ? 'Die neue Version wird installiert … ' : 'Es wird gesucht … '), u.running === 'install' ? 'Das ServerPanel startet gleich neu. Diese Seite lädt dann von selbst neu.' : 'Einen Moment.'));
     else if (u.err) rows.push(h('div', { class: 'notice bad' }, h('b', null, 'Das hat nicht geklappt. '), u.err));
     else if (u.found) rows.push(h('div', { class: 'notice ok' }, h('b', null, 'Neue Version ' + u.found.build + ' (Nr. ' + u.found.release + ') liegt bereit. '), fmtB(u.found.size) + ' · Prüfsumme ' + u.found.sha256.slice(0, 16) + '…',
       h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn go', disabled: !u.systemd, onclick: guardClick(async () => {
-        if (!await confirmBox('Neue Version installieren?', 'Das ServerPanel installiert jetzt die Datei aus deinem Google Drive (Version ' + u.found.build + ', Prüfsumme beginnt mit ' + u.found.sha256.slice(0, 16) + '). Die Datei läuft danach mit Administrator-Rechten: Installiere nur, was du selbst dort abgelegt hast. Vorher wird sie auf Fehler geprüft und die jetzige Version aufgehoben. Das ServerPanel startet kurz neu, und du musst dich danach neu anmelden.', 'Installieren', 'blue')) return;
+        if (!await confirmBox('Neue Version installieren?', 'Das ServerPanel installiert jetzt ' + (u.found.verified ? 'die GitHub-Release (Prüfsumme bestätigt)' : 'die Datei aus deiner Quelle (ohne Prüfsumme der Quelle)') + ' (Version ' + u.found.build + ', Prüfsumme beginnt mit ' + u.found.sha256.slice(0, 16) + '). Die Datei läuft danach mit Administrator-Rechten: Installiere nur, was du selbst veröffentlicht hast. Vorher wird sie auf Fehler geprüft und die jetzige Version aufgehoben. Das ServerPanel startet kurz neu, und du musst dich danach neu anmelden.', 'Installieren', 'blue')) return;
         try { await api('/api/selfupdate/install', { build: u.found.build }); toast('Die Installation läuft …', 'ok'); verSig = ''; setTimeout(loadVer, 800); let n = 0; const t = setInterval(async () => { n++; try { const r = await fetch('/api/me', { headers: { 'X-Panel': '1' } }); if (r.status === 401) { clearInterval(t); location.reload(); } else if (r.ok) { const j = await r.json().catch(() => ({})); if ((j.version && j.version !== u.version) || n > 40) { clearInterval(t); location.reload(); } } } catch (e) { /* startet gerade neu */ } }, 3000); } catch (e) { fail(e); } }) }, 'Jetzt installieren'))));
-    else if (u.checked) rows.push(h('div', { class: 'notice ok' }, h('b', null, 'Du hast die neueste Version. '), u.latest ? 'Im Drive liegt Version ' + u.latest.build + ' (Nr. ' + u.latest.release + '). ' : '', 'Zuletzt geprüft ' + ago(u.checked) + '.'));
+    else if (u.checked) rows.push(h('div', { class: 'notice ok' }, h('b', null, 'Du hast die neueste Version. '), u.latest ? 'In der Quelle liegt Version ' + u.latest.build + ' (Nr. ' + u.latest.release + '). ' : '', 'Zuletzt geprüft ' + ago(u.checked) + '.'));
     if (!u.systemd) rows.push(h('div', { class: 'notice warn' }, 'Auf diesem Server fehlt „systemd-run“. Das ServerPanel kann sich hier nicht selbst aktualisieren.'));
     rows.push(h('div', { class: 'row' }, rocker(u.check, async on => { await api('/api/selfupdate/set', { src: u.src, check: on, auto: u.auto && on }); toast(on ? 'Das ServerPanel schaut regelmäßig nach.' : 'Aus.', 'ok'); verSig = ''; loadVer(); }, 'Regelmäßig nach neuen Versionen suchen'), h('span', null, h('span', { class: 'nm' }, 'Regelmäßig nach neuen Versionen suchen'), h('span', { class: 'hint' }, ' Alle sechs Stunden. Du bekommst eine Telegram-Nachricht, installiert wird nichts von allein.'))));
     rows.push(h('div', { class: 'row' }, rocker(u.auto, async on => {
@@ -20559,11 +20557,11 @@ function ViewServer(root) {
     try {
       const d = await api('/api/server'); kv.replaceChildren(...[['Name', d.host], ['System', d.os || '–'], ['Kernel', d.kernel], ['Prozessor', d.cpu_model || d.arch], ['Angemeldet', d.sessions + (d.sessions === 1 ? ' Sitzung' : ' Sitzungen')], ['ServerPanel', 'Version ' + d.version]].flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
       logBox.textContent = d.log.slice().reverse().join('\n') || 'Noch nichts passiert.';
-      sum('log', d.log.length ? d.log[d.log.length - 1].replace(/^\d{4}-\d\d-\d\d /, '').slice(0, 70) : 'noch nichts passiert');
+      sum('log', d.log.length ? d.log.length + (d.log.length === 1 ? ' Eintrag' : ' Einträge') : 'noch nichts passiert');
     } catch (e) { fail(e); }
   }
-  load(); loadHdd(); loadTg(); loadGrid(); loadUpd(); drawSet(); loadFan(); loadVer();
-  return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); if (!anyDialogOpen()) statGrid(); }, interval: 5000 };
+  load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();
+  return { poll: () => { load(); loadUpd(); loadFan(); loadVer(); }, interval: 5000 };
 }
 
 /* Datei: web/js/anmeldung_rahmen.js – Oberfläche: Anmeldeseite und Rahmen (Menü) um alle Seiten. */
@@ -20654,6 +20652,155 @@ async function webDownload(sid, path) {                         // path '' = die
   } catch (e) { fail(e); }
 }
 
+// Datei: web/js/webseiten_konten.js
+// Webseiten: Konten bei Anbietern (Tunnel: Cloudflare, ngrok, Tailscale; Domain: IONOS, GoDaddy, Strato), mehrere je Anbieter, mit Anleitung (!)
+const KP = {
+  cloudflare: { name: 'Cloudflare', kind: 'tunnel', text: 'Tunnel mit HTTPS. Deine Domain muss bei Cloudflare liegen. Das Panel richtet alles selbst ein.' },
+  ngrok: { name: 'ngrok', kind: 'tunnel', text: 'Tunnel mit fester Adresse (auch im kostenlosen Konto).' },
+  tailscale: { name: 'Tailscale', kind: 'tunnel', text: 'Funnel: eine öffentliche Adresse der Form name.dein-tailnet.ts.net.' },
+  ionos: { name: 'IONOS', kind: 'dns', text: 'Deine Domain bei IONOS zeigt auf den Server. Das Panel setzt den Eintrag selbst.' },
+  godaddy: { name: 'GoDaddy', kind: 'dns', text: 'Deine Domain bei GoDaddy zeigt auf den Server. Das Panel setzt den Eintrag selbst.' },
+  strato: { name: 'Strato', kind: 'dns', text: 'Strato kennt nur DynDNS: Das Panel meldet deine Adresse dort an und hält sie aktuell.' }
+};
+function kpSteps(prov) {                                       // Anleitung (!): wo man Schlüssel bekommt und was zu tun ist
+  const ol = (...li) => h('ol', { class: 'steps', style: 'margin-top:8px' }, ...li.map(x => h('li', null, x)));
+  const router = 'Im Router musst du Port 80 und 443 an diesen Server weiterleiten (Portfreigabe). Danach schaltest du bei der Webseite unter „Sicherheit“ HTTPS ein.';
+  if (prov === 'cloudflare') return cfSteps();
+  if (prov === 'ngrok') return ol('Lege auf ngrok.com ein Konto an (kostenlos).', 'Auf dashboard.ngrok.com unter „Domains“ eine Domain erstellen (das Gratis-Konto bekommt eine feste Adresse wie name.ngrok-free.app). Diese Adresse brauchst du unten.', 'Unter „Your Authtoken“ den Authtoken kopieren.', 'ngrok muss auf dem Server installiert sein: Anleitung für Linux auf ngrok.com/download (nach der Installation meldet ngrok sich hier als „bereit“).', 'Authtoken und Adresse unten einfügen. Das Panel startet den Tunnel als eigenen, abgeschotteten Dienst. Im Router ist nichts nötig.');
+  if (prov === 'tailscale') return ol('Tailscale muss auf dem Server installiert sein: tailscale.com/download (Linux). Das Panel startet für dieses Konto eine eigene, getrennte Tailscale-Instanz.', 'In der Tailscale-Verwaltung (login.tailscale.com) unter „DNS“ „HTTPS-Zertifikate“ aktivieren.', 'Unter „Access controls“ Funnel erlauben (dort gibt es einen Knopf „Funnel aktivieren“).', 'Unter „Settings“, „Keys“ einen „Auth key“ erzeugen und kopieren (beginnt mit tskey-).', 'Die Adresse besteht aus Gerätename, Tailnet-Name und .ts.net, zum Beispiel mein-server.tail1234.ts.net. Der Tailnet-Name steht unter „DNS“. Der erste Teil (mein-server) wird der Gerätename und darf in deinem Tailscale noch nicht vergeben sein.', 'Auth-Key und Adresse unten einfügen. Im Router ist nichts nötig.');
+  if (prov === 'ionos') return ol('Deine Domain liegt bei IONOS und nutzt die IONOS-Nameserver.', 'Öffne developer.hosting.ionos.de, melde dich an und erzeuge unter „API-Schlüssel“ einen Schlüssel für die DNS-Schnittstelle.', 'Kopiere ihn in der Form „Präfix.Schlüssel“ (mit dem Punkt in der Mitte) und füge ihn unten ein.', router);
+  if (prov === 'godaddy') return ol('Deine Domain liegt bei GoDaddy und nutzt die GoDaddy-Nameserver.', 'Öffne developer.godaddy.com/keys und wähle „Create New API Key“ mit der Umgebung „Production“.', 'Kopiere „Key“ und „Secret“ in die beiden Felder unten. Hinweis: GoDaddy gibt die Schnittstelle nur für Konten mit mindestens 10 Domains oder mit Domain-Pro-Tarif frei.', router);
+  return ol('Strato hat keine echte DNS-Schnittstelle, nur DynDNS. Das genügt, um eine Adresse auf deinen Anschluss zeigen zu lassen.', 'Im Strato-Kundenservice: „Domains“, „Domainverwaltung“, bei der Domain „DNS-Einstellungen“ bzw. „DynDNS“ und dort DynDNS für die gewünschte Adresse (zum Beispiel www.meine-domain.de) einschalten.', 'Strato zeigt dort einen Benutzernamen (meist die Domain) und ein DynDNS-Passwort an. Beide trägst du unten ein.', 'Strato ändert nur den Eintrag der freigeschalteten Adresse. Eine weitere Adresse brauchst du als weiteres Konto.', router);
+}
+function kpHelp(prov) {                                         // aufklappbare Anleitung mit „!“
+  return h('details', { class: 'kp-help' }, h('summary', { style: 'cursor:pointer;font-weight:600' }, h('span', { class: 'chip info', style: 'margin-right:8px;font-weight:800' }, '!'), 'Anleitung: Zugang zu ' + KP[prov].name + ' einrichten'), kpSteps(prov));
+}
+function kpChoose(onPick, D, cb, preId, close) {                                     // Auswahl des Anbieters
+  const card = p => h('button', { class: 'btn grey', type: 'button', style: 'text-align:left;height:auto;padding:12px 14px;display:block;white-space:normal;border-radius:14px', onclick: () => onPick(p) }, h('b', null, KP[p].name), h('div', { class: 'hint', style: 'margin-top:4px;font-weight:400' }, KP[p].text));
+  const grid = list => h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px' }, ...list.map(card));
+  const have = D ? D.tunnel.konten.filter(k => k.prov === 'cloudflare' || k.kind === 'dns') : [];
+  const old = have.length ? h('div', null, h('b', null, 'Vorhandenes Konto benutzen'), h('div', { class: 'hint' }, 'Eine weitere Adresse über ein Konto, das schon eingerichtet ist.'),
+    h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px' }, ...have.map(k => h('button', { class: 'btn grey', type: 'button', style: 'text-align:left;height:auto;padding:12px 14px;display:block;white-space:normal;border-radius:14px', onclick: () => { close(); if (k.prov === 'cloudflare') cfConnect(D.sites, preId, cb, D.tunnel.konten.filter(x => x.prov === 'cloudflare'), k.id); else dnsConnect(D, k.id, cb, preId); } }, h('b', null, k.label), h('div', { class: 'hint', style: 'margin-top:4px;font-weight:400' }, k.name + (k.hosts.length ? ', ' + k.hosts.length + ' Adresse' + (k.hosts.length > 1 ? 'n' : '') : '')))))) : null;
+  return h('div', { class: 'stack' }, old,
+    h('div', null, h('b', null, 'Neues Konto: Tunnel, ohne Router-Einstellungen'), h('div', { class: 'hint' }, 'Besucher kommen über den Anbieter zu dir. Gut bei Mobilfunk oder DS-Lite.'), grid(['cloudflare', 'ngrok', 'tailscale'])),
+    h('div', null, h('b', null, 'Neues Konto: Domain-Anbieter, Domain zeigt auf deinen Server'), h('div', { class: 'hint' }, 'Dafür müssen im Router Port 80 und 443 zu diesem Server offen sein.'), grid(['ionos', 'godaddy', 'strato'])));
+}
+function kontoAdd(D, cb, preId) {                               // „Konto hinzufügen“: erst Anbieter wählen, dann Zugangsdaten
+  const area = h('div', { class: 'stack' });
+  let dlg = null;
+  const sites = D.sites;
+  const v = { prov: '', label: '', a: '', b: '', host: '', id: preId || (sites[0] && sites[0].id) };
+  const inp = (label, key, opt) => h('label', { class: 'field' }, h('span', null, label), h('input', Object.assign({ type: 'text', autocomplete: 'off', spellcheck: 'false', oninput: e => { v[key] = e.target.value; } }, opt || {})));
+  const sec = (label, key, ph) => inp(label, key, { type: 'password', placeholder: ph || '' });
+  function pick(p) {
+    if (p === 'cloudflare') { dlg.close(); return cfConnect(sites, preId, cb, D.tunnel.konten.filter(k => k.prov === 'cloudflare'), ''); }
+    v.prov = p; v.label = ''; v.a = ''; v.b = ''; v.host = '';
+    const kind = KP[p].kind, miss = kind === 'tunnel' && !D.tunnel.progs[p];
+    const f = [];
+    f.push(h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('button', { class: 'btn grey sm', type: 'button', onclick: () => { v.prov = ''; area.replaceChildren(kpChoose(pick, D, cb, preId, () => dlg.close())); setBtn(); } }, '← Anbieter'), h('b', null, KP[p].name)));
+    if (miss) f.push(h('div', { class: 'notice warn' }, h('b', null, KP[p].name + ' ist auf diesem Server noch nicht installiert. '), 'Installiere es zuerst (siehe Anleitung), dann geht es hier weiter.'));
+    f.push(kpHelp(p));
+    f.push(inp('Name für dieses Konto (damit du mehrere unterscheiden kannst)', 'label', { placeholder: KP[p].name + ' privat', maxlength: 40 }));
+    if (kind === 'tunnel') {
+      if (sites.length > 1) f.push(h('label', { class: 'field' }, h('span', null, 'Webseite'), h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)))));
+      f.push(inp(p === 'ngrok' ? 'Adresse (deine ngrok-Domain)' : 'Adresse (Gerätename.Tailnet.ts.net)', 'host', { placeholder: p === 'ngrok' ? 'name.ngrok-free.app' : 'mein-server.dein-tailnet.ts.net' }));
+      f.push(sec(p === 'ngrok' ? 'ngrok-Authtoken' : 'Tailscale-Auth-Key', 'a', p === 'ngrok' ? 'Authtoken hier einfügen' : 'tskey-auth-…'));
+    } else if (p === 'ionos') f.push(sec('IONOS-API-Schlüssel', 'a', 'Präfix.Schlüssel'));
+    else if (p === 'godaddy') { f.push(inp('Key', 'a', { type: 'password' })); f.push(sec('Secret', 'b')); }
+    else { f.push(inp('DynDNS-Benutzername (meist die Domain)', 'a', { placeholder: 'meine-domain.de' })); f.push(sec('DynDNS-Passwort', 'b')); }
+    f.push(h('div', { class: 'hint' }, 'Der Zugang wird nur für root lesbar auf dem Server gespeichert und nie angezeigt.'));
+    area.replaceChildren(...f); setBtn();
+  }
+  const go = h('button', { class: 'btn go', onclick: guardClick(async () => {
+    if (!v.prov) return;
+    const t = KP[v.prov].kind === 'tunnel';
+    if (!v.a.trim() || (t && !v.host.trim()) || (['godaddy', 'strato'].includes(v.prov) && !v.b.trim())) return toast('Bitte alle Felder ausfüllen.', 'bad');
+    try {
+      toast('Wird eingerichtet …', 'info');
+      const r = await api('/api/web/konto_add', { prov: v.prov, label: v.label.trim(), a: v.a.trim(), b: v.b.trim(), host: v.host.trim(), id: v.id });
+      dlg.close();
+      if (t) { toast(r.active ? 'Verbunden: ' + v.host.trim() + ' ist über ' + KP[v.prov].name + ' erreichbar.' : 'Angelegt, aber der Tunnel läuft noch nicht. Sieh ins Protokoll.', r.active ? 'ok' : 'warn'); if (cb) cb(); }
+      else { toast('Konto gespeichert. Jetzt die Adresse verbinden.', 'ok'); if (cb) cb(); dnsConnect(D, r.konto, cb, v.id); }
+    } catch (e) { fail(e); }
+  }) }, 'Konto verbinden');
+  function setBtn() { go.style.display = v.prov ? '' : 'none'; }
+  area.replaceChildren(kpChoose(pick, D, cb, preId, () => dlg.close())); setBtn();
+  dlg = dialog('Konto hinzufügen', area, [h('button', { class: 'btn grey', onclick: () => dlg.close() }, 'Abbrechen'), go]);
+}
+function dnsConnect(D, kid, cb, preId) {                         // Adresse über ein Domain-Konto auf den Server zeigen lassen
+  const k = D.tunnel.konten.find(x => x.id === kid) || { label: '', prov: 'ionos' };
+  const v = { id: preId || (D.sites[0] && D.sites[0].id), hostname: '' };
+  const sel = D.sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...D.sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)))) : null;
+  const d = dialog('Adresse über ' + (KP[k.prov] || KP.ionos).name + ' verbinden', h('div', { class: 'stack' },
+    h('p', null, 'Das Panel setzt bei ' + (KP[k.prov] || KP.ionos).name + ' den Eintrag so, dass die Adresse auf den öffentlichen Anschluss dieses Servers zeigt, und hält ihn aktuell, wenn sich die Adresse deines Anschlusses ändert.'),
+    sel, h('label', { class: 'field' }, h('span', null, 'Adresse, unter der die Seite erreichbar sein soll'), h('input', { type: 'text', placeholder: 'www.meine-domain.de', oninput: e => { v.hostname = e.target.value; } })),
+    h('div', { class: 'hint' }, 'Die öffentliche Adresse wird über api.ipify.org ermittelt. Bei Mobilfunk oder DS-Lite geht das nicht, nimm dann einen Tunnel.')),
+    [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Später'), h('button', { class: 'btn go', onclick: guardClick(async () => {
+      if (!v.hostname.trim()) return toast('Bitte die Adresse eingeben.', 'bad');
+      try {
+        const r = await api('/api/web/dns_connect', { konto: kid, id: v.id, hostname: v.hostname.trim() });
+        d.close(); toast(r.msg + ' ' + v.hostname.trim() + ' zeigt jetzt auf ' + r.ip + '.', 'ok');
+        const dd = dialog('Fast fertig: Router und HTTPS', h('div', { class: 'stack' }, h('p', null, v.hostname.trim() + ' zeigt jetzt auf ' + r.ip + '. Es kann einige Minuten dauern, bis das überall bekannt ist.'),
+          h('ol', { class: 'steps' }, h('li', null, 'Leite im Router Port 80 und 443 an diesen Server weiter.'), h('li', null, 'Öffne die Webseite, dann „Sicherheit“, und schalte HTTPS ein (kostenloses Zertifikat von Let’s Encrypt).')),
+          h('div', { class: 'hint' }, 'Firewall des Servers: Port 80 ' + (r.fw && r.fw.http === 'no' ? 'blockiert' : 'frei') + ', Port 443 ' + (r.fw && r.fw.https === 'no' ? 'blockiert' : 'frei') + '.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Verstanden')]);
+        if (cb) cb();
+      } catch (e) { fail(e); }
+    }) }, 'Verbinden')]);
+}
+function kontoRow(D, k, cb) {                                    // eine Zeile je Konto
+  const t = k.kind === 'tunnel';
+  const bad = t ? !k.active : !!k.err;
+  const stateTxt = t ? (!k.prog ? 'Programm fehlt' : k.active ? 'läuft' : 'läuft nicht') : (k.err ? 'Fehler beim Abgleich' : k.hosts.length ? 'verbunden' : 'noch keine Adresse');
+  const lbl = h('div', { class: 'lb' }, h('div', { class: 'row wrap', style: 'gap:8px;align-items:center' }, lamp(bad || !k.prog ? 'warn' : k.hosts.length ? 'ok' : 'info'), h('b', null, k.label), h('span', { class: 'chip' }, k.name), h('span', { class: 'chip ' + (bad ? 'warn' : 'ok') }, stateTxt)),
+    k.hosts.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...k.hosts.map(x => h('a', { class: 'chip ' + (bad ? 'warn' : 'ok'), href: (t ? 'https://' : 'http://') + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  →  ' + x.name))) : null,
+    !t && k.ip ? h('div', { class: 'hint', style: 'margin-top:6px' }, 'Zeigt auf ' + k.ip + (k.at ? ', zuletzt abgeglichen ' + new Date(k.at * 1000).toLocaleString('de-DE') : '') + '.') : null,
+    k.err ? h('div', { class: 'hint', style: 'margin-top:6px;color:var(--bad,#c0392b)' }, k.err) : null);
+  const acts = [];
+  if (k.prov === 'cloudflare') acts.push(h('button', { class: k.hosts.length ? 'btn grey sm' : 'btn go sm', disabled: !D.sites.length || !D.tunnel.installed, onclick: () => cfConnect(D.sites, null, cb, D.tunnel.konten.filter(x => x.prov === 'cloudflare'), k.id) }, 'Adresse hinzufügen …'));
+  if (!t) {
+    acts.push(h('button', { class: k.hosts.length ? 'btn grey sm' : 'btn go sm', disabled: !D.sites.length, onclick: () => dnsConnect(D, k.id, cb) }, 'Adresse hinzufügen …'));
+    if (k.hosts.length) acts.push(h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { const r = await api('/api/web/dns_sync', { id: k.id }); toast(r.msg, 'ok'); cb(); } catch (e) { fail(e); cb(); } }) }, 'Jetzt abgleichen'));
+  } else if (k.set) acts.push(h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { const r = await api('/api/web/tunnel_log', { konto: k.id }); const dd = dialog('Protokoll: ' + k.label, h('div', { class: 'stack' }, h('div', { class: 'hint' }, r.active ? 'Der Tunnel-Dienst läuft.' : 'Der Tunnel-Dienst läuft NICHT.'), h('pre', { class: 'logbox well', style: 'max-height:320px;white-space:pre-wrap;word-break:break-all' }, r.lines.length ? r.lines.join('\n') : 'Keine Meldungen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Schließen')]); } catch (e) { fail(e); } }) }, 'Protokoll'));
+  acts.push(h('button', { class: 'btn grey sm', onclick: guardClick(async () => {
+    if (!await confirmBox('Konto entfernen?', '„' + k.label + '“ wird hier entfernt: Zugang, Dienst und Zuordnung. ' + (t ? 'Die Webseiten sind dann nicht mehr über diesen Tunnel erreichbar. ' : 'Die Einträge beim Anbieter bleiben bestehen. ') + 'Beim Anbieter selbst wird nichts gelöscht.', 'Entfernen')) return;
+    try { await api('/api/web/konto_del', { id: k.id }); toast('Das Konto ist entfernt.', 'ok'); cb(); } catch (e) { fail(e); }
+  }) }, 'Entfernen'));
+  return h('div', { class: 'gmrow' }, lbl, h('div', { class: 'row wrap', style: 'gap:8px;justify-content:flex-end' }, ...acts));
+}
+function cfConnect(sites, preId, cb, kontenCF, preKonto) {      // Domain mit einem Klick über Cloudflare verbinden; mehrere Cloudflare-Konten möglich
+  const kn = (kontenCF || []).filter(k => k.token || !k.manual);
+  const v = { id: preId || (sites[0] && sites[0].id), hostname: '', token: '', label: '', remember: true, konto: preKonto === undefined ? (kn[0] ? kn[0].id : '') : preKonto };
+  const sel = h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)));
+  const ksel = h('select', { 'aria-label': 'Cloudflare-Konto', onchange: e => { v.konto = e.target.value; zones = []; drawTok(); loadZones(); } }, ...kn.map(k => h('option', { value: k.id, selected: k.id === v.konto }, k.label + (k.token ? '' : ' (Token fehlt)'))), h('option', { value: '', selected: !v.konto }, 'Neues Cloudflare-Konto'));
+  const area = h('div', { class: 'stack' });
+  let zones = [];
+  const cur = () => kn.find(k => k.id === v.konto);
+  const saved = () => !!(cur() && cur().token);
+  function drawTok() {
+    if (saved()) area.replaceChildren(h('div', { class: 'notice ok' }, h('b', null, 'Der Token von „' + cur().label + '“ ist gespeichert. '), 'Du musst nichts einfügen, nur die Adresse eintragen.'),
+      zones.length ? h('div', { class: 'hint' }, 'Domains in diesem Cloudflare-Konto: ' + zones.join(', ') + '. Die Adresse muss zu einer davon gehören.') : null);
+    else area.replaceChildren(h('details', { open: !v.konto }, h('summary', { style: 'cursor:pointer;font-weight:600' }, h('span', { class: 'chip info', style: 'margin-right:8px;font-weight:800' }, '!'), 'Anleitung: Cloudflare-Token erstellen (einmalig, etwa 3 Minuten)'), cfSteps(), h('div', { class: 'hint' }, 'Mit „Alle Domains“ genügt dieser eine Token für alle Webseiten und Domains dieses Cloudflare-Kontos.')),
+      v.konto ? null : h('label', { class: 'field' }, h('span', null, 'Name für dieses Konto (damit du mehrere unterscheiden kannst)'), h('input', { type: 'text', maxlength: 40, placeholder: 'Cloudflare Firma', oninput: e => { v.label = e.target.value; } })),
+      h('label', { class: 'field' }, h('span', null, 'Cloudflare-API-Token'), h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Token hier einfügen', oninput: e => { v.token = e.target.value; } })),
+      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: v.remember, onchange: e => { v.remember = e.target.checked; } }), h('span', null, 'Token auf diesem Server merken (nur für root lesbar), damit ich ihn bei der nächsten Webseite nicht wieder einfügen muss')));
+  }
+  function loadZones() { if (saved()) api('/api/web/cf_zones', { konto: v.konto }).then(r => { zones = r.zones || []; drawTok(); }).catch(() => { }); }
+  drawTok(); loadZones();
+  const body = h('div', { class: 'stack' }, h('p', null, 'Das ServerPanel richtet bei Cloudflare alles selbst ein: Es legt den Tunnel an, trägt die Adresse in deine Domain ein und startet den Tunnel. Danach ist die Seite unter dieser Adresse mit HTTPS erreichbar, ohne Router-Einstellungen.'),
+    kn.length ? h('label', { class: 'field' }, h('span', null, 'Cloudflare-Konto'), ksel) : null,
+    sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), sel) : null,
+    h('label', { class: 'field' }, h('span', null, 'Adresse, unter der die Seite erreichbar sein soll'), h('input', { type: 'text', placeholder: 'www.meine-seite.de', oninput: e => { v.hostname = e.target.value; } })), area);
+  const d = dialog('Domain mit Cloudflare verbinden', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
+    if (!v.hostname.trim() || (!saved() && !v.token.trim())) return toast(saved() ? 'Bitte die Adresse eingeben.' : 'Bitte Adresse und Token eingeben.', 'bad');
+    try {
+      toast('Wird bei Cloudflare eingerichtet …', 'info');
+      const r = await api('/api/web/cf_connect', { id: v.id, hostname: v.hostname.trim(), konto: v.konto, label: v.label.trim(), token: saved() ? '' : v.token.trim(), remember: v.remember });
+      d.close();
+      if (r.healthy) toast('Fertig: ' + r.url.replace('https://', '') + ' ist verbunden und der Tunnel ist online.', 'ok'); else { toast('Eingerichtet, aber der Tunnel meldet sich noch nicht bei Cloudflare.', 'warn'); const dd = dialog('Der Tunnel ist noch nicht online', h('div', { class: 'stack' }, h('p', null, 'Bei Cloudflare ist alles angelegt, aber das Programm auf diesem Server hat sich noch nicht gemeldet (Status: ' + (r.status || 'unbekannt') + '). Meist hilft eine Minute Geduld. Sonst steht der Grund hier:'), h('pre', { class: 'logbox well', style: 'max-height:260px;white-space:pre-wrap;word-break:break-all' }, (r.log && r.log.length ? r.log.join('\n') : 'Keine Meldungen des Tunnel-Dienstes gefunden.')), h('div', { class: 'hint' }, 'Du kannst das Protokoll später unter „Webseiten“ bei „Verbindungen ins Internet“ ansehen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Verstanden')]); }
+      if (cb) cb();
+    } catch (e) { fail(e); }
+  }) }, 'Verbinden')]);
+}
 /* Datei: web/js/spiele.js – Oberfläche, Seite Spiele-Server und Seite Webseiten; am Ende steht der Start der Oberfläche (boot). */
 /* ---------- Spiele ---------- */
 const GM_STATE = { standby: ['Standby (wacht auf Anfrage auf)', 'info'], running: ['Läuft', 'ok'], starting: ['Startet …', 'info'], stopped: ['Aus', ''], crashed: ['Abgestürzt', 'bad'], failed: ['Fehler', 'bad'], creating: ['Wird erstellt …', 'info'], copying: ['Wird kopiert …', 'info'],
@@ -21677,33 +21824,25 @@ function ViewWeb(root) {
   const tok = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'eyJhIjoi…', 'aria-label': 'Tunnel-Schlüssel' });
   function tunnelCard() {
     const T = D.tunnel, rows = [], adv = [];
-    rows.push(h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'hint' }, 'Ein Tunnel bringt Besucher auf deine Webseiten, ohne dass du im Router Ports freigeben musst (nützlich bei Mobilfunk oder DS-Lite). Es gibt einen gemeinsamen Tunnel für alle deine Webseiten. Hier verwaltest du ihn; welche Adresse zu welcher Webseite gehört, siehst du bei der jeweiligen Webseite.')));
+    const reload = () => { sig = ''; load(); };
+    rows.push(h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'hint' }, 'Hier verbindest du deine Webseiten mit dem Internet, und zwar mit mehreren Konten je Anbieter. Ein Tunnel braucht keine Router-Einstellungen (gut bei Mobilfunk oder DS-Lite). Bei einem Domain-Anbieter zeigt deine Domain auf den Server, dann müssen im Router Port 80 und 443 offen sein.')));
+    if (T.konten.length) rows.push(...T.konten.map(k => kontoRow(D, k, reload)));
+    else rows.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Noch kein Konto verbunden'), h('div', { class: 'hint' }, 'Wähle einen Anbieter. Zu jedem gibt es eine Anleitung (!), wo du den Schlüssel bekommst.'))));
+    rows.push(h('div', { style: 'padding:8px 16px 14px' }, h('button', { class: 'btn blue', disabled: !D.sites.length, onclick: () => kontoAdd(D, reload) }, '+ Konto hinzufügen'), !D.sites.length ? h('span', { class: 'hint', style: 'margin-left:10px' }, 'Lege zuerst eine Webseite an.') : null));
     adv.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Eigener Tunnel (du kümmerst dich selbst)'), h('div', { class: 'hint' }, 'Für playit.gg, Tailscale Funnel, ngrok, Cloudflare auf einem anderen Gerät oder was du sonst benutzt. Das ServerPanel macht deine Seiten nur unter 127.0.0.1:' + T.port + ' bereit. Dein Tunnel muss dorthin zeigen (Dienst „HTTP“, Adresse 127.0.0.1:' + T.port + ') und den Namen der Seite weiterreichen. Der Name muss bei der Webseite unter „Adresse(n)“ stehen. Alternativ zeigt er auf Port 80.')),
-      h('div', { class: 'ct sw' }, rocker(!!T.ext, async on => { try { await api('/api/web/tunnel_ext', { on }); toast(on ? 'Die Seiten sind unter 127.0.0.1:' + T.port + ' bereit.' : 'Aus.', 'ok'); sig = ''; load(); } catch (e) { fail(e); load(); } }, 'Eigener Tunnel'))));
-    const conn = T.hosts.length > 0, up = conn || (T.own.set && T.own.active);
-    const step = (n, done, title, text, act, extra) => h('div', { class: 'gmrow' }, h('div', { class: 'row', style: 'gap:12px;align-items:flex-start;flex:1;min-width:0' }, h('span', { class: 'chip ' + (done ? 'ok' : 'info'), style: 'min-width:30px;justify-content:center' }, done ? '✓' : n), h('div', { class: 'lb' }, h('b', null, title), h('div', { class: 'hint' }, text), extra || null)), act || null);
-    rows.push(step(1, T.installed, 'Tunnel-Programm installieren', T.installed ? 'Erledigt. cloudflared ist installiert und geprüft.' : 'Lädt cloudflared (kostenlos von Cloudflare) herunter, prüft die Prüfsumme und startet es abgeschottet ohne Administrator-Rechte.',
-      T.installed ? null : h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { toast('Wird heruntergeladen …', 'info'); await api('/api/web/tunnel_install', {}); toast('Das Tunnel-Programm ist installiert.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Installieren')));
-    rows.push(step(2, up, conn ? (T.own.active ? 'Mit Cloudflare verbunden' : 'Verbunden, aber der Tunnel läuft gerade nicht') : T.own.set ? (T.own.active ? 'Tunnel mit Schlüssel läuft' : 'Tunnel mit Schlüssel läuft nicht') : 'Domain mit Cloudflare verbinden',
-      conn ? (T.own.active ? 'Diese Adressen sind mit HTTPS erreichbar. Weitere kannst du jederzeit hinzufügen.' : 'Sieh ins Protokoll, warum der Dienst nicht läuft.') : T.own.set ? '' : 'Du brauchst eine Domain bei Cloudflare und einen API-Token. Die Anleitung dafür erscheint im nächsten Fenster. Das Panel legt den Tunnel an und trägt die Adresse ein.',
-      h('button', { class: conn ? 'btn grey sm' : 'btn go sm', disabled: !T.installed || !D.sites.length, onclick: () => cfConnect(D.sites, null, () => { sig = ''; load(); }, T.cf_token) }, conn ? 'Weitere Adresse …' : 'Domain verbinden …'),
-      conn ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...T.hosts.map(x => h('a', { class: 'chip ' + (T.own.active ? 'ok' : 'warn'), href: 'https://' + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  →  ' + x.name))) : null));
-    if (T.cf_token) rows.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Cloudflare-Token gespeichert'), h('div', { class: 'hint' }, 'Ein Token für alle Webseiten: Bei „Domain verbinden“ gibst du nur noch die Adresse ein. Er liegt nur für root lesbar auf diesem Server.')),
-      h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Token vergessen?', 'Der gespeicherte Token wird vom Server gelöscht. Bestehende Verbindungen laufen weiter. Beim nächsten Verbinden fügst du einen Token wieder ein.', 'Löschen')) return; try { await api('/api/web/cf_token', { token: '' }); toast('Der Token ist gelöscht.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Token löschen')));
-    if (T.own.set) rows.push(h('div', { style: 'padding:0 16px 14px' }, h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { const r = await api('/api/web/tunnel_log', {}); const dd = dialog('Protokoll des Tunnels', h('div', { class: 'stack' }, h('div', { class: 'hint' }, r.active ? 'Der Tunnel-Dienst läuft.' : 'Der Tunnel-Dienst läuft NICHT.'), h('pre', { class: 'logbox well', style: 'max-height:320px;white-space:pre-wrap;word-break:break-all' }, r.lines.length ? r.lines.join('\n') : 'Keine Meldungen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Schließen')]); } catch (e) { fail(e); } }) }, 'Protokoll des Tunnels')));
-    if (T.installed) adv.push(h('div', { style: 'padding:10px 16px 0' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Anleitung: Cloudflare-Token erstellen'), cfSteps())));
-    if (T.installed) {
-      adv.push(h('div', { style: 'padding:10px 16px 14px;display:flex;flex-direction:column;gap:10px' },
-        h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Oder von Hand mit einem Tunnel-Schlüssel einrichten'), h('ol', { class: 'steps', style: 'margin-top:10px' },
-          h('li', null, 'Lege bei Cloudflare ein kostenloses Konto an und füge deine Domain hinzu.'), h('li', null, 'Öffne dort „Zero Trust“, dann „Networks“ und „Tunnels“. Erstelle einen Tunnel vom Typ „Cloudflared“ und kopiere den langen Schlüssel (er beginnt mit „eyJ“; der ganze Installationsbefehl geht auch).'),
-          h('li', null, 'Trage beim Tunnel unter „Public Hostname“ deine Adresse ein (zum Beispiel www.meine-seite.de) und als Dienst „HTTP“ mit der Adresse 127.0.0.1:' + T.port + '.'), h('li', null, 'Füge dieselbe Adresse bei deiner Webseite hier unter „Adresse(n)“ hinzu.'), h('li', null, 'Füge den Schlüssel unten ein und speichere.'))),
-        h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:240px' }, tok), h('button', { class: 'btn blue', onclick: guardClick(async () => { try { await api('/api/web/tunnel_token', { token: tok.value.trim() }); tok.value = ''; toast('Der Tunnel läuft.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, T.own.set ? 'Schlüssel ersetzen' : 'Tunnel starten'),
-          T.own.set ? h('button', { class: 'btn grey', onclick: guardClick(async () => { if (!await confirmBox('Tunnel entfernen?', 'Deine Webseiten sind dann nicht mehr über den Tunnel erreichbar.', 'Entfernen')) return; try { await api('/api/web/tunnel_token', { token: '' }); toast('Tunnel entfernt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Entfernen') : null),
-        h('div', { class: 'hint' }, 'Zum schnellen Ausprobieren ohne Konto gibt es bei jeder Webseite einen „Schnelltunnel“ mit zufälliger Adresse.')));
-    }
-    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand, Anleitung'), ...adv)));
-    return h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Tunnel (ohne Router-Einstellungen)', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, T.ext || T.own.active ? 'in Benutzung' : 'aus')), ...rows);
+      h('div', { class: 'ct sw' }, rocker(!!T.ext, async on => { try { await api('/api/web/tunnel_ext', { on }); toast(on ? 'Die Seiten sind unter 127.0.0.1:' + T.port + ' bereit.' : 'Aus.', 'ok'); reload(); } catch (e) { fail(e); load(); } }, 'Eigener Tunnel'))));
+    adv.push(h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Cloudflare-Programm (cloudflared)'), h('div', { class: 'hint' }, T.installed ? 'Installiert und geprüft' + (T.version ? ' (Version ' + T.version + ')' : '') + '.' : 'Wird für Cloudflare-Tunnel gebraucht. Lädt cloudflared von Cloudflare herunter, prüft die Prüfsumme und startet es abgeschottet ohne Administratorrechte.')),
+      T.installed ? null : h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { toast('Wird heruntergeladen …', 'info'); await api('/api/web/tunnel_install', {}); toast('Das Tunnel-Programm ist installiert.', 'ok'); reload(); } catch (e) { fail(e); } }) }, 'Installieren')));
+    if (T.installed) adv.push(h('div', { style: 'padding:10px 16px 14px;display:flex;flex-direction:column;gap:10px' },
+      h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Cloudflare von Hand mit einem Tunnel-Schlüssel einrichten'), h('ol', { class: 'steps', style: 'margin-top:10px' },
+        h('li', null, 'Lege bei Cloudflare ein kostenloses Konto an und füge deine Domain hinzu.'), h('li', null, 'Öffne dort „Zero Trust“, dann „Networks“ und „Tunnels“. Erstelle einen Tunnel vom Typ „Cloudflared“ und kopiere den langen Schlüssel (er beginnt mit „eyJ“; der ganze Installationsbefehl geht auch).'),
+        h('li', null, 'Trage beim Tunnel unter „Public Hostname“ deine Adresse ein (zum Beispiel www.meine-seite.de) und als Dienst „HTTP“ mit der Adresse 127.0.0.1:' + T.port + '.'), h('li', null, 'Füge dieselbe Adresse bei deiner Webseite hier unter „Adresse(n)“ hinzu.'), h('li', null, 'Füge den Schlüssel unten ein. Es entsteht ein neues Konto.'))),
+      h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:240px' }, tok), h('button', { class: 'btn blue', onclick: guardClick(async () => { try { await api('/api/web/tunnel_token', { token: tok.value.trim() }); tok.value = ''; toast('Der Tunnel läuft.', 'ok'); reload(); } catch (e) { fail(e); } }) }, 'Konto anlegen')),
+      h('div', { class: 'hint' }, 'Zum schnellen Ausprobieren ohne Konto gibt es bei jeder Webseite einen „Schnelltunnel“ mit zufälliger Adresse.')));
+    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand'), ...adv)));
+    return h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindungen ins Internet', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, T.konten.length ? T.konten.length + (T.konten.length === 1 ? ' Konto' : ' Konten') : 'keine')), ...rows);
   }
+
   const stChip = st => h('span', { class: 'chip ' + (st === 'no' ? 'bad' : st === 'lan' || st === 'ip' ? 'info' : 'ok') }, st === 'no' ? 'blockiert' : st === 'lan' ? 'nur Heimnetz' : st === 'ip' ? 'nur bestimmte Adresse' : 'offen');
   function draw() {
     const n = [];
@@ -21711,15 +21850,15 @@ function ViewWeb(root) {
       n.push(h('div', { class: 'notice warn' }, h('b', null, 'Der Webserver (nginx) fehlt. '), 'Installiere ihn mit einem Klick. Das ServerPanel richtet ihn selbst ein und lässt deine anderen Einstellungen in Ruhe.', h('div', { style: 'margin-top:10px' }, D.apt ? h('button', { class: 'btn blue', onclick: guardClick(() => install('nginx')) }, 'nginx installieren') : h('span', { class: 'hint' }, 'Dieses System hat kein apt-get. Installiere nginx von Hand.'))));
       box.replaceChildren(...n); return;
     }
-    const viaTun = D.tunnel.own.set || D.tunnel.ext;                       // mit Tunnel kommen Besucher von innen heraus: keine Portfreigabe nötig
+    const viaTun = (D.tunnel.own.set || D.tunnel.ext) && !D.tunnel.konten.some(k => k.kind === 'dns' && k.hosts.length);                       // mit Tunnel kommen Besucher von innen heraus: keine Portfreigabe nötig
     const fwBad = !viaTun && (D.fw.http === 'no' || D.fw.https === 'no');
     n.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Webserver'),
-      h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'nginx ' + (D.nginx.version || '')), h('div', { class: 'hint' }, D.nginx.active ? 'Läuft.' : D.sites.length ? 'Läuft gerade nicht.' : 'Startet, sobald du die erste Webseite anlegst.')), h('span', { class: 'chip ' + (D.nginx.active ? 'ok' : 'warn') }, D.nginx.active ? 'läuft' : 'aus')),
+      h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'nginx ' + (D.nginx.version || '').replace(/^nginx\//, '')), h('div', { class: 'hint' }, D.nginx.active ? 'Läuft.' : D.sites.length ? 'Läuft gerade nicht.' : 'Startet, sobald du die erste Webseite anlegst.')), h('span', { class: 'chip ' + (D.nginx.active ? 'ok' : 'warn') }, D.nginx.active ? 'läuft' : 'aus')),
       h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Firewall'), h('div', { class: 'hint' }, viaTun ? 'Du benutzt einen Tunnel: Port 80 und 443 müssen nicht freigegeben sein. Nur wer direkt im Heimnetz aufruft, braucht Port 80.' : 'Port 80 (HTTP) und 443 (HTTPS) müssen offen sein, damit man deine Seiten erreicht.')), h('div', { class: 'row', style: 'gap:8px' }, viaTun ? h('span', { class: 'chip ok' }, 'nicht nötig') : [h('span', { class: 'chip ' + (D.fw.http === 'no' ? 'bad' : 'ok') }, '80 ' + (D.fw.http === 'no' ? 'blockiert' : 'offen')), h('span', { class: 'chip ' + (D.fw.https === 'no' ? 'bad' : 'ok') }, '443 ' + (D.fw.https === 'no' ? 'blockiert' : 'offen'))],
         fwBad ? h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { await api('/api/web/firewall', {}); toast('Port 80 und 443 sind jetzt offen.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Freigeben') : null))));
     Object.entries(D.busy || {}).forEach(([p, who]) => n.push(h('div', { class: 'notice warn' }, h('b', null, 'Port ' + p + ' ist belegt: '), who + ' benutzt ihn schon. Dann kann nginx dort nicht starten. Beende das Programm oder lege es auf einen anderen Port.')));
     n.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Deine Webseiten', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, D.sites.length ? D.sites.length + (D.sites.length === 1 ? ' Webseite' : ' Webseiten') : '')),
-      ...(D.sites.length ? D.sites.map(s => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, s.name), h('div', { class: 'row wrap', style: 'gap:6px;margin-top:6px' }, ...s.urls.map(u => h('a', { class: 'chip info', href: u, target: '_blank', rel: 'noopener noreferrer' }, u.replace(/^https?:\/\//, ''))), h('span', { class: 'chip' }, s.kind === 'proxy' ? 'Weiterleitung → Port ' + s.proxy_port : 'Dateien ' + fmtB(s.size)), s.https ? h('span', { class: 'chip ok' }, 'HTTPS') : null, s.cf_hosts.length ? h('span', { class: 'chip ok' }, 'Cloudflare ✓ HTTPS') : null, s.auth_user ? h('span', { class: 'chip warn' }, 'Passwortschutz') : null, !s.has_index ? h('span', { class: 'chip bad' }, 'Startseite fehlt') : null)),
+      ...(D.sites.length ? D.sites.map(s => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, s.name), h('div', { class: 'row wrap', style: 'gap:6px;margin-top:6px' }, ...s.urls.map(u => h('a', { class: 'chip info', href: u, target: '_blank', rel: 'noopener noreferrer' }, u.replace(/^https?:\/\//, ''))), h('span', { class: 'chip' }, s.kind === 'proxy' ? 'Weiterleitung → Port ' + s.proxy_port : 'Dateien ' + fmtB(s.size)), s.https ? h('span', { class: 'chip ok' }, 'HTTPS') : null, s.cf_hosts.length ? h('span', { class: 'chip ok' }, 'Tunnel ✓ HTTPS') : null, s.auth_user ? h('span', { class: 'chip warn' }, 'Passwortschutz') : null, !s.has_index ? h('span', { class: 'chip bad' }, 'Startseite fehlt') : null)),
         h('div', { class: 'row', style: 'gap:8px' }, s.kind === 'static' ? h('button', { class: 'btn blue sm', onclick: () => webUpdateSite(s.id, () => { sig = ''; load(); }) }, 'Aktualisieren') : null, h('a', { class: 'btn grey sm', href: '#/web/' + s.id }, 'Verwalten')))) : [h('div', { class: 'gmrow' }, h('div', { class: 'hint' }, 'Noch keine Webseite. Lege die erste an, sie bekommt gleich eine Startseite zum Ausprobieren.'))]),
       h('div', { style: 'padding:12px 16px' }, h('button', { class: 'btn blue sm', onclick: newSite }, icon('plus'), 'Neue Webseite'))));
     n.push(tunnelCard());
@@ -21785,36 +21924,6 @@ function cfSteps() {                                          // Anleitung: Clou
     h('li', null, 'Klicke „Weiter zur Übersicht“, dann „Token erstellen“, und kopiere den Token (er wird nur einmal angezeigt, ist etwa 40 Zeichen lang und ist nicht die Konto-ID).'),
     h('li', null, 'Meldet das ServerPanel später „keine Berechtigung“, füge in der ersten Richtlinie zusätzlich „Cloudflare One Connectors“ → Edit hinzu.'));
 }
-function cfConnect(sites, preId, cb, saved) {                  // Domain mit einem Klick über Cloudflare verbinden; ein gespeicherter Token genügt für alle Webseiten
-  const v = { id: preId || (sites[0] && sites[0].id), hostname: '', token: '', remember: true, change: false };
-  const sel = h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)));
-  const area = h('div', { class: 'stack' });
-  let zones = [];
-  const useSaved = () => saved && !v.change;
-  function drawTok() {
-    if (useSaved()) area.replaceChildren(h('div', { class: 'notice ok' }, h('div', { class: 'row wrap', style: 'gap:10px' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('b', null, 'Dein Cloudflare-Token ist gespeichert. '), 'Du musst nichts mehr einfügen, nur die Adresse eintragen.'), h('button', { class: 'btn grey sm', onclick: () => { v.change = true; drawTok(); } }, 'Anderen Token benutzen'))),
-      zones.length ? h('div', { class: 'hint' }, 'Deine Domains bei Cloudflare: ' + zones.join(', ') + '. Die Adresse muss zu einer davon gehören.') : null);
-    else area.replaceChildren(h('div', null, h('b', null, 'So erstellst du den Token (einmalig, etwa 3 Minuten)'), cfSteps(), h('div', { class: 'hint' }, 'Mit „Alle Domains“ genügt dieser eine Token für alle deine Webseiten und Domains.')),
-      h('label', { class: 'field' }, h('span', null, 'Cloudflare-API-Token'), h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Token hier einfügen', oninput: e => { v.token = e.target.value; } })),
-      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: v.remember, onchange: e => { v.remember = e.target.checked; } }), h('span', null, 'Token auf diesem Server merken (nur für root lesbar), damit ich ihn bei der nächsten Webseite nicht wieder einfügen muss')));
-  }
-  drawTok();
-  if (saved) api('/api/web/cf_zones', {}).then(r => { zones = r.zones || []; drawTok(); }).catch(() => { });
-  const body = h('div', { class: 'stack' }, h('p', null, 'Das ServerPanel richtet bei Cloudflare alles selbst ein: Es legt den Tunnel an, trägt die Adresse in deine Domain ein und startet den Tunnel. Danach ist die Seite unter dieser Adresse mit HTTPS erreichbar, ohne Router-Einstellungen.'),
-    sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), sel) : null,
-    h('label', { class: 'field' }, h('span', null, 'Adresse, unter der die Seite erreichbar sein soll'), h('input', { type: 'text', placeholder: 'www.meine-seite.de', oninput: e => { v.hostname = e.target.value; } })), area);
-  const d = dialog('Domain mit Cloudflare verbinden', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
-    if (!v.hostname.trim() || (!useSaved() && !v.token.trim())) return toast(useSaved() ? 'Bitte die Adresse eingeben.' : 'Bitte Adresse und Token eingeben.', 'bad');
-    try {
-      toast('Wird bei Cloudflare eingerichtet …', 'info');
-      const r = await api('/api/web/cf_connect', { id: v.id, hostname: v.hostname.trim(), token: useSaved() ? '' : v.token.trim(), remember: v.remember });
-      d.close();
-      if (r.healthy) toast('Fertig: ' + r.url.replace('https://', '') + ' ist verbunden und der Tunnel ist online.', 'ok'); else { toast('Eingerichtet, aber der Tunnel meldet sich noch nicht bei Cloudflare.', 'warn'); const dd = dialog('Der Tunnel ist noch nicht online', h('div', { class: 'stack' }, h('p', null, 'Bei Cloudflare ist alles angelegt, aber das Programm auf diesem Server hat sich noch nicht gemeldet (Status: ' + (r.status || 'unbekannt') + '). Meist hilft eine Minute Geduld. Sonst steht der Grund hier:'), h('pre', { class: 'logbox well', style: 'max-height:260px;white-space:pre-wrap;word-break:break-all' }, (r.log && r.log.length ? r.log.join('\n') : 'Keine Meldungen des Tunnel-Dienstes gefunden.')), h('div', { class: 'hint' }, 'Du kannst das Protokoll später unter „Webseiten“ im Bereich „Tunnel“ ansehen.')), [h('button', { class: 'btn go', onclick: () => dd.close() }, 'Verstanden')]); }
-      if (cb) cb();
-    } catch (e) { fail(e); }
-  }) }, 'Verbinden')]);
-}
-
 function webUpdateSite(sid, cb) {                               // Knopf „Webseite aktualisieren“: neue ZIP- oder Einzeldatei einspielen
   const fin = h('input', { type: 'file', style: 'display:none' });
   document.body.append(fin);
@@ -21934,10 +22043,11 @@ function ViewWebSite(root, sid) {
         chk(D.nginx.active ? 'ok' : 'bad', D.nginx.active ? 'Webserver läuft' : 'Webserver läuft nicht', D.nginx.active ? 'nginx liefert die Seite aus.' : 'Oft belegt ein anderes Programm Port 80 oder 443.'),
         viaTun ? chk('ok', 'Keine Portfreigabe nötig', 'Besucher kommen über den Tunnel. Port 80 und 443 müssen nicht offen sein.')
           : chk(fwOk ? 'ok' : 'warn', fwOk ? 'Firewall lässt Besucher durch' : 'Firewall blockiert Port 80 oder 443', fwOk ? 'Port 80' + (S1.https ? ' und 443' : '') + ' ist offen.' : 'Von außen kommt niemand auf die Seite. Du kannst die Ports auf der Seite „Webseiten“ freigeben.'),
-        chk(S1.https || S1.cf_hosts.length || S1.quick.on ? 'ok' : 'off', S1.https ? 'HTTPS ist an' : S1.cf_hosts.length ? 'HTTPS über Cloudflare' : S1.quick.on ? 'HTTPS über den Schnelltunnel' : 'Nur unverschlüsselt (HTTP)', S1.https ? 'Zertifikat bis ' + date(S1.cert_end) + '.' : S1.cf_hosts.length || S1.quick.on ? 'Über die Tunnel-Adresse ist die Seite verschlüsselt. Cloudflare kümmert sich um das Zertifikat.' : S1.https_possible ? 'Für Seiten im Internet solltest du HTTPS einschalten.' : 'HTTPS gibt es nur für Namen im Internet.', lnk('Sicherheit', 'sec')),
+        chk(S1.https || S1.cf_hosts.length || S1.quick.on ? 'ok' : 'off', S1.https ? 'HTTPS ist an' : S1.cf_hosts.length ? 'HTTPS über den Tunnel' : S1.quick.on ? 'HTTPS über den Schnelltunnel' : 'Nur unverschlüsselt (HTTP)', S1.https ? 'Zertifikat bis ' + date(S1.cert_end) + '.' : S1.cf_hosts.length || S1.quick.on ? 'Über die Tunnel-Adresse ist die Seite verschlüsselt. Der Anbieter kümmert sich um das Zertifikat.' : S1.https_possible ? 'Für Seiten im Internet solltest du HTTPS einschalten.' : 'HTTPS gibt es nur für Namen im Internet.', lnk('Sicherheit', 'sec')),
         chk(S1.auth_user ? 'ok' : 'off', S1.auth_user ? 'Passwortschutz an' : 'Öffentlich, ohne Passwort', S1.auth_user ? 'Benutzer „' + S1.auth_user + '“.' : 'Jeder, der die Adresse kennt, kann die Seite sehen.', lnk('Sicherheit', 'sec')),
-        S1.cf_hosts.length ? chk(D.tunnel.own.active ? 'ok' : 'warn', 'Mit Cloudflare verbunden', S1.cf_hosts.join(', ') + (D.tunnel.own.active ? ': erreichbar mit HTTPS, ohne Router-Einstellungen.' : ': der Tunnel läuft gerade nicht.'), lnk('Tunnel', 'tun'))
-          : chk(tunnelOn() ? 'ok' : 'off', tunnelOn() ? 'Über einen Tunnel erreichbar' : 'Kein Tunnel', tunnelOn() ? (S1.quick.on ? 'Schnelltunnel an.' : 'Tunnel eingerichtet.') : 'Ohne Router-Einstellungen ins Internet: siehe Tunnel.', lnk('Tunnel', 'tun'))),
+        S1.cf_hosts.length ? chk(D.tunnel.own.active ? 'ok' : 'warn', 'Über einen Tunnel verbunden', S1.cf_hosts.join(', ') + (D.tunnel.own.active ? ': erreichbar mit HTTPS, ohne Router-Einstellungen.' : ': der Tunnel läuft gerade nicht.'), lnk('Verbindungen', 'tun'))
+          : S1.verb.length ? chk('ok', 'Über ein Konto verbunden', S1.verb.map(x => x.host).join(', ') + ': Die Domain zeigt auf diesen Server. Im Router müssen Port 80 und 443 offen sein.', lnk('Verbindungen', 'tun'))
+          : chk(tunnelOn() ? 'ok' : 'off', tunnelOn() ? 'Über einen Tunnel erreichbar' : 'Kein Tunnel', tunnelOn() ? (S1.quick.on ? 'Schnelltunnel an.' : 'Tunnel eingerichtet.') : 'Ohne Router-Einstellungen ins Internet: siehe Tunnel.', lnk('Verbindungen', 'tun'))),
     ];
   }
   function tabFiles() {
@@ -21976,11 +22086,12 @@ function ViewWebSite(root, sid) {
           : S1.https_possible ? (D.certbot ? h('button', { class: 'btn blue sm', onclick: httpsDialog }, 'HTTPS einrichten') : h('button', { class: 'btn blue sm', disabled: !D.apt, onclick: guardClick(async () => { try { toast('certbot wird installiert …', 'info'); await api('/api/web/install', { what: 'certbot' }); toast('certbot ist installiert.', 'ok'); sig = ''; load(true); } catch (e) { fail(e); } }) }, 'Zuerst certbot installieren')) : null))];
   }
   function tabTun() {
-    return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Tunnel dieser Webseite', h('span', { style: 'flex:1 1 100%;font-weight:500;color:var(--ink3);font-size:13px' }, 'Den Tunnel selbst verwaltest du unter „Webseiten“')),
-      h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('div', { class: 'row', style: 'gap:8px;align-items:center' }, S1.cf_hosts.length ? lamp(D.tunnel.own.active ? 'ok' : 'warn') : null, h('b', null, S1.cf_hosts.length ? 'Adressen dieser Webseite über Cloudflare' : 'Noch keine Adresse über Cloudflare')),
-        S1.cf_hosts.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...S1.cf_hosts.map(x => h('a', { class: 'chip ' + (D.tunnel.own.active ? 'ok' : 'warn'), href: 'https://' + x, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x))) : null,
-        h('div', { class: 'hint', style: 'margin-top:6px' }, !D.tunnel.installed ? 'Zuerst muss der Tunnel einmal eingerichtet werden: Seite „Webseiten“, Karte „Tunnel“.' : S1.cf_hosts.length ? (D.tunnel.own.active ? 'Über diese Adressen ist die Seite mit HTTPS erreichbar, ohne Router-Einstellungen.' : 'Der Tunnel-Dienst läuft gerade nicht. Sieh unter „Webseiten“ ins Protokoll des Tunnels.') : 'Eine Adresse deiner Domain mit einem Klick auf diese Webseite zeigen lassen.')),
-        D.tunnel.installed ? h('button', { class: S1.cf_hosts.length ? 'btn grey sm' : 'btn go sm', onclick: () => cfConnect(D.sites, sid, () => { sig = ''; load(false); }, D.tunnel.cf_token) }, S1.cf_hosts.length ? 'Weitere Adresse …' : 'Adresse verbinden …') : h('a', { class: 'btn blue sm', href: '#/web' }, 'Tunnel einrichten')),
+    const vb = S1.verb, tunUp = D.tunnel.konten.filter(k => k.kind === 'tunnel' && k.active).map(k => k.id);
+    return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindungen', h('span', { style: 'flex:1 1 100%;font-weight:500;color:var(--ink3);font-size:13px' }, 'Die Konten selbst verwaltest du unter „Webseiten“')),
+      h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('div', { class: 'row', style: 'gap:8px;align-items:center' }, vb.length ? lamp(vb.every(x => x.kind === 'dns' || tunUp.includes(x.konto)) ? 'ok' : 'warn') : null, h('b', null, vb.length ? 'Adressen dieser Webseite über Konten' : 'Noch keine Adresse über ein Konto')),
+        vb.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:8px' }, ...vb.map(x => h('a', { class: 'chip ' + (x.kind === 'dns' || tunUp.includes(x.konto) ? 'ok' : 'warn'), href: (x.kind === 'tunnel' ? 'https://' : 'http://') + x.host, target: '_blank', rel: 'noopener noreferrer' }, '✓ ' + x.host + '  ·  ' + x.label))) : null,
+        h('div', { class: 'hint', style: 'margin-top:6px' }, vb.length ? 'Tunnel-Adressen sind mit HTTPS erreichbar, ohne Router-Einstellungen. Bei Domain-Anbietern müssen im Router Port 80 und 443 offen sein.' : 'Eine Adresse über Cloudflare, ngrok, Tailscale, IONOS, GoDaddy oder Strato mit dieser Webseite verbinden. Zu jedem Anbieter gibt es eine Anleitung (!).')),
+        h('button', { class: vb.length ? 'btn grey sm' : 'btn go sm', onclick: () => kontoAdd(D, () => { sig = ''; load(false); }, sid) }, vb.length ? 'Weitere Adresse …' : 'Adresse verbinden …')),
       D.tunnel.ext ? h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Eigener Tunnel ist an'), h('div', { class: 'hint' }, 'Deine Seite ist unter 127.0.0.1:' + D.tunnel.port + ' bereit. Dein Tunnel muss dorthin zeigen und den Namen „' + S1.domains[0] + '“ weiterreichen.'))) : null,
       h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('b', null, 'Schnelltunnel von Cloudflare'), h('div', { class: 'hint' }, 'Eine zufällige Adresse wie https://irgendwas.trycloudflare.com, ohne Konto und ohne Router-Einstellungen, mit HTTPS. Sie ändert sich nach jedem Neustart des Tunnels und gilt nur zum Ausprobieren oder Teilen.')),
         D.tunnel.installed ? h('div', { class: 'ct sw' }, rocker(S1.quick.on, async on => { try { await api('/api/web/quick', { id: sid, on }); toast(on ? 'Der Tunnel startet, die Adresse erscheint gleich.' : 'Tunnel aus.', 'ok'); sig = ''; load(false); } catch (e) { fail(e); load(false); } }, 'Schnelltunnel')) : h('button', { class: 'btn blue sm', onclick: guardClick(async () => { try { toast('Wird heruntergeladen …', 'info'); await api('/api/web/tunnel_install', {}); toast('Das Tunnel-Programm ist installiert.', 'ok'); sig = ''; load(false); } catch (e) { fail(e); } }) }, 'cloudflared installieren')),
@@ -22015,7 +22126,7 @@ function ViewWebSite(root, sid) {
   function draw() {
     const d0 = dirty();
     const sy = window.scrollY, pre0 = box.querySelector('.weblog pre'), preTop = pre0 ? pre0.scrollTop : 0, preEnd = pre0 ? pre0.scrollTop + pre0.clientHeight >= pre0.scrollHeight - 4 : false;
-    const tabs = [['over', 'Übersicht'], ...(S1.kind === 'static' ? [['files', 'Dateien']] : []), ['set', 'Einstellungen'], ['sec', 'Sicherheit'], ['tun', 'Tunnel'], ['log', 'Aufrufe']];
+    const tabs = [['over', 'Übersicht'], ...(S1.kind === 'static' ? [['files', 'Dateien']] : []), ['set', 'Einstellungen'], ['sec', 'Sicherheit'], ['tun', 'Verbindungen'], ['log', 'Aufrufe']];
     n_after = null;
     const body = { over: tabOver, files: tabFiles, set: tabSet, sec: tabSec, tun: tabTun, log: tabLog }[tab]();
     box.replaceChildren(
@@ -22035,7 +22146,7 @@ function ViewWebSite(root, sid) {
 
 const PAGES = [
   ['overview', 'Übersicht', 'gauge', false, ViewOverview, 'Start'], ['backup', 'Backup', 'backup', true, ViewBackup], ['disks', 'Festplatten', 'disk', true, ViewDisks, 'Platten'], ['nas', 'NAS', 'nas', true, ViewNas], ['users', 'Benutzer', 'users', true, ViewUsers, 'Nutzer'],
-  ['files', 'Dateien', 'folder', true, ViewFiles], ['services', 'Dienste', 'power', true, ViewServices], ['network', 'Netzwerk', 'net', true, ViewNetwork, 'Netz'], ['games', 'Spiele', 'game', true, ViewGames], ['web', 'Webseiten', 'web', true, ViewWeb, 'Web'], ['server', 'Server', 'server', true, ViewServer],
+  ['files', 'Dateien', 'folder', true, ViewFiles], ['services', 'Dienste', 'power', true, ViewServices], ['network', 'Netzwerk', 'net', true, ViewNetwork, 'Netz'], ['remote', 'Fernzugriff', 'shield', true, ViewRemote, 'Fern'], ['games', 'Spiele', 'game', true, ViewGames], ['web', 'Webseiten', 'web', true, ViewWeb, 'Web'], ['server', 'Server', 'server', true, ViewServer],
 ];
 let pollT = null;
 function stopPoll() { clearInterval(pollT); pollT = null; S.view = null; }

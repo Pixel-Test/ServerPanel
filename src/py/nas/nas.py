@@ -12,7 +12,8 @@ NAS_RESERVED = {"global", "homes", "printers", "print", "ipc", "admin", "root", 
 NAS_LAN = "127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10"      # nur das Heimnetz, nie das Internet
 NAS_SPIN_CHOICES = (0, 1, 2, 5, 10, 30, 60)
 NAS_LOCK = threading.RLock()                                  # immer nur eine Änderung am NAS gleichzeitig
-NAS_STATE = {"install": "", "install_err": "", "alerts": {}, "spin_fail": [], "readd": []}
+NAS_STATE = {"install": "", "install_err": "", "alerts": {}, "spin_fail": [], "readd": [], "busy": "", "last": None}
+NAS_UID_MIN, NAS_UID_MAX = 30000, 60000                       # NAS-Benutzer bekommen feste Nummern aus diesem Bereich, die nie wieder vergeben werden
 FAKE_PORTS = json.loads(os.environ.get("SERVERPANEL_FAKE_PORTS") or "{}") if ALLOW_LOOP else {}      # nur für Tests: Platte -> Anschluss
 
 
@@ -26,7 +27,36 @@ def nas_cfg():
         n.setdefault("spin", 1)
         n.setdefault("replacing", None)                       # {"old", "new", "t"}: eine Platte wird gerade im laufenden Betrieb durch eine neue ersetzt
         n.setdefault("grow", None)                            # Ergebnis der letzten automatischen Vergrößerung
+        n.setdefault("single", False)                         # Verbund wurde bewusst mit nur einer Platte angelegt (kein Alarm, bis die zweite dazukommt)
+        n.setdefault("next_uid", NAS_UID_MIN)                 # nächste freie Benutzer-Nr. für NAS-Benutzer (wird nie zurückgesetzt)
         return n
+
+
+def nas_next_uid():
+    """Nächste Benutzer-Nr. für einen neuen NAS-Benutzer. Sie wurde noch nie vergeben: Sonst würde ein neuer Benutzer die Dateien eines gelöschten erben."""
+    used = set()
+    try:
+        used.update(u.pw_uid for u in pwd.getpwall())
+    except Exception:
+        pass
+    try:
+        for n in os.listdir(f"{NAS_MP}/privat"):                          # Reste gelöschter Benutzer: ihre Ordner gehören noch der alten Nr.
+            try:
+                used.add(os.lstat(f"{NAS_MP}/privat/{n}").st_uid)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    with cfg_lock:
+        n = nas_cfg()
+        uid = max(int(n.get("next_uid") or 0), NAS_UID_MIN)
+        while uid in used:
+            uid += 1
+        if uid >= NAS_UID_MAX:
+            raise ApiError("Es sind keine NAS-Benutzer-Nummern mehr frei.")
+        n["next_uid"] = uid + 1
+        save_config()
+    return uid
 
 
 def nas_user_names():
@@ -414,6 +444,7 @@ def nas_grow_try(force=False):
             return None
         if not run_lock.acquire(blocking=False):
             return None
+        NAS_STATE["busy"] = "Der Speicher wird gerade vergrößert. Das kann eine Weile dauern, das NAS bleibt nutzbar."
         try:
             blog(f"NAS: Der Verbund wird von {fmtsize(comp * 1024)} auf {fmtsize(pot * 1024)} pro Platte vergrößert …")
             rc, out, err = run(["mdadm", "--grow", "/dev/" + md, "--size=max"], timeout=180)
@@ -431,6 +462,7 @@ def nas_grow_try(force=False):
                 cfg["grow"] = res
                 save_config()
         finally:
+            NAS_STATE["busy"] = ""
             run_lock.release()
     if res["ok"]:
         audit("system", f"NAS vergrößert: pro Platte {fmtsize(res['from'])} -> {fmtsize(res['to'])}")
@@ -558,26 +590,38 @@ def nas_samba_state():
 
 
 def nas_state():
-    with NAS_LOCK:
-        ports, md, mem = nas_scan()
-        cfg = nas_cfg()
-        pool = None
-        if md:
-            pool = md_status(md)
-            pool["members"] = [{"disk": m["disk"], "state": m["state"]} for m in mem.values()]
-            pool["mounted"] = os.path.ismount(NAS_MP)
-            comp, pot = nas_capacity(md, list(mem.values()))
-            pool["capacity"] = {"now": comp * 1024, "possible": pot * 1024, "will_grow": bool(comp and pot > comp * 1.02 and pot - comp >= 1048576), "last": nas_cfg().get("grow"),
-                                "replacing": nas_cfg().get("replacing")}
-            try:
-                s = os.statvfs(NAS_MP) if pool["mounted"] else None
-                pool["total"], pool["free"] = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize) if s else (0, 0)
-            except OSError:
-                pool["total"] = pool["free"] = 0
-        pkgs = {"samba": bool(shutil.which("smbd")), "mdadm": bool(shutil.which("mdadm")), "hdparm": bool(shutil.which("hdparm"))}
-        cand = [p["dev"] for p in ports if p["selected"] and p.get("role") == "free" and not p.get("reason") and p["dev"]]
-        return {"pkgs": pkgs, "install": NAS_STATE["install"], "install_err": NAS_STATE["install_err"], "ports": ports, "pool": pool, "candidates": cand,
-                "users": list(cfg["users"]), "usage": nas_usage_view(), "shares": [dict(s) for s in cfg["shares"]], "spin": cfg["spin"], "smb": nas_samba_state() if pkgs["samba"] else "",
-                "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", []))}
+    """Zustand des NAS. Läuft gerade eine lange Arbeit (Einrichten, Formatieren, Vergrößern), wartet die Seite nicht ewig, sondern bekommt den letzten bekannten Stand mit dem Hinweis „busy“."""
+    if not NAS_LOCK.acquire(timeout=3):
+        last = NAS_STATE.get("last")
+        return dict(last or {}, busy=NAS_STATE.get("busy") or "Das NAS wird gerade bearbeitet. Das kann dauern.")
+    try:
+        st = _nas_state_locked()
+    finally:
+        NAS_LOCK.release()
+    NAS_STATE["last"] = st
+    return st
+
+
+def _nas_state_locked():
+    ports, md, mem = nas_scan()
+    cfg = nas_cfg()
+    pool = None
+    if md:
+        pool = md_status(md)
+        pool["members"] = [{"disk": m["disk"], "state": m["state"]} for m in mem.values()]
+        pool["mounted"] = os.path.ismount(NAS_MP)
+        comp, pot = nas_capacity(md, list(mem.values()))
+        pool["capacity"] = {"now": comp * 1024, "possible": pot * 1024, "will_grow": bool(comp and pot > comp * 1.02 and pot - comp >= 1048576), "last": nas_cfg().get("grow"),
+                            "replacing": nas_cfg().get("replacing")}
+        try:
+            s = os.statvfs(NAS_MP) if pool["mounted"] else None
+            pool["total"], pool["free"] = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize) if s else (0, 0)
+        except OSError:
+            pool["total"] = pool["free"] = 0
+    pkgs = {"samba": bool(shutil.which("smbd")), "mdadm": bool(shutil.which("mdadm")), "hdparm": bool(shutil.which("hdparm"))}
+    cand = [p["dev"] for p in ports if p["selected"] and p.get("role") == "free" and not p.get("reason") and p["dev"]]
+    return {"pkgs": pkgs, "install": NAS_STATE["install"], "install_err": NAS_STATE["install_err"], "ports": ports, "pool": pool, "candidates": cand,
+            "users": list(cfg["users"]), "usage": nas_usage_view(), "shares": [dict(s) for s in cfg["shares"]], "spin": cfg["spin"], "smb": nas_samba_state() if pkgs["samba"] else "",
+            "lan": NAS_LAN, "mount": NAS_MP, "spin_fail": list(NAS_STATE.get("spin_fail", [])), "busy": ""}
 
 

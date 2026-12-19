@@ -8,14 +8,16 @@ py/einstellungen.py
 py/anmeldung.py
 py/messwerte.py
 py/strom.py
-py/stromnetz.py
+py/stromverlauf.py
 py/benutzer.py
+py/benutzer_sicherheit.py
 py/dateirechte.py
 py/dienste.py
 py/luefter.py
 py/einstellungen_sichern.py
 py/selbstupdate.py
 py/netzwerk.py
+py/fernzugriff.py
 py/spiele/grundlagen.py
 py/spiele/downloads.py
 py/spiele/dateien.py
@@ -40,6 +42,7 @@ py/firewall/firewall.py
 py/firewall/ufw.py
 py/webseiten/webseiten.py
 py/webseiten/tunnel.py
+py/webseiten/konten.py
 py/webseiten/laender.py
 py/webseiten/dateien.py
 py/webseiten/herunterladen.py
@@ -81,8 +84,10 @@ web/js/nas.js
 web/js/dienste.js
 web/js/festplatten.js
 web/js/netzwerk.js
+web/js/fernzugriff.js
 web/js/server.js
 web/js/anmeldung_rahmen.js
 web/js/webseiten_dateien.js
+web/js/webseiten_konten.js
 web/js/spiele.js
 web/ende.html

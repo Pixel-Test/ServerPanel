@@ -164,6 +164,13 @@ def web_body(s):
                 "    location ~ /\\. {", "        deny all;", "    }", "    location / {", "        try_files $uri $uri/ =404;", "        limit_except GET HEAD {", "            deny all;", "        }", "    }"]
 
 
+def web_v6_filter(text):
+    """Ohne IPv6 im System (zum Beispiel ipv6.disable=1) lehnt nginx jede Zeile „listen [::]:…“ ab: dann werden diese Zeilen weggelassen."""
+    if os.path.exists("/proc/net/if_inet6"):
+        return text
+    return "\n".join(x for x in text.split("\n") if not x.strip().startswith("listen [::]"))
+
+
 def web_build(sites, tunnel=False):
     out = ["# Von ServerPanel erzeugt. Änderungen von Hand gehen beim nächsten Speichern verloren.", "limit_req_zone $binary_remote_addr zone=sp_web:10m rate=20r/s;", "map $http_upgrade $sp_conn_upgrade {", "    default upgrade;", "    '' close;", "}", "",
            ] + ([] if os.path.exists(WEB_FRONT) else ["# Unbekannte Namen bekommen keine Antwort", "server {", "    listen 80;", "    listen [::]:80;", "    server_name _;", "    return 444;", "}", ""])
@@ -181,10 +188,10 @@ def web_build(sites, tunnel=False):
         out += ["# Tunnel: nur von diesem Server selbst erreichbar (127.0.0.1)", "server {", f"    listen 127.0.0.1:{WT_PORT} default_server;", "    server_name _;", "    return 444;", "}", ""]
         for s in sites:
             if own or ext or s.get("quick"):
-                cf = own or s.get("quick")                                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
+                cf = wk_site_cf(s["id"]) or s.get("quick")                # Cloudflare nennt die Besucher-IP anders als andere Tunnel
                 out += [f"# tunnel {s['id']}", "server {", f"    listen 127.0.0.1:{WT_PORT};", f"    server_name {' '.join(s['domains'])};", f"    access_log {WEB_LOGS}/sp-{s['id']}.access.log;", f"    error_log {WEB_LOGS}/sp-{s['id']}.error.log warn;",
                         "    set_real_ip_from 127.0.0.1;", "    real_ip_header CF-Connecting-IP;" if cf else "    real_ip_header X-Forwarded-For;"] + ([] if cf else ["    real_ip_recursive on;"]) + web_body(s) + ["}", ""]
-    return "\n".join(out) + "\n"
+    return web_v6_filter("\n".join(out) + "\n")
 
 
 def web_front_text():
@@ -194,13 +201,13 @@ def web_front_text():
     if hn and WEB_HOST_RE.match(hn):
         name = '"~^' + re.escape(hn) + r'(\.(local|lan|home|internal|localdomain|fritz\.box))?$" 1;'
     scheme = "https" if TLS_ON else "http"
-    return "\n".join([
+    return web_v6_filter("\n".join([
         "# Von ServerPanel erzeugt. Wer die Adresse des Servers ohne Port aufruft, landet bei der Anmeldung des ServerPanels.",
         "map $host $sp_start_host {", "    default 0;", "    localhost 1;", '    "~^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" 1;', '    "~^\\[[0-9a-f:.]+\\]$" 1;'] + (["    " + name] if name else []) + ["}",
         "geo $sp_start_lan {", "    default 0;", "    127.0.0.0/8 1;", "    10.0.0.0/8 1;", "    172.16.0.0/12 1;", "    192.168.0.0/16 1;", "    169.254.0.0/16 1;", "    ::1/128 1;", "    fe80::/10 1;", "    fc00::/7 1;", "}",
         'map "$sp_start_host:$sp_start_lan" $sp_start_go {', "    default 0;", '    "1:1" 1;', "}", "",
         "server {", "    listen 80 default_server;", "    listen [::]:80 default_server;", "    server_name _;", "    server_tokens off;", "    access_log off;",
-        "    if ($sp_start_go = 0) {", "        return 444;", "    }", "    location / {", f"        return 302 {scheme}://$host:{PORT}/;", "    }", "}", ""])
+        "    if ($sp_start_go = 0) {", "        return 444;", "    }", "    location / {", f"        return 302 {scheme}://$host:{PORT}/;", "    }", "}", ""]))
 
 
 def web_is_stock(path):
@@ -449,7 +456,8 @@ def web_view(s):
     return {"id": sid, "name": s["name"], "domains": s["domains"], "kind": s["kind"], "proxy_port": s.get("proxy_port") or 0, "listing": bool(s.get("listing")), "auth_user": (s.get("auth") or {}).get("user", "") if (s.get("auth") or {}).get("hash") else "",
             "https": bool(s.get("https")), "cert_end": web_cert_end(sid) if s.get("https") else 0, "https_possible": all(web_public_name(d) for d in s["domains"]), "size": size, "files": files, "urls": urls,
             "quick": {"on": bool(s.get("quick")), "active": bool(s.get("quick")) and wt_active(wt_qname(sid)), "url": wt_quick_url(sid) if s.get("quick") and wt_active(wt_qname(sid)) else ""},
-            "cf_hosts": [h_ for h_, sid_ in web_cfg()["cf"].get("hosts", {}).items() if sid_ == sid and h_ in s["domains"]],
+            "cf_hosts": [x["host"] for x in wk_hosts_of(sid) if x["kind"] == "tunnel" and x["host"] in s["domains"]],
+            "verb": [x for x in wk_hosts_of(sid) if x["host"] in s["domains"]],
             "has_prev": s["kind"] == "static" and os.path.isdir(web_pub(sid) + ".prev"),
             "has_index": os.path.exists(os.path.join(web_pub(sid), "index.html")) or os.path.exists(os.path.join(web_pub(sid), "index.htm")) if s["kind"] == "static" else True}
 
@@ -472,7 +480,8 @@ def api_web(req):
     ng = web_nginx()
     ver = ""
     if ng:
-        ver = ((run([ng, "-v"], timeout=10)[2] or run([ng, "-v"], timeout=10)[1]) or "").strip().replace("nginx version: ", "")
+        _rc, _out, _err = run([ng, "-v"], timeout=10)
+        ver = (_err or _out or "").strip().replace("nginx version: ", "")
     return {"enabled": True, "nginx": {"installed": bool(ng), "version": ver, "active": bool(ng) and web_active()}, "certbot": bool(web_certbot()), "email": c["email"], "apt": apt_ok(), "root": WEB_ROOT,
             "sites": [web_view(s) for s in sorted(c["sites"].values(), key=lambda x: x["name"].lower())], "fw": web_fw_status(), "busy": web_busy_ports(), "panel_port": PORT, "tunnel": wt_view()}
 

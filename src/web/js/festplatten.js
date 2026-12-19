@@ -25,7 +25,7 @@ function ViewDisks(root) {
     toast(r.msg, 'ok'); await load(false);
   }
   const topBtn = h('button', { class: 'btn blue', onclick: guardClick(async () => { try { toast('Ich prüfe die Platten …'); if (await load(true)) toast('Fertig.', 'ok'); } catch (e) { fail(e); } }) }, icon('check'), 'Alle jetzt prüfen');
-  root.append(head('Festplatten', 'Wie gesund sind deine Festplatten? Das ServerPanel liest ihre Gesundheitswerte (SMART) und warnt dich, bevor eine Platte kaputtgeht. Hier siehst du auch, wann sie schlafen und wer sie aufweckt, kannst Selbsttests starten und dein System auf eine neue Platte umziehen (Klonen).', topBtn), box);
+  root.append(head('Festplatten', 'Wie gesund sind deine Festplatten? Das ServerPanel liest die Gesundheitswerte (SMART) und warnt dich früh.', topBtn), box);
   const facts = d => {
     const f = d.facts || {}, o = [];
     if (f.temp != null) o.push(['Temperatur', f.temp + ' °C']);
@@ -213,7 +213,7 @@ function ViewDisks(root) {
         h('div', { class: 'hint' }, 'Orange = nachweislich Zugriff auf diese Platte, grau = nur gleichzeitig aktiv (nicht sicher, auf welcher Platte). Für eine sichere Antwort nimm die Messung oben.'),
         ...wakes.map(w => h('div', { class: 'wrow' }, h('span', { class: 'nm' }, tfmt(w.t)), h('span', { class: 'hint' }, 'nach ' + fmtDur(w.idle) + ' Ruhe'),
           h('span', { class: 'chips' }, ...(w.procs.length ? w.procs.map(p => chip(shortName(p), p.on ? 'warn' : '', longName(p))) : [h('span', { class: 'hint' }, 'nicht erkannt (zu kurz)')]))))));
-    } else kids.push(h('div', { class: 'hint' }, 'Aufwecker: Bisher wurde die Platte nach einer Ruhepause noch nicht angefasst. Wird sie aufgeweckt, steht hier, wer es war.'));
+    } else kids.push(h('div', { class: 'hint' }, 'Aufwecker: noch keiner erfasst. Wird die Platte aufgeweckt, steht hier, wer es war.'));
     return h('div', { class: 'stack', style: 'gap:10px;margin-top:12px' }, ...kids);
   };  function card(d) {
     const f = facts(d), testing = !!(d.test && d.test.running);
@@ -221,7 +221,7 @@ function ViewDisks(root) {
       h('div', { class: 'pt' }, d.model || d.dev, d.system ? h('span', { class: 'chip info' }, 'System-Platte') : null, d.backup ? h('span', { class: 'chip' }, 'Backup-Platte') : null, d.clone ? h('span', { class: 'chip ' + (d.clone.ok ? 'ok' : 'warn') }, 'Klon') : null, d.cloned_to ? h('span', { class: 'chip' }, 'Original') : null, h('span', { class: 'hint', style: 'font-weight:500' }, d.dev + (d.type ? ' · ' + d.type : '') + (d.size ? ' · ' + fmtB(d.size) : '')),
         h('span', { class: 'r' }, h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %')))),
       healthBar(d.score, d.status),
-      h('div', { class: 'stack', style: 'gap:6px;margin:12px 0' }, ...d.reasons.map(([lv, t]) => h('div', { class: lv === 'bad' || lv === 'warn' ? 'nm' : 'hint' }, (SYM[lv] || '') + t))),
+      h('div', { class: 'stack', style: 'gap:6px;margin:12px 0' }, ...d.reasons.filter(([lv, t]) => !(!d.checked && /^Noch nicht geprüft/.test(t))).map(([lv, t]) => h('div', { class: lv === 'bad' || lv === 'warn' ? 'nm' : 'hint' }, (SYM[lv] || '') + t))),
       f.length ? h('div', { class: 'kvg' }, ...f.map(([k, v]) => h('div', { class: 'kvi' }, h('span', null, k), h('b', null, v)))) : null,
       d.clone ? h('div', { class: 'notice ' + (d.clone.ok ? 'ok' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Das ist die geklonte Platte. '),
         'Am ' + fmtShort(d.clone.time) + ' aus ' + ((d.clone.source && d.clone.source.model) || 'deiner alten Platte') + ' kopiert. '
@@ -232,14 +232,16 @@ function ViewDisks(root) {
       d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue', onclick: () => openClone() }, 'Auf neue Platte klonen …'))) : null,
       testBox(d),
-      hddBox(d),
-      h('div', { class: 'row wrap', style: 'margin-top:14px;gap:8px' },
-        act('Jetzt prüfen', 'grey', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
-        d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null,
+      h('div', { class: 'row wrap', style: 'margin-top:12px;gap:8px' },
+        act('Jetzt prüfen', 'blue', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
         d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
-        testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
-        testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
-        h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')));
+        h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')),
+      fold('disk-' + d.dev, 'Mehr: Selbsttests, Schlaf und Zugriffe' + (d.hdd ? (d.hdd.minutes ? ' · Schlaf nach ' + d.hdd.minutes + ' Min' : ' · schläft nie von selbst') : ''),
+        h('div', { class: 'row wrap', style: 'gap:8px' },
+          testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
+          testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
+          d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null),
+        hddBox(d)));
   }
   function draw() {
     if (!data) return;
@@ -252,22 +254,20 @@ function ViewDisks(root) {
     out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Wann werden die Platten geprüft?'),
       h('div', { class: 'row wrap', style: 'gap:12px' }, modeSel, pl.time ? h('span', { class: 'row', style: 'gap:8px' }, h('span', { class: 'hint' }, 'um'), timeIn, h('span', { class: 'hint' }, 'Uhr')) : null),
       h('p', { class: 'hint', style: 'margin-top:10px' }, pl.time
-        ? 'Zu dieser Uhrzeit prüft das ServerPanel alle Platten (jeden Tag, im Öko-Modus nur jeden 4. Tag). Eine schlafende Platte wird dafür nicht geweckt, sie wird erst geprüft, wenn sie sowieso wach ist, zum Beispiel nach einem Backup. Nur wenn sie ' + nf(pl.wake_days, 0) + ' Tage lang nie wach war, weckt das ServerPanel sie einmal.'
-        : 'Das ServerPanel entscheidet selbst: Es prüft, wenn eine Platte sowieso wach ist (zum Beispiel nach einem Backup), und weckt schlafende Platten nur ganz selten. Das spart Strom und schont die Platten.')));
+        ? 'Zu dieser Uhrzeit werden alle Platten geprüft (im Öko-Modus nur jeden 4. Tag). Schlafende Platten werden nicht geweckt, außer sie waren ' + nf(pl.wake_days, 0) + ' Tage nie wach.'
+        : 'Das ServerPanel prüft, wenn eine Platte sowieso wach ist, und weckt schlafende Platten nur selten. Das spart Strom und schont die Platten.')));
     if (!data.disks.length) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')));
     data.disks.forEach(d => out.push(card(d)));
     const cl = data.clone || {};
     out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Umzug auf eine neue Platte (Klonen)'),
       cl.running ? h('div', { class: 'notice info', style: 'margin-bottom:12px' }, h('b', null, (cl.dry ? 'Testlauf' : 'Klonen') + ' auf ' + cl.target + ' läuft: ' + cl.pct + ' %. '), h('button', { class: 'btn sm blue', onclick: () => openClone() }, 'Fortschritt anzeigen')) : null,
-      h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Wird deine System-Platte alt oder schlecht, kannst du dein ganzes Linux hier auf eine andere Platte kopieren, so ähnlich wie mit Clonezilla, nur bei laufendem Server. Danach ziehst du die alte Platte ab und startest von der neuen. Mit dem Testlauf siehst du vorher, was passieren würde, ohne etwas zu verändern.'),
+      h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Wird deine System-Platte alt oder schlecht, kopierst du dein ganzes Linux bei laufendem Server auf eine andere Platte. Der Testlauf zeigt vorher, was passieren würde.'),
       h('div', { class: 'row wrap', style: 'gap:8px' }, h('button', { class: 'btn grey', onclick: () => openClone() }, 'System klonen …'), h('button', { class: 'btn grey', onclick: () => openRepair().catch(fail) }, 'Neue Platte automatisch reparieren'), h('button', { class: 'btn grey', onclick: () => openCloneHelp('') }, 'Hilfe: Die neue Platte startet nicht'))));
     out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'So bewertet das ServerPanel'),
       h('div', { class: 'stack', style: 'gap:6px' },
-        h('div', { class: 'hint' }, '✓ Gut (90 bis 100 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen, zum Beispiel ersetzte Sektoren oder eine stark abgenutzte SSD. Halte ein aktuelles Backup bereit.'),
-        h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler, die sich meist verschlimmern. Sichere deine Daten und tausche sie bald aus.'),
-        h('div', { class: 'hint' }, (data.plan.time ? 'Das ServerPanel prüft zur festen Uhrzeit im Hintergrund' + (data.plan.eco ? ' (im Öko-Modus nur jeden 4. Tag)' : '') + ' und merkt sich die Werte, damit es sieht, ob es schlechter wird.'
-          : 'Das ServerPanel prüft ganz von allein im Hintergrund, etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden' + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + ', und merkt sich die Werte, damit es sieht, ob es schlechter wird. Eine schlafende Platte wird dafür nicht geweckt: Sie wird geprüft, sobald sie sowieso wach ist, zum Beispiel nach einem Backup. Nur wenn sie ' + nf(data.plan.wake_days, 0) + ' Tage lang nicht wach war, weckt das ServerPanel sie einmal.')
-          + ' Eine Wertung ist keine Garantie: Platten können auch ohne Vorwarnung ausfallen. Backups bleiben wichtig.'))));
+        h('div', { class: 'hint' }, '✓ Gut (ab 90 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen. Halte ein aktuelles Backup bereit.'),
+        h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler. Sichere deine Daten und tausche sie bald aus.'),
+        h('div', { class: 'hint' }, 'Geprüft wird ' + (data.plan.time ? 'zur festen Uhrzeit' : 'etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden') + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + '. Eine Wertung ist keine Garantie, Backups bleiben wichtig.'))));
     box.replaceChildren(...out);
   }
   load(false).catch(fail);

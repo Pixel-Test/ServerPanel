@@ -53,7 +53,7 @@
   .sfold>summary .pt{flex:1 1 0;min-width:0}
   .sfold>summary::after{order:1}
   .sfold>summary .fsum{order:2;flex:0 0 100%;margin:0;text-align:left}
-  input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],select,textarea{font-size:16px}
+  input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=date],select,textarea{font-size:16px}
   dialog{width:100%;max-width:100%;margin:auto 0 0;border-radius:24px 24px 0 0;max-height:92vh;max-height:92dvh}
   dialog .db{padding:16px;max-height:calc(92vh - 150px);max-height:calc(92dvh - 150px)}
   dialog .dh{padding:15px 16px}

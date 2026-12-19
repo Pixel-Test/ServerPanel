@@ -87,16 +87,34 @@ def _nas_need_tools():
 
 
 def _nas_fstab(uid):
+    """Trägt den NAS-Speicher in /etc/fstab ein. Steht dort schon eine Zeile für den NAS-Ordner (altes NAS), wird sie auskommentiert und durch die neue ersetzt."""
     line = f"UUID={uid} {NAS_MP} ext4 defaults,noatime,nofail,x-systemd.device-timeout=15s 0 2\n"
     cur = _read("/etc/fstab")
-    if NAS_MP in [l.split()[1] for l in cur.splitlines() if len(l.split()) > 1 and not l.lstrip().startswith("#")]:
-        return
+    keep = []
+    for l in cur.splitlines():
+        f = l.split()
+        if len(f) > 1 and not l.lstrip().startswith("#") and f[1] == NAS_MP:
+            if f[0] == "UUID=" + uid:
+                return                                                     # schon richtig eingetragen
+            keep.append("# vom ServerPanel ersetzt (altes NAS): " + l)
+        else:
+            keep.append(l)
     try:
         shutil.copy2("/etc/fstab", "/etc/fstab.serverpanel-bak")
     except OSError:
         pass
-    with open("/etc/fstab", "a") as f:
-        f.write(("" if cur.endswith("\n") or not cur else "\n") + "# vom ServerPanel eingerichteter NAS-Speicher\n" + line)
+    txt = "\n".join(keep) + ("\n" if keep else "")
+    txt += "# vom ServerPanel eingerichteter NAS-Speicher\n" + line
+    tmp = "/etc/fstab.serverpanel-neu"
+    with open(tmp, "w") as f:
+        f.write(txt)
+    try:
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, "/etc/fstab")
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise ApiError("Die Datei /etc/fstab konnte nicht geschrieben werden.")
     run(["systemctl", "daemon-reload"], timeout=30)
 
 
@@ -137,62 +155,99 @@ def api_nas_create(req):
     _nas_need_tools()
     if not run_lock.acquire(blocking=False):
         raise ApiError("Es läuft gerade ein Backup oder eine Wiederherstellung. Bitte später noch einmal.")
+    made = {"parts": [], "md": ""}
     try:
         with NAS_LOCK:
             if nas_cfg()["uuid"] and nas_md():
                 raise ApiError("Es gibt schon einen NAS-Speicher.")
             if os.path.ismount(NAS_MP):
                 raise ApiError(f"{NAS_MP} ist schon belegt.")
+            if os.path.isdir(NAS_MP) and os.listdir(NAS_MP):
+                raise ApiError(f"Der Ordner {NAS_MP} ist nicht leer. Seine Dateien würden unter dem neuen NAS-Speicher verschwinden. Bitte räume ihn zuerst auf.")
             ports, _, _ = nas_scan()
             for d in devs:
                 _nas_check_disk(d, ports, d if d in confirm else "")
-            parts = []
-            for d in devs:
-                blog(f"NAS: Platte {d} wird vorbereitet …")
-                parts.append(_nas_prepare_disk(d, "nas"))
-            n = 2 if level == "raid1" else len(parts)
-            cmd = ["mdadm", "--create", "/dev/md/serverpanel-nas", "--run", "--metadata=1.2", "--level=" + level[4:], f"--raid-devices={n}", "--bitmap=internal", "--name=nas"] + parts + (["missing"] if len(parts) < n else [])
-            rc, out, err = run(cmd, timeout=120)
-            if rc != 0:
-                raise ApiError("Der Verbund konnte nicht angelegt werden: " + (err or out).strip()[-150:])
-            md = _nas_find_md(parts[0])
-            if not md:
-                raise ApiError("Der Verbund ist nicht aufgetaucht. Bitte starte den Server neu und versuche es noch einmal.")
-            uid = (re.search(r"MD_UUID=(\S+)", run(["mdadm", "--detail", "--export", "/dev/" + md], timeout=15)[1]) or [None, ""])[1].replace(":", "").lower()
-            if not uid:
-                raise ApiError("Die Kennung des Verbunds konnte nicht gelesen werden.")
-            rc, out, err = run(["mkfs.ext4", "-F", "-q", "-m", "1", "-L", "nas", "/dev/" + md], timeout=3600)
-            if rc != 0:
-                raise ApiError("Formatieren hat nicht geklappt: " + (err or out).strip()[-150:])
-            os.makedirs(NAS_MP, exist_ok=True)
-            run(["chattr", "+i", NAS_MP], timeout=10)                 # solange nichts eingebunden ist, kann niemand versehentlich auf die System-Platte schreiben
-            rc, out, err = run(["mount", "-o", "noatime", "/dev/" + md, NAS_MP], timeout=60)
-            if rc != 0:
-                raise ApiError("Einbinden hat nicht geklappt: " + (err or out).strip()[-150:])
-            os.chmod(NAS_MP, 0o755)
-            fsu = run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + md], timeout=20)[1].strip()
-            if not fsu:
-                raise ApiError("Die Kennung des Dateisystems konnte nicht gelesen werden. Das NAS ist eingebunden, aber startet nach einem Neustart nicht von selbst.")
-            _nas_fstab(fsu)
-            _nas_mdconf(md)
-            cfg = nas_cfg()
-            with cfg_lock:
-                cfg["uuid"] = uid
-                save_config()
-            nas_spin_apply({_disk_of_blk(os.path.basename(p)) for p in parts})
+            NAS_STATE["busy"] = "Der NAS-Speicher wird gerade eingerichtet. Das kann bei großen Platten lange dauern."
             try:
-                updatedb_protect(True, NAS_MP)
-            except Exception:
-                pass
-            nas_ensure_private()
-            try:
-                nas_write_samba()
-            except ApiError:
-                pass
+                md = _nas_create_locked(devs, level, made)
+            except BaseException:
+                _nas_create_undo(made)                               # halb fertigen Verbund wieder abbauen, damit man es noch einmal versuchen kann
+                raise
+            finally:
+                NAS_STATE["busy"] = ""
     finally:
         run_lock.release()
     audit(req.user, f"NAS-Speicher eingerichtet auf {', '.join(devs)} ({'RAID 5' if level == 'raid5' else 'gespiegelt' if len(devs) == 2 else 'eine Platte, Spiegel später möglich'})")
     return {"ok": True, "md": md}
+
+
+def _nas_create_undo(made):
+    """Nach einem Fehler beim Einrichten: Einbindung lösen, Verbund stoppen und seine Kennung von den neuen Partitionen löschen. Die Platten sind dann wieder frei (und leer)."""
+    try:
+        if os.path.ismount(NAS_MP):
+            run(["umount", NAS_MP], timeout=60)
+        if made.get("md"):
+            run(["mdadm", "--stop", "/dev/" + made["md"]], timeout=60)
+        for part in made.get("parts", []):
+            run(["mdadm", "--zero-superblock", "--force", part], timeout=30)
+        with cfg_lock:
+            if nas_cfg().get("uuid") and not nas_md():
+                nas_cfg()["uuid"] = ""
+                nas_cfg()["single"] = False
+                save_config()
+    except Exception:
+        pass
+
+
+def _nas_create_locked(devs, level, made):
+    parts = []
+    for d in devs:
+        blog(f"NAS: Platte {d} wird vorbereitet …")
+        parts.append(_nas_prepare_disk(d, "nas"))
+    made["parts"] = parts
+    n = 2 if level == "raid1" else len(parts)
+    cmd = ["mdadm", "--create", "/dev/md/serverpanel-nas", "--run", "--metadata=1.2", "--level=" + level[4:], f"--raid-devices={n}", "--bitmap=internal", "--name=nas"] + parts + (["missing"] if len(parts) < n else [])
+    rc, out, err = run(cmd, timeout=120)
+    if rc != 0:
+        raise ApiError("Der Verbund konnte nicht angelegt werden: " + (err or out).strip()[-150:])
+    md = _nas_find_md(parts[0])
+    made["md"] = md
+    if not md:
+        raise ApiError("Der Verbund ist nicht aufgetaucht. Bitte starte den Server neu und versuche es noch einmal.")
+    uid = (re.search(r"MD_UUID=(\S+)", run(["mdadm", "--detail", "--export", "/dev/" + md], timeout=15)[1]) or [None, ""])[1].replace(":", "").lower()
+    if not uid:
+        raise ApiError("Die Kennung des Verbunds konnte nicht gelesen werden.")
+    rc, out, err = run(["mkfs.ext4", "-F", "-q", "-m", "1", "-L", "nas", "/dev/" + md], timeout=3600)
+    if rc != 0:
+        raise ApiError("Formatieren hat nicht geklappt: " + (err or out).strip()[-150:])
+    os.makedirs(NAS_MP, exist_ok=True)
+    run(["chattr", "+i", NAS_MP], timeout=10)                 # solange nichts eingebunden ist, kann niemand versehentlich auf die System-Platte schreiben
+    rc, out, err = run(["mount", "-o", "noatime", "/dev/" + md, NAS_MP], timeout=60)
+    if rc != 0:
+        raise ApiError("Einbinden hat nicht geklappt: " + (err or out).strip()[-150:])
+    os.chmod(NAS_MP, 0o755)
+    fsu = run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + md], timeout=20)[1].strip()
+    if not fsu:
+        raise ApiError("Die Kennung des Dateisystems konnte nicht gelesen werden. Bitte versuche es noch einmal.")
+    _nas_fstab(fsu)
+    cfg = nas_cfg()
+    with cfg_lock:
+        cfg["uuid"] = uid
+        cfg["single"] = level == "raid1" and len(parts) == 1
+        save_config()
+    made["parts"], made["md"] = [], ""                        # ab hier ist alles eingerichtet: nichts mehr abbauen
+    _nas_mdconf(md)
+    nas_spin_apply({_disk_of_blk(os.path.basename(p)) for p in parts})
+    try:
+        updatedb_protect(True, NAS_MP)
+    except Exception:
+        pass
+    nas_ensure_private()
+    try:
+        nas_write_samba()
+    except ApiError:
+        pass
+    return md
 
 
 def api_nas_add(req):
@@ -223,12 +278,19 @@ def api_nas_add(req):
             if comp and (e["size"] // 1024) < comp:
                 raise ApiError(f"Die neue Platte ({fmtsize(e['size'])}) ist kleiner als die Plattenhälfte im Verbund. Bitte nimm eine gleich große oder größere.")
             blog(f"NAS: Platte {dev} wird hinzugefügt …")
-            part = _nas_prepare_disk(dev, "nas")
+            NAS_STATE["busy"] = "Eine Platte wird gerade hinzugefügt."
+            try:
+                part = _nas_prepare_disk(dev, "nas")
+            finally:
+                NAS_STATE["busy"] = ""
             run(["mdadm", "--manage", "/dev/" + md, "--remove", "failed"], timeout=30)
             run(["mdadm", "--manage", "/dev/" + md, "--remove", "detached"], timeout=30)
             rc, out, err = run(["mdadm", "--manage", "/dev/" + md, "--add", part], timeout=60)
             if rc != 0:
                 raise ApiError("Die Platte konnte nicht hinzugefügt werden: " + (err or out).strip()[-150:])
+            with cfg_lock:
+                nas_cfg()["single"] = False                          # ab jetzt zählt der Verbund als Spiegel und meldet Ausfälle
+                save_config()
             nas_spin_apply([dev])
             _nas_mdconf(md)
     finally:
@@ -297,6 +359,8 @@ def nas_watcher():
             if not nas_cfg()["uuid"]:
                 continue
             st, al = nas_state(), NAS_STATE["alerts"]
+            if st.get("busy"):
+                continue                                             # gerade wird eingerichtet oder vergrößert
             pool = st["pool"]
             if not pool:
                 if "gone" not in al:
@@ -311,7 +375,8 @@ def nas_watcher():
             if (time.time() - NAS_USAGE["t"] > 12 * 3600 and pool["mounted"] and not NAS_USAGE["scanning"]
                     and not any(p.get("asleep") for p in st["ports"] if p.get("role") == "member")):         # nur auffrischen, wenn die Platten sowieso laufen (sonst würden wir sie wecken)
                 threading.Thread(target=nas_usage_scan, daemon=True).start()
-            deg = pool["degraded"] > 0 or any(m["state"] == "defekt" for m in pool["members"])
+            single = nas_cfg().get("single") and pool["level"] == "raid1" and not any(m["state"] == "defekt" for m in pool["members"])
+            deg = (pool["degraded"] > 0 and not single) or any(m["state"] == "defekt" for m in pool["members"])
             if deg and "deg" not in al:
                 al["deg"] = 1
                 notify("disk", "🔴 NAS: Eine Platte im Verbund fehlt oder ist defekt. Die Daten sind noch da, aber nicht mehr gesichert. Stecke eine neue Platte an einen NAS-Anschluss und bestätige sie auf der Seite NAS.", key="nas-deg", min_gap=3600)

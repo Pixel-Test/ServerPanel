@@ -3,7 +3,21 @@
 function ViewNas(root) {
   let st = null, busy = false, working = false;
   const body = h('div', { class: 'stack' });
-  root.append(head('NAS', 'Dein Netzwerk-Speicher. Wähle die SATA-Anschlüsse für die NAS-Platten, lege Benutzer und Freigaben an. Wenn niemand zugreift, gehen die Platten schlafen.'), body);
+  const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
+  function openHelp() {
+    const d = dialog('Anleitung: NAS einrichten', h('div', { class: 'stack' },
+      h('ol', { style: 'padding-left:20px;margin:0' },
+        li(h('b', null, '1. Anschlüsse: '), 'Schalte die Anschlüsse ein, an denen deine NAS-Platten hängen. Die System- und Backup-Platte sind gesperrt.'),
+        li(h('b', null, '2. Speicher: '), 'Wähle die Platten und „Einrichten“. Eine Platte geht auch, dann hast du noch keinen Ausfallschutz. Eine zweite kannst du später dazustecken, dann wird gespiegelt. Zum Bestätigen musst du bei Platten mit Daten deren Namen eintippen. Alles darauf wird gelöscht.'),
+        li(h('b', null, '3. Benutzer: '), 'Lege für jede Person einen NAS-Benutzer an. Er bekommt einen privaten Ordner, den nur er sieht, und kann sich nicht am Server anmelden.'),
+        li(h('b', null, '4. Freigaben: '), 'Eine Freigabe ist ein Ordner im Netzwerk. Bestimme pro Benutzer: kein Zugriff, nur lesen oder lesen + schreiben.'),
+        li(h('b', null, 'Verbinden: '), 'Windows: im Explorer \\\\' + ip + '\\Freigabe eingeben. Mac: Finder, „Mit Server verbinden“, smb://' + ip + '/Freigabe. Handy: eine SMB-App.'),
+        li(h('b', null, 'Platte kaputt oder tauschen: '), 'Neue Platte anstecken und unten „Als Ersatz“ oder „Als Reserve“ wählen. Das NAS bleibt dabei nutzbar.')),
+      h('div', { class: 'notice warn' }, 'Das NAS ist nur im Heimnetz erreichbar. Leite den Port 445 niemals im Router weiter. Ein Spiegel ersetzt kein Backup: Löschst du eine Datei, ist sie auf beiden Platten weg.')),
+      [h('button', { class: 'btn go', onclick: () => d.close() }, 'Verstanden')]);
+  }
+  const helpBtn = h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => openHelp() }, '!');
+  root.append(head('NAS', 'Dein Netzwerk-Speicher: Platten wählen, Benutzer und Freigaben anlegen. Ohne Zugriff gehen die Platten schlafen.', helpBtn), body);
   const ip = location.hostname;
   const MIN = [[1, '1 Minute'], [2, '2 Minuten'], [5, '5 Minuten'], [10, '10 Minuten'], [30, '30 Minuten'], [60, '1 Stunde'], [0, 'nie (immer an)']];
   const pNum = id => { const x = st && st.ports.find(q => q.port === id); return x && x.label ? x.label : id; };
@@ -58,7 +72,8 @@ function ViewNas(root) {
         chip, r);
     });
     return h('div', { class: 'plate' }, h('div', { class: 'pt' }, '1. Anschlüsse fürs NAS'),
-      h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'Schalte die Anschlüsse ein, an denen NAS-Platten hängen oder hängen sollen. SATA, USB und Thunderbolt gehen. USB- und Thunderbolt-Anschlüsse erscheinen hier, sobald eine Platte angesteckt ist: Erst anstecken, dann einschalten. Die System-Platte und die Backup-Platte lassen sich nicht auswählen. Die SATA-Nummer kann vom Aufdruck auf dem Mainboard abweichen, darum siehst du bei jedem Anschluss, welche Platte dran hängt.'),
+      h('p', { class: 'hint', style: 'margin-bottom:6px' }, 'Schalte die Anschlüsse ein, an denen NAS-Platten hängen sollen.'),
+      h('details', { class: 'fold', style: 'margin-bottom:10px' }, h('summary', null, 'Mehr dazu'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'SATA, USB und Thunderbolt gehen. USB- und Thunderbolt-Anschlüsse erscheinen erst, wenn eine Platte angesteckt ist: erst anstecken, dann einschalten. Die System- und die Backup-Platte lassen sich nicht auswählen. Die SATA-Nummer kann vom Aufdruck auf dem Mainboard abweichen, darum siehst du bei jedem Anschluss, welche Platte dran hängt.')),
       rows.length ? h('div', null, ...rows) : h('div', { class: 'empty' }, h('b', null, 'Keine Anschlüsse gefunden'), 'Stecke eine Platte an (SATA, USB oder Thunderbolt), dann erscheint ihr Anschluss hier.'));
   }
 
@@ -73,7 +88,7 @@ function ViewNas(root) {
       const info = h('p', { class: 'hint' });
       const showInfo = () => { info.textContent = level === 'raid1'
         ? 'Spiegel (RAID 1): Mit einer Platte hast du noch keinen Ausfallschutz, kannst aber später jederzeit eine zweite dazustecken. Mit zwei Platten wird sofort gespiegelt, eine darf ausfallen. Nutzbar ist die Größe einer Platte.'
-        : 'RAID 5: Du brauchst jetzt drei bis sechs Platten, eine darf ausfallen. Nutzbar ist der Platz aller Platten außer einer. Nachträglich Platten hinzufügen geht bei RAID 5 nicht. Platten verschiedener Größe: Es zählt nur die kleinste. Der Aufbau dauert bei großen Platten viele Stunden. Bei Stromausfall während des Schreibens ist ein Verlust einzelner Dateien möglich, ein kleines Notstromgerät (USV) hilft.'; };
+        : 'RAID 5: Drei bis sechs Platten, eine darf ausfallen. Nutzbar ist der Platz aller Platten außer einer, bei verschiedenen Größen zählt die kleinste. Platten nachträglich hinzufügen geht nicht. Der Aufbau dauert viele Stunden. Bei Stromausfall sind einzelne Dateien in Gefahr, eine USV hilft.'; };
       const lv = h('select', { 'aria-label': 'RAID-Art', onchange: e => { level = e.target.value; showInfo(); } }, h('option', { value: 'raid1' }, 'Spiegel (RAID 1), eine bis zwei Platten'), h('option', { value: 'raid5' }, 'RAID 5, drei bis sechs Platten'));
       showInfo();
       return h('div', { class: 'plate' }, t, h('div', { class: 'stack' }, h('label', { class: 'field' }, h('span', null, 'Art'), lv), info,
@@ -113,7 +128,7 @@ function ViewNas(root) {
     if (cp.will_grow) capNodes.push(h('div', { class: 'notice ok' }, h('b', null, 'Größere Platten erkannt: '), 'Der Speicher wächst gleich von selbst, pro Platte von ' + fmtB(cp.now) + ' auf ' + fmtB(cp.possible) + '. Währenddessen kannst du das NAS ganz normal benutzen.'));
     if (cp.last && cp.last.ok && cp.last.t > Date.now() / 1000 - 7 * 86400) capNodes.push(h('div', { class: 'hint' }, 'Zuletzt gewachsen ' + ago(cp.last.t) + ': pro Platte von ' + fmtB(cp.last.from) + ' auf ' + fmtB(cp.last.to) + '.'));
     if (cp.last && cp.last.ok === false) capNodes.push(h('div', { class: 'notice warn' }, h('b', null, 'Das automatische Vergrößern hat nicht geklappt: '), cp.last.msg));
-    const memHint = h('div', { class: 'hint' }, 'Platten tauschen: Neue (größere) Platte an einen NAS-Anschluss stecken, unten als Reserve übernehmen, dann bei der alten Platte auf „Ersetzen“ klicken. Sind am Ende alle Platten größer, wächst der Speicher automatisch. Bei einem Spiegel mit einer Platte: neue Platte als Ersatz übernehmen, abwarten, dann die alte „Herausnehmen“.');
+    const memHint = h('details', { class: 'fold' }, h('summary', null, 'Platten tauschen oder vergrößern'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'Neue (größere) Platte an einen NAS-Anschluss stecken, unten als Reserve übernehmen, dann bei der alten Platte auf „Ersetzen“ klicken. Sind am Ende alle Platten größer, wächst der Speicher automatisch. Bei einem Spiegel mit einer Platte: neue Platte als Ersatz übernehmen, abwarten, dann die alte „Herausnehmen“.'));
     const spinFail = (st.spin_fail || []).length ? h('div', { class: 'notice warn' }, h('b', null, 'Ruhemodus klappt nicht bei ' + st.spin_fail.join(', ') + '. '), 'Das ist bei USB-Gehäusen häufig: Sie reichen den Befehl nicht an die Platte weiter. Die Platte läuft dann durch. Ein anderes Gehäuse oder SATA hilft.') : null;
     const sel = h('select', { 'aria-label': 'Schlafen nach', onchange: async e => { try { await api('/api/nas/spin', { minutes: +e.target.value }); toast('Gespeichert.', 'ok'); } catch (er) { fail(er); load(); } } }, ...MIN.map(([v, l]) => h('option', { value: v, selected: v === st.spin }, l)));
     return h('div', { class: 'plate' }, t, h('div', { class: 'stack' },
@@ -124,7 +139,7 @@ function ViewNas(root) {
       cand.length ? h('div', null, ...cand) : null,
       spinFail,
       h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('div', { class: 'nm' }, 'Platten schlafen legen'), h('div', { class: 'hint' }, 'Nach so langer Zeit ohne Zugriff gehen die NAS-Platten aus. Beim nächsten Zugriff laufen sie in ein paar Sekunden wieder an.')), sel),
-      h('div', { class: 'hint' }, 'Gut zu wissen: Linux prüft einen Spiegel einmal im Monat komplett. Dann laufen die Platten einige Stunden. Das ist gewollt, es findet versteckte Fehler früh.')));
+      h('details', { class: 'fold' }, h('summary', null, 'Gut zu wissen'), h('p', { class: 'hint', style: 'margin-top:6px' }, 'Linux prüft einen Spiegel einmal im Monat komplett. Dann laufen die Platten einige Stunden. Das ist gewollt, es findet versteckte Fehler früh.'))));
   }
 
   const usageOf = u => (st.usage && st.usage.users || []).find(x => x.name === u);
@@ -161,7 +176,7 @@ function ViewNas(root) {
       h('button', { class: 'btn grey sm', 'aria-label': s.name + ' entfernen', onclick: async () => { if (await confirmBox('Freigabe entfernen?', '„' + s.name + '“ ist danach im Netzwerk nicht mehr sichtbar. Die Dateien bleiben auf dem NAS liegen.', 'Entfernen')) act('/api/nas/shares/delete', { name: s.name }, 'Freigabe entfernt.'); } }, icon('x'))));
     return h('div', { class: 'plate' }, h('div', { class: 'pt' }, '4. Freigaben (Ordner im Netzwerk)', h('span', { class: 'r' }, h('button', { class: 'btn blue sm', disabled: !ready, onclick: () => shareDialog(null) }, icon('plus'), 'Neue Freigabe'))),
       rows.length ? h('div', null, ...rows) : h('div', { class: 'hint' }, ready ? 'Noch keine Freigaben. Eine Freigabe ist ein Ordner, den du ausgewählten Benutzern im Netzwerk zeigst.' : 'Dafür brauchst du erst den Speicher und mindestens einen NAS-Benutzer.'),
-      h('div', { class: 'hint', style: 'margin-top:10px' }, 'Sicherheit: Das NAS ist nur in deinem Heimnetz erreichbar (nicht aus dem Internet), nur mit Benutzername und Passwort, die Verbindung wird verschlüsselt, wenn dein Gerät das kann. Leite den Port 445 niemals im Router weiter.'));
+      h('div', { class: 'hint', style: 'margin-top:10px' }, 'Nur im Heimnetz, nur mit Passwort. Leite den Port 445 niemals im Router weiter.'));
   }
   function shareDialog(s) {
     const name = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'zum Beispiel familie', value: s ? s.name : '', disabled: !!s });
@@ -174,14 +189,21 @@ function ViewNas(root) {
       h('div', { class: 'nm' }, 'Wer darf was?'), h('div', { class: 'whogrid' }, ...sels.flatMap(([u, sel]) => [h('span', null, u), sel]))),
       [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn blue', onclick: guardClick(async () => {
         const rw = sels.filter(([, x]) => x.value === 'rw').map(([u]) => u), ro = sels.filter(([, x]) => x.value === 'ro').map(([u]) => u);
-        if (await act('/api/nas/shares/save', { name: name.value.trim(), rw, ro }, 'Gespeichert.')) d.close();
+        const nm = name.value.trim();
+        try { await api('/api/nas/shares/save', { name: nm, rw, ro }); toast('Gespeichert.', 'ok'); d.close(); await load(); return; }
+        catch (e) {
+          if (e.status !== 409) { fail(e); return; }
+          if (!await confirmBox('Vorhandenen Ordner freigeben?', e.message, 'Freigeben', 'blue')) return;
+        }
+        if (await act('/api/nas/shares/save', { name: nm, rw, ro, adopt: true }, 'Gespeichert.')) d.close();
       }) }, 'Speichern')]);
     if (!s) name.focus();
   }
 
   function draw() {
     const smb = st.smb;
-    body.replaceChildren(...[installPlate(), portsPlate(), poolPlate(), usersPlate(), sharesPlate(),
+    if (st.busy && !st.pkgs) { body.replaceChildren(h('div', { class: 'notice info' }, h('b', null, 'Bitte warten. '), st.busy)); return; }
+    body.replaceChildren(...[st.busy ? h('div', { class: 'notice info' }, h('b', null, 'Bitte warten. '), st.busy + ' Die Anzeige unten ist der Stand von vorhin.') : null, installPlate(), portsPlate(), poolPlate(), usersPlate(), sharesPlate(),
       st.pkgs.samba && st.pool ? h('div', { class: 'hint' }, 'Samba (Netzwerk-Freigabe): ' + (smb === 'active' ? 'läuft' : 'läuft nicht (' + (smb || 'unbekannt') + ')')) : null].filter(Boolean));
   }
   async function load() {
