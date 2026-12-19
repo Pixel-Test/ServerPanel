@@ -40,7 +40,6 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 - 📦 **Nur eine Datei.** Nur Python 3, keine Datenbank, kein Docker, keine Pakete vorab.
 - 🔑 **Normales Linux-Login.** Anmelden mit deinem Server-Benutzer, kein zweites Passwort.
 - 📱 **Handy und PC.** Die Oberfläche passt sich an, hell oder dunkel.
-- 🧘 **Ruhige Anzeige.** Werte aktualisieren sich, ohne dass die Seite flackert.
 
 ## Was es kann
 
