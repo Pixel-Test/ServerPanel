@@ -8,6 +8,7 @@
 !src/
 !src/**
 !bauen.py
+!release.py
 !screenshots/*.jpg
 !versionen/
 versionen/*
