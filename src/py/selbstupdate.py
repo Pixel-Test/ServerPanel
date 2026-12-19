@@ -1,8 +1,8 @@
 # Datei: py/selbstupdate.py
-# Selbst-Update: holt die neueste Version (GitHub-Release mit SHA-256-Prüfsumme, Rückfall Google Drive), prüft sie
+# Selbst-Update: holt die neueste Version (GitHub-Release mit SHA-256-Prüfsumme), prüft sie
 # (Selbsttest) und startet sich damit neu.
 
-# ================================================================ SELBST-UPDATE (neue Version von GitHub-Release oder Google Drive holen)
+# ================================================================ SELBST-UPDATE (neue Version von der GitHub-Release holen)
 SU_DIR = os.path.join(DATA, "update")
 SU_VERS = os.path.join(DATA, "versions")
 SU_LOG = os.path.join(DATA, "update.log")
@@ -14,31 +14,34 @@ su_lock = threading.Lock()
 
 SU_GH_REPO = "Pixel-Test/ServerPanel"
 SU_DEFAULT_SRC = "https://github.com/" + SU_GH_REPO   # Standard-Quelle: das neueste GitHub-Release (Datei serverpanel.py + Prüfsummen-Datei SHA256SUMS); wer den Link löscht und speichert, hat keine mehr
-SU_DRIVE_FALLBACK = "https://drive.google.com/drive/folders/1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4?usp=sharing"   # Rückfall, solange es noch keine öffentliche Release gibt (ohne Prüfsumme)
 
 
 def su_cfg():
     with cfg_lock:
         raw = CFG.get("selfupdate")
         c = dict(raw or {}) if raw is not None else {"src": SU_DEFAULT_SRC}
+        if c.get("src") and not su_is_github(c["src"]):   # Einmalige Umstellung: ein gespeicherter Google-Drive-Link (oder anderer Nicht-GitHub-Link) wird zur GitHub-Quelle
+            c["src"] = SU_DEFAULT_SRC
+            CFG["selfupdate"] = {"src": SU_DEFAULT_SRC, "check": c.get("check") is not False, "auto": bool(c.get("auto"))}
+            save_config()
     return {"src": str(c.get("src") or "")[:300], "check": c.get("check") is not False, "auto": bool(c.get("auto"))}
 
 
 def su_parse_src(src):
-    """Was für ein Link ist das? -> ("file", Kennung) / ("folder", Kennung) / ("url", Adresse)"""
+    """Prüft die Quelle -> ("github", "Besitzer/Projekt")"""
     src = (src or "").strip()
     m = re.fullmatch(r"(?:https://github\.com/|github:)([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}?)(?:\.git)?/?(?:releases(?:/latest)?/?)?", src)
     if m:
         return "github", m.group(1)
-    m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]{20,})", src)
-    if m:
-        return "file", m.group(1)
-    m = re.search(r"drive\.google\.com/drive/(?:u/\d+/)?folders/([A-Za-z0-9_-]{20,})", src)
-    if m:
-        return "folder", m.group(1)
-    if re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d+)?/[^\s\"'<>]{0,250}", src):
-        return "url", src
-    raise ApiError("Das ist kein GitHub-, Google-Drive-Link und keine https-Adresse.")
+    raise ApiError("Das ist keine GitHub-Adresse. Erlaubt ist nur das Format https://github.com/Besitzer/Projekt.")
+
+
+def su_is_github(src):
+    try:
+        su_parse_src(str(src))
+        return True
+    except ApiError:
+        return False
 
 
 def su_get(url, limit=SU_MAX + 1, timeout=60):
@@ -49,18 +52,6 @@ def su_get(url, limit=SU_MAX + 1, timeout=60):
     if len(data) >= limit:
         raise OSError("Die Datei ist zu groß.")
     return data
-
-
-def su_folder_list(fid):
-    """Dateien in einem freigegebenen Drive-Ordner -> [(Kennung, Name)] (nur serverpanel*.py)."""
-    import html as _html
-    page = su_get(f"https://drive.google.com/embeddedfolderview?id={fid}", 2 * 1024 * 1024).decode("utf-8", "replace")
-    out = []
-    for m in re.finditer(r'id="entry-([A-Za-z0-9_-]{20,})".*?flip-entry-title">([^<]+)<', page, re.S):
-        name = _html.unescape(m.group(2)).strip()
-        if re.fullmatch(r"serverpanel[\w.\-]*\.py", name):
-            out.append((m.group(1), name))
-    return out[:6]
 
 
 def su_sums_lookup(text, name):
@@ -87,22 +78,7 @@ def su_github(repo):
 def su_candidates(src):
     kind, ref = su_parse_src(src)
     SU["via"] = kind
-    if kind == "github":
-        try:
-            return su_github(ref)
-        except OSError:
-            if ref != SU_GH_REPO:
-                raise
-        SU["via"] = "folder"   # Standard-Repo noch nicht öffentlich oder keine Release: Rückfall auf Drive (ohne Prüfsumme)
-        kind, ref = su_parse_src(SU_DRIVE_FALLBACK)
-    if kind == "folder":
-        files = su_folder_list(ref)
-        if not files:
-            raise ApiError("Im Ordner liegt keine Datei „serverpanel….py“, oder er ist nicht für alle mit dem Link freigegeben.")
-        return [(n, su_get(f"https://drive.usercontent.google.com/download?id={i}&export=download&confirm=t")) for i, n in files]
-    if kind == "file":
-        return [("serverpanel.py", su_get(f"https://drive.usercontent.google.com/download?id={ref}&export=download&confirm=t"))]
-    return [("serverpanel.py", su_get(ref))]
+    return su_github(ref)
 
 
 def su_analyze(name, data):

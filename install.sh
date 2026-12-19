@@ -5,24 +5,19 @@
 #   curl -fsSL https://raw.githubusercontent.com/Pixel-Test/ServerPanel/main/install.sh | sudo bash
 #   (oder mit der Datei:)  sudo bash install.sh
 #
-# Das geht erst, wenn das GitHub-Repository öffentlich ist und eine Release existiert. Bis dahin
-# fällt das Skript auf den Google-Drive-Ordner zurück (ohne Prüfsumme, mit Warnung).
+# Das geht nur, wenn das GitHub-Repository öffentlich ist und eine Release existiert.
 #
 # Aktualisieren: denselben Befehl noch einmal ausführen (er nimmt wieder die neueste Version).
 # Deinstallieren: sudo python3 /usr/local/bin/serverpanel uninstall
 #
-# Andere Quelle (zum Beispiel ein Fork, ein eigener Drive-Ordner oder ein Test):
+# Andere Quelle (zum Beispiel ein Fork oder ein Test):
 #   sudo SP_REPO="besitzer/projekt" bash install.sh
-#   sudo SP_FOLDER="ORDNER-ID" bash install.sh
 #   sudo SP_URL="https://…/serverpanel.py" SHA256="…" bash install.sh
 # Nur laden und prüfen, nichts einrichten:
 #   bash install.sh --nur-laden
 
 # Das GitHub-Repository, dessen neueste Release geladen wird
 REPO="Pixel-Test/ServerPanel"
-
-# Rückfall, solange es keine öffentliche Release gibt: der Drive-Ordner (ohne Prüfsumme)
-FOLDER_ID="1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4"
 
 # Optional: SHA-256 fest vorgeben (zum Beispiel zusammen mit SP_URL). Ist sie gesetzt, wird nur installiert, wenn sie passt.
 SHA256="${SHA256:-}"
@@ -55,10 +50,10 @@ TMP="$(mktemp -d)" || fehler "Kein temporärer Ordner möglich."
 trap 'rm -rf "$TMP"' EXIT
 DATEI="$TMP/serverpanel.py"
 
-# Python lädt: entweder eine feste Adresse (SP_URL), die neueste GitHub-Release (mit Prüfsumme) oder, als Rückfall, die neueste Datei „serverpanel….py“ im Drive-Ordner
+# Python lädt: entweder eine feste Adresse (SP_URL), die neueste GitHub-Release (mit Prüfsumme)
 info "Suche die neueste Version …"
-SP_REPO="${SP_REPO:-$REPO}" SP_FOLDER="${SP_FOLDER:-}" SP_DRIVE="$FOLDER_ID" python3 - "$DATEI" <<'PY'
-import hashlib, html, os, re, sys, urllib.request
+SP_REPO="${SP_REPO:-$REPO}" python3 - "$DATEI" <<'PY'
+import hashlib, os, re, sys, urllib.request
 out = sys.argv[1]
 def get(url, limit=9 * 1024 * 1024):
     rq = urllib.request.Request(url, headers={"User-Agent": "ServerPanel-Installer"})
@@ -93,39 +88,15 @@ def github(repo):
     if hashlib.sha256(data).hexdigest() != want:
         fail("Die Prüfsumme der GitHub-Datei stimmt nicht. Es wird nichts installiert.")
     return "GitHub-Release " + repo + ", Prüfsumme geprüft", data
-def drive(fid):
-    liste = os.environ.get("SP_LIST_URL", "https://drive.google.com/embeddedfolderview?id={}").format(fid)
-    dl = os.environ.get("SP_DL_URL", "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t")
-    seite = get(liste, 2 * 1024 * 1024).decode("utf-8", "replace")
-    dateien = [(m.group(1), html.unescape(m.group(2)).strip()) for m in re.finditer(r'id="entry-([A-Za-z0-9_-]{20,})".*?flip-entry-title">([^<]+)<', seite, re.S)]
-    dateien = [(i, n) for i, n in dateien if re.fullmatch(r"serverpanel[\w.\-]*\.py", n)][:8]
-    if not dateien:
-        fail("Im Drive-Ordner liegt keine Datei „serverpanel….py“, oder er ist nicht für „Jeder mit dem Link“ freigegeben.")
-    best, rel, name = None, 0, ""
-    for i, n in dateien:
-        try:
-            d = get(dl.format(i))
-        except OSError:
-            continue
-        r = pruefen(d)
-        if r > rel:
-            best, rel, name = d, r, n
-    if not best:
-        fail("Keine der Dateien im Ordner ist ein gültiges ServerPanel (oder der Download klappt nicht).")
-    return "Drive-Datei " + name + " (OHNE Prüfsumme der Quelle)", best
 try:
     url = os.environ.get("SP_URL")
     if url:
         name, best = "Adresse " + url, get(url)
-    elif os.environ.get("SP_FOLDER"):
-        name, best = drive(os.environ["SP_FOLDER"])
     else:
         try:
             name, best = github(os.environ["SP_REPO"])
         except OSError as e:
-            print("HINWEIS: Keine GitHub-Release erreichbar (" + str(e)[:60] + "). Das Repository muss öffentlich sein und eine Release haben.")
-            print("HINWEIS: Rückfall auf den Google-Drive-Ordner, dort gibt es KEINE Prüfsumme.")
-            name, best = drive(os.environ["SP_DRIVE"])
+            fail("Keine GitHub-Release erreichbar (" + str(e)[:60] + "). Das Repository muss öffentlich sein und eine Release haben.")
     if not pruefen(best):
         fail("Die geladene Datei ist nicht das ServerPanel (oder unvollständig).")
     open(out, "wb").write(best)

@@ -71,17 +71,6 @@ Zum Aktualisieren denselben Befehl noch einmal ausführen, oder im ServerPanel u
 
 **Wichtig:** Das geht nur, solange das GitHub-Repository **öffentlich** ist und mindestens eine Release mit den Dateien `serverpanel.py` und `SHA256SUMS` hat (erstellen mit `python3 bauen.py && python3 release.py`). Bei einem privaten Repository liefert GitHub ohne Zugangsschlüssel nur „404“. Vorsicht bei jedem Befehl mit `| sudo bash`: Er führt fremden Code als Administrator aus. Wer vorher lesen will, lädt [`install.sh`](install.sh) herunter, schaut sie an und startet sie mit `sudo bash install.sh`. Mit `bash install.sh --nur-laden` wird nur geladen und geprüft, nichts installiert.
 
-<details>
-<summary>Übergangsweise: Befehl über den Google-Drive-Ordner (ohne Prüfsumme)</summary>
-
-Solange es noch keine öffentliche Release gibt. Der Ordner muss für „Jeder mit dem Link“ lesbar sein. Diese Variante hat **keine Prüfsumme**: Wer in den Drive-Ordner schreiben kann, kann Code auf deinen Server bringen. `install.sh` fällt automatisch darauf zurück, wenn keine Release erreichbar ist, und warnt dann.
-
-```bash
-python3 -c 'import re,html,urllib.request as u;g=lambda x:u.urlopen(x,timeout=60).read();p=g("https://drive.google.com/embeddedfolderview?id=1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4").decode("utf-8","replace");C=[(int(m.group(1)),d) for i,n in re.findall(r"id=\x22entry-([\w-]{20,})\x22.*?flip-entry-title\x22>([^<]+)<",p,re.S) if re.fullmatch(r"serverpanel[\w.-]*\.py",html.unescape(n).strip()) for d in [g("https://drive.usercontent.google.com/download?id="+i+"&export=download&confirm=t")] for m in [re.search(rb"^RELEASE = (\d{8,12})\b",d,re.M)] if m and len(d)>100000 and d[:1]!=b"<"];open("/tmp/serverpanel-neu.py","wb").write(max(C)[1] if C else exit("Im Drive-Ordner liegt keine ServerPanel-Datei."))' && sudo python3 /tmp/serverpanel-neu.py
-```
-
-</details>
-
 ### Von Hand
 
 1. Lade die Datei [`serverpanel.py`](serverpanel.py) auf deinen Server.

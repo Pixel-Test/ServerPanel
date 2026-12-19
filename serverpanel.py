@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110191                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110192                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -3320,10 +3320,10 @@ def api_full_import(req, restart=True):
 
 
 # Datei: py/selbstupdate.py
-# Selbst-Update: holt die neueste Version (GitHub-Release mit SHA-256-Prüfsumme, Rückfall Google Drive), prüft sie
+# Selbst-Update: holt die neueste Version (GitHub-Release mit SHA-256-Prüfsumme), prüft sie
 # (Selbsttest) und startet sich damit neu.
 
-# ================================================================ SELBST-UPDATE (neue Version von GitHub-Release oder Google Drive holen)
+# ================================================================ SELBST-UPDATE (neue Version von der GitHub-Release holen)
 SU_DIR = os.path.join(DATA, "update")
 SU_VERS = os.path.join(DATA, "versions")
 SU_LOG = os.path.join(DATA, "update.log")
@@ -3335,31 +3335,34 @@ su_lock = threading.Lock()
 
 SU_GH_REPO = "Pixel-Test/ServerPanel"
 SU_DEFAULT_SRC = "https://github.com/" + SU_GH_REPO   # Standard-Quelle: das neueste GitHub-Release (Datei serverpanel.py + Prüfsummen-Datei SHA256SUMS); wer den Link löscht und speichert, hat keine mehr
-SU_DRIVE_FALLBACK = "https://drive.google.com/drive/folders/1j0DQ__zd4Hozbl1FdIfBYHNnI8mjvef4?usp=sharing"   # Rückfall, solange es noch keine öffentliche Release gibt (ohne Prüfsumme)
 
 
 def su_cfg():
     with cfg_lock:
         raw = CFG.get("selfupdate")
         c = dict(raw or {}) if raw is not None else {"src": SU_DEFAULT_SRC}
+        if c.get("src") and not su_is_github(c["src"]):   # Einmalige Umstellung: ein gespeicherter Google-Drive-Link (oder anderer Nicht-GitHub-Link) wird zur GitHub-Quelle
+            c["src"] = SU_DEFAULT_SRC
+            CFG["selfupdate"] = {"src": SU_DEFAULT_SRC, "check": c.get("check") is not False, "auto": bool(c.get("auto"))}
+            save_config()
     return {"src": str(c.get("src") or "")[:300], "check": c.get("check") is not False, "auto": bool(c.get("auto"))}
 
 
 def su_parse_src(src):
-    """Was für ein Link ist das? -> ("file", Kennung) / ("folder", Kennung) / ("url", Adresse)"""
+    """Prüft die Quelle -> ("github", "Besitzer/Projekt")"""
     src = (src or "").strip()
     m = re.fullmatch(r"(?:https://github\.com/|github:)([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}?)(?:\.git)?/?(?:releases(?:/latest)?/?)?", src)
     if m:
         return "github", m.group(1)
-    m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]{20,})", src)
-    if m:
-        return "file", m.group(1)
-    m = re.search(r"drive\.google\.com/drive/(?:u/\d+/)?folders/([A-Za-z0-9_-]{20,})", src)
-    if m:
-        return "folder", m.group(1)
-    if re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d+)?/[^\s\"'<>]{0,250}", src):
-        return "url", src
-    raise ApiError("Das ist kein GitHub-, Google-Drive-Link und keine https-Adresse.")
+    raise ApiError("Das ist keine GitHub-Adresse. Erlaubt ist nur das Format https://github.com/Besitzer/Projekt.")
+
+
+def su_is_github(src):
+    try:
+        su_parse_src(str(src))
+        return True
+    except ApiError:
+        return False
 
 
 def su_get(url, limit=SU_MAX + 1, timeout=60):
@@ -3370,18 +3373,6 @@ def su_get(url, limit=SU_MAX + 1, timeout=60):
     if len(data) >= limit:
         raise OSError("Die Datei ist zu groß.")
     return data
-
-
-def su_folder_list(fid):
-    """Dateien in einem freigegebenen Drive-Ordner -> [(Kennung, Name)] (nur serverpanel*.py)."""
-    import html as _html
-    page = su_get(f"https://drive.google.com/embeddedfolderview?id={fid}", 2 * 1024 * 1024).decode("utf-8", "replace")
-    out = []
-    for m in re.finditer(r'id="entry-([A-Za-z0-9_-]{20,})".*?flip-entry-title">([^<]+)<', page, re.S):
-        name = _html.unescape(m.group(2)).strip()
-        if re.fullmatch(r"serverpanel[\w.\-]*\.py", name):
-            out.append((m.group(1), name))
-    return out[:6]
 
 
 def su_sums_lookup(text, name):
@@ -3408,22 +3399,7 @@ def su_github(repo):
 def su_candidates(src):
     kind, ref = su_parse_src(src)
     SU["via"] = kind
-    if kind == "github":
-        try:
-            return su_github(ref)
-        except OSError:
-            if ref != SU_GH_REPO:
-                raise
-        SU["via"] = "folder"   # Standard-Repo noch nicht öffentlich oder keine Release: Rückfall auf Drive (ohne Prüfsumme)
-        kind, ref = su_parse_src(SU_DRIVE_FALLBACK)
-    if kind == "folder":
-        files = su_folder_list(ref)
-        if not files:
-            raise ApiError("Im Ordner liegt keine Datei „serverpanel….py“, oder er ist nicht für alle mit dem Link freigegeben.")
-        return [(n, su_get(f"https://drive.usercontent.google.com/download?id={i}&export=download&confirm=t")) for i, n in files]
-    if kind == "file":
-        return [("serverpanel.py", su_get(f"https://drive.usercontent.google.com/download?id={ref}&export=download&confirm=t"))]
-    return [("serverpanel.py", su_get(ref))]
+    return su_github(ref)
 
 
 def su_analyze(name, data):
@@ -20501,25 +20477,25 @@ function ViewServer(root) {
     verSig = sig;
     sum('ver', u.running === 'install' ? 'wird installiert …' : u.running ? 'sucht …' : !u.src ? 'keine Quelle eingestellt' : u.err ? 'Fehler' : u.found ? 'Neue Version bereit' : u.checked ? 'aktuell' : 'noch nicht geprüft');
     const rows = [];
-    rows.push(h('p', { class: 'hint' }, 'So bekommst du neue ServerPanel-Versionen ohne Befehle: Das ServerPanel schaut standardmäßig bei den GitHub-Releases nach (Adresse https://github.com/Besitzer/Projekt). Jede Release hat eine Prüfsummen-Datei, und das ServerPanel installiert nur, wenn die Datei dazu passt. Alternativ geht auch ein Google-Drive-Link zu einer Datei oder einem Ordner, dort gibt es aber keine Prüfsumme. Das ServerPanel zeigt dir, was neu ist, und installiert nach deinem Klick. Die alte Version wird aufgehoben, und wenn die neue nicht startet, kommt die alte von selbst zurück.'));
+    rows.push(h('p', { class: 'hint' }, 'Das ServerPanel holt neue Versionen von den GitHub-Releases und installiert nur, wenn die Prüfsumme stimmt. Du klickst zum Installieren. Die alte Version bleibt gesichert.'));
     rows.push(h('div', { class: 'row wrap' }, h('span', { class: 'hint' }, 'Installiert: Version ' + u.version + ' (Nr. ' + u.release + ')')));
-    const inp = h('input', { type: 'text', value: u.src, placeholder: 'https://github.com/Besitzer/Projekt oder ein Google-Drive-Link', 'aria-label': 'GitHub-Adresse oder Google-Drive-Link', style: 'width:100%' });
-    rows.push(h('label', { class: 'field' }, h('span', null, 'Quelle (GitHub-Release oder Google Drive)'), inp));
+    const inp = h('input', { type: 'text', value: u.src, placeholder: 'https://github.com/Pixel-Test/ServerPanel', 'aria-label': 'GitHub-Adresse', style: 'width:100%' });
+    rows.push(h('label', { class: 'field' }, h('span', null, 'GitHub-Adresse'), inp));
     rows.push(h('div', { class: 'row wrap' }, h('button', { class: 'btn grey', onclick: guardClick(async () => { try { await api('/api/selfupdate/set', { src: inp.value.trim(), check: u.check, auto: u.auto }); toast('Gespeichert.', 'ok'); verSig = ''; loadVer(); } catch (e) { fail(e); } }) }, 'Link speichern'),
       h('button', { class: 'btn blue', disabled: !u.src || !!u.running, onclick: guardClick(async () => { try { await api('/api/selfupdate/check', {}); verSig = ''; setTimeout(loadVer, 500); } catch (e) { fail(e); } }) }, 'Jetzt nach einer neuen Version suchen')));
     if (u.running) rows.push(h('div', { class: 'notice info' }, h('b', null, u.running === 'install' ? 'Die neue Version wird installiert … ' : 'Es wird gesucht … '), u.running === 'install' ? 'Das ServerPanel startet gleich neu. Diese Seite lädt dann von selbst neu.' : 'Einen Moment.'));
     else if (u.err) rows.push(h('div', { class: 'notice bad' }, h('b', null, 'Das hat nicht geklappt. '), u.err));
     else if (u.found) rows.push(h('div', { class: 'notice ok' }, h('b', null, 'Neue Version ' + u.found.build + ' (Nr. ' + u.found.release + ') liegt bereit. '), fmtB(u.found.size) + ' · Prüfsumme ' + u.found.sha256.slice(0, 16) + '…',
       h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn go', disabled: !u.systemd, onclick: guardClick(async () => {
-        if (!await confirmBox('Neue Version installieren?', 'Das ServerPanel installiert jetzt ' + (u.found.verified ? 'die GitHub-Release (Prüfsumme bestätigt)' : 'die Datei aus deiner Quelle (ohne Prüfsumme der Quelle)') + ' (Version ' + u.found.build + ', Prüfsumme beginnt mit ' + u.found.sha256.slice(0, 16) + '). Die Datei läuft danach mit Administrator-Rechten: Installiere nur, was du selbst veröffentlicht hast. Vorher wird sie auf Fehler geprüft und die jetzige Version aufgehoben. Das ServerPanel startet kurz neu, und du musst dich danach neu anmelden.', 'Installieren', 'blue')) return;
+        if (!await confirmBox('Neue Version installieren?', 'Das ServerPanel installiert jetzt ' + (u.found.verified ? 'die GitHub-Release (Prüfsumme bestätigt)' : 'die Datei aus deiner Quelle') + ' (Version ' + u.found.build + ', Prüfsumme beginnt mit ' + u.found.sha256.slice(0, 16) + '). Die Datei läuft danach mit Administrator-Rechten: Installiere nur, was du selbst veröffentlicht hast. Vorher wird sie auf Fehler geprüft und die jetzige Version aufgehoben. Das ServerPanel startet kurz neu, und du musst dich danach neu anmelden.', 'Installieren', 'blue')) return;
         try { await api('/api/selfupdate/install', { build: u.found.build }); toast('Die Installation läuft …', 'ok'); verSig = ''; setTimeout(loadVer, 800); let n = 0; const t = setInterval(async () => { n++; try { const r = await fetch('/api/me', { headers: { 'X-Panel': '1' } }); if (r.status === 401) { clearInterval(t); location.reload(); } else if (r.ok) { const j = await r.json().catch(() => ({})); if ((j.version && j.version !== u.version) || n > 40) { clearInterval(t); location.reload(); } } } catch (e) { /* startet gerade neu */ } }, 3000); } catch (e) { fail(e); } }) }, 'Jetzt installieren'))));
     else if (u.checked) rows.push(h('div', { class: 'notice ok' }, h('b', null, 'Du hast die neueste Version. '), u.latest ? 'In der Quelle liegt Version ' + u.latest.build + ' (Nr. ' + u.latest.release + '). ' : '', 'Zuletzt geprüft ' + ago(u.checked) + '.'));
     if (!u.systemd) rows.push(h('div', { class: 'notice warn' }, 'Auf diesem Server fehlt „systemd-run“. Das ServerPanel kann sich hier nicht selbst aktualisieren.'));
     rows.push(h('div', { class: 'row' }, rocker(u.check, async on => { await api('/api/selfupdate/set', { src: u.src, check: on, auto: u.auto && on }); toast(on ? 'Das ServerPanel schaut regelmäßig nach.' : 'Aus.', 'ok'); verSig = ''; loadVer(); }, 'Regelmäßig nach neuen Versionen suchen'), h('span', null, h('span', { class: 'nm' }, 'Regelmäßig nach neuen Versionen suchen'), h('span', { class: 'hint' }, ' Alle sechs Stunden. Du bekommst eine Telegram-Nachricht, installiert wird nichts von allein.'))));
     rows.push(h('div', { class: 'row' }, rocker(u.auto, async on => {
-      if (on && !await confirmBox('Nachts automatisch installieren?', 'Dann installiert das ServerPanel jede neue Datei aus deinem Google Drive von selbst, nachts zwischen 4 und 5 Uhr, ohne dass du sie ansiehst. Wer Zugriff auf diese Datei im Drive bekommt, kann damit Programme mit Administrator-Rechten auf deinem Server ausführen. Schalte das nur ein, wenn nur du dort Dateien ablegen kannst.', 'Trotzdem einschalten')) { const c = new Error('Abgebrochen'); c.cancel = true; throw c; }
+      if (on && !await confirmBox('Nachts automatisch installieren?', 'Dann installiert das ServerPanel jede neue Version von GitHub von selbst, nachts zwischen 4 und 5 Uhr, ohne dass du sie ansiehst. Wer Zugriff auf das GitHub-Konto des Projekts bekommt, kann damit Programme mit Administrator-Rechten auf deinem Server ausführen. Schalte das nur ein, wenn nur du dort Releases veröffentlichen kannst.', 'Trotzdem einschalten')) { const c = new Error('Abgebrochen'); c.cancel = true; throw c; }
       await api('/api/selfupdate/set', { src: u.src, check: true, auto: on }); toast(on ? 'Nachts wird automatisch installiert.' : 'Es wird nichts mehr von allein installiert.', 'ok'); verSig = ''; loadVer(); }, 'Nachts automatisch installieren'),
-      h('span', null, h('span', { class: 'nm' }, 'Nachts automatisch installieren'), h('span', { class: 'hint' }, ' Aus ist sicherer. Nur einschalten, wenn nur du Zugriff auf den Drive-Ordner hast.'))));
+      h('span', null, h('span', { class: 'nm' }, 'Nachts automatisch installieren'), h('span', { class: 'hint' }, ' Aus ist sicherer. Nur einschalten, wenn nur du Releases veröffentlichen kannst.'))));
     if (u.versions.length) rows.push(h('details', { class: 'adv' }, h('summary', null, 'Frühere Versionen (' + u.versions.length + ')'), h('div', { class: 'advb stack' }, h('div', { class: 'hint' }, 'Zurück zu einer aufgehobenen Version, falls die neue Probleme macht. Einstellungen bleiben.'),
       ...u.versions.map(v => h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Version ' + v.build + ' (Nr. ' + v.release + ') · ' + ago(v.t)), h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Zu Version ' + v.build + ' zurück?', 'Das ServerPanel installiert diese frühere Version und startet neu.', 'Zurück')) return; try { await api('/api/selfupdate/rollback', { file: v.file }); toast('Die frühere Version wird installiert …', 'ok'); setTimeout(() => location.reload(), 12000); } catch (e) { fail(e); } }) }, 'Zurück zu dieser'))))));
     verBox.replaceChildren(...rows);
