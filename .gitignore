@@ -10,6 +10,11 @@
 !bauen.py
 !release.py
 !screenshots/*.jpg
+!screenshots/*.png
+!SECURITY.md
+!CHANGELOG.md
+!.github/
+!.github/**
 !versionen/
 versionen/*
 !versionen/serverpanel-1.2-dd94e43d.py
