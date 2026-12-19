@@ -136,9 +136,9 @@ def choose_language():
         choice = "de"
         src = _tty_input()
         if src:
-            print("\n  Sprache / Language:\n    1) Deutsch\n    2) English")
+            print("\n  Sprache / Language:\n    1) Deutsch (Standard)\n    2) English")
             for _ in range(5):
-                print("  Auswahl / Choice [1]: ", end="", flush=True)
+                print("  > [1/2]: ", end="", flush=True)
                 line = src.readline()
                 if not line:
                     break
