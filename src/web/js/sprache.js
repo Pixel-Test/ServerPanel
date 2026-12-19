@@ -25,7 +25,7 @@ function trDirect(core, depth) {                                               /
     for (const [, rx, v] of I18N.pats) {
       const m = rx.exec(core);
       if (!m) continue;
-      const gs = m.slice(1).map(g => trCore(g, depth + 1));
+      const gs = m.slice(1).map(g => trDot(g, depth + 1, false));
       let i = 0;
       r = v.replace(/\{(\d*)\}/g, (_, n) => (n ? gs[+n] : gs[i++]) ?? '');
       break;

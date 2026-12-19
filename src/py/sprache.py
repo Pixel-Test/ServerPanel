@@ -57,7 +57,7 @@ def _tr_direct(core, depth):
         for _, rx, v in _tr_index["pats"]:
             m = rx.match(core)
             if m:
-                gs = [_tr_core(g, depth + 1) for g in m.groups()]     # eingesetzte Werte nur übersetzen, wenn sie selbst ein bekannter Text sind
+                gs = [_tr_dot(g, depth + 1, False) for g in m.groups()]     # eingesetzte Werte nur übersetzen, wenn sie selbst ein bekannter Text sind
                 it = iter(gs)
                 r = re.sub(r"\{(\d*)\}", lambda _m: gs[int(_m.group(1))] if _m.group(1) else next(it, ""), v)
                 break

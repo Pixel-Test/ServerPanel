@@ -2,7 +2,7 @@
 
 [🇩🇪 Deutsch](README.de.md) | **🇬🇧 English**
 
-<img src="screenshots/banner.png" alt="ServerPanel – your home server, one screen (screenshot of the German interface)" width="100%">
+<img src="screenshots/banner.png" alt="ServerPanel – Your home server. One screen. In your language." width="100%">
 
 <br>
 
@@ -19,7 +19,7 @@
 
 <br>
 
-<img src="screenshots/hero.png" alt="ServerPanel on PC and phone (German interface)" width="900">
+<img src="screenshots/hero.png" alt="ServerPanel on PC and phone " width="900">
 
 </div>
 
@@ -64,32 +64,32 @@ A home server should just run, without you having to be a Linux pro. ServerPanel
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> with schedule and restore</sub></td>
-<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Disks"><br><sub><b>Disk</b> health explained clearly</sub></td>
+<td width="50%"><img src="screenshots/window-backup.png" alt="Backup"><br><sub><b>Backup</b> with schedule and restore</sub></td>
+<td width="50%"><img src="screenshots/window-disks.png" alt="Disks"><br><sub><b>Disk</b> health explained clearly</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Services"><br><sub><b>Services:</b> start, stop, autostart</sub></td>
-<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Network"><br><sub><b>Network</b> with IP address and firewall</sub></td>
+<td width="50%"><img src="screenshots/window-services.png" alt="Services"><br><sub><b>Services:</b> start, stop, autostart</sub></td>
+<td width="50%"><img src="screenshots/window-network.png" alt="Network"><br><sub><b>Network</b> with IP address and firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Games"><br><sub><b>Games:</b> Minecraft server with key figures</sub></td>
-<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Websites"><br><sub><b>Websites</b> with tunnel and HTTPS</sub></td>
+<td width="50%"><img src="screenshots/window-games.png" alt="Games"><br><sub><b>Games:</b> Minecraft server with key figures</sub></td>
+<td width="50%"><img src="screenshots/window-websites.png" alt="Websites"><br><sub><b>Websites</b> with tunnel and HTTPS</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> with mirror and shares</sub></td>
-<td width="50%"><img src="screenshots/fenster-hell.png" alt="Light theme"><br><sub><b>Light or dark:</b> as you like it</sub></td>
+<td width="50%"><img src="screenshots/window-nas.png" alt="NAS"><br><sub><b>NAS</b> with mirror and shares</sub></td>
+<td width="50%"><img src="screenshots/window-light.png" alt="Light theme"><br><sub><b>Light or dark:</b> as you like it</sub></td>
 </tr>
 </table>
 
 <div align="center">
 
-<img src="screenshots/handys.png" alt="ServerPanel on the phone" width="900">
+<img src="screenshots/phones.png" alt="ServerPanel on the phone" width="900">
 
 <sub>Everything works on the phone too.</sub>
 
 </div>
 
-<sub>All pictures show sample data from a test environment, no real servers, names or addresses. The pictures show the German interface; the panel looks the same in English. ServerPanel is still young and has not been tested on every kind of hardware: please report bugs as an issue.</sub>
+<sub>All pictures show sample data from a test environment, no real servers, names or addresses. The pictures show the English interface; the panel looks the same in German. ServerPanel is still young and has not been tested on every kind of hardware: please report bugs as an issue.</sub>
 
 ## Install
 

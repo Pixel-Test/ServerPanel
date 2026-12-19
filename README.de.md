@@ -2,7 +2,7 @@
 
 **🇩🇪 Deutsch** | [🇬🇧 English](README.md)
 
-<img src="screenshots/banner.png" alt="ServerPanel – Dein Heimserver. Ein Bildschirm. Auf Deutsch." width="100%">
+<img src="screenshots/banner.png" alt="ServerPanel – Dein Heimserver. Ein Bildschirm. In deiner Sprache." width="100%">
 
 <br>
 
@@ -64,32 +64,32 @@ Ein Heimserver soll laufen, ohne dass man ein Linux-Profi sein muss. ServerPanel
 
 <table>
 <tr>
-<td width="50%"><img src="screenshots/fenster-backup.png" alt="Backup"><br><sub><b>Backup</b> mit Zeitplan und Wiederherstellen</sub></td>
-<td width="50%"><img src="screenshots/fenster-festplatten.png" alt="Festplatten"><br><sub><b>Festplatten</b>-Gesundheit verständlich erklärt</sub></td>
+<td width="50%"><img src="screenshots/window-backup.png" alt="Backup"><br><sub><b>Backup</b> mit Zeitplan und Wiederherstellen</sub></td>
+<td width="50%"><img src="screenshots/window-disks.png" alt="Festplatten"><br><sub><b>Festplatten</b>-Gesundheit verständlich erklärt</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-dienste.png" alt="Dienste"><br><sub><b>Dienste</b> starten, stoppen, Autostart</sub></td>
-<td width="50%"><img src="screenshots/fenster-netzwerk.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
+<td width="50%"><img src="screenshots/window-services.png" alt="Dienste"><br><sub><b>Dienste</b> starten, stoppen, Autostart</sub></td>
+<td width="50%"><img src="screenshots/window-network.png" alt="Netzwerk"><br><sub><b>Netzwerk</b> mit IP-Adresse und Firewall</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-spiele.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Kennzahlen</sub></td>
-<td width="50%"><img src="screenshots/fenster-webseiten.png" alt="Webseiten"><br><sub><b>Webseiten</b> mit Tunnel und HTTPS</sub></td>
+<td width="50%"><img src="screenshots/window-games.png" alt="Spiele"><br><sub><b>Spiele:</b> Minecraft-Server mit Kennzahlen</sub></td>
+<td width="50%"><img src="screenshots/window-websites.png" alt="Webseiten"><br><sub><b>Webseiten</b> mit Tunnel und HTTPS</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/fenster-nas.png" alt="NAS"><br><sub><b>NAS</b> mit Spiegel und Freigaben</sub></td>
-<td width="50%"><img src="screenshots/fenster-hell.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
+<td width="50%"><img src="screenshots/window-nas.png" alt="NAS"><br><sub><b>NAS</b> mit Spiegel und Freigaben</sub></td>
+<td width="50%"><img src="screenshots/window-light.png" alt="Helles Design"><br><sub><b>Hell oder dunkel:</b> wie es dir gefällt</sub></td>
 </tr>
 </table>
 
 <div align="center">
 
-<img src="screenshots/handys.png" alt="ServerPanel am Handy" width="900">
+<img src="screenshots/phones.png" alt="ServerPanel am Handy" width="900">
 
 <sub>Alles geht auch am Handy.</sub>
 
 </div>
 
-<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. ServerPanel ist noch jung und nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
+<sub>Alle Bilder zeigen Beispieldaten aus einer Testumgebung, keine echten Server, Namen oder Adressen. Die Bilder zeigen die englische Oberfläche; das Panel sieht auf Deutsch genauso aus. ServerPanel ist noch jung und nicht auf jeder Hardware geprüft: Fehler bitte als Issue melden.</sub>
 
 ## Installieren
 

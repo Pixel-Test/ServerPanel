@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110194                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110195                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -635,6 +635,7 @@ EN = {
     "Backup und Wiederherstellen funktionieren": "Backup and restore work",
     "Backup vom": "Backup from",
     "Backup von Hand gestartet": "Backup started manually",
+    "Backup {} fertig": "Backup {} finished",
     "Backup {} fertig{}": "Backup {} finished{}",
     "Backup {} gelöscht": "Backup {} deleted",
     "Backup {} wiederhergestellt ({} -> {}): {}": "Backup {} restored ({} -> {}): {}",
@@ -2974,6 +2975,8 @@ EN = {
     "Nur ändern, wenn du weißt, was du tust.": "Only change if you know what you are doing.",
     "Nutzer": "User",
     "Nächstes Backup": "Next backup",
+    "Nächstes Backup {}": "Next backup {}",
+    "Nächstes Backup {}.": "Next backup {}.",
     "Ob eine einzelne Überwachungskarte schreiben darf, stellst du in der Karte selbst ein (Stift auf der Startseite).": "Whether a single monitoring card may write is set in the card itself (pencil on the home page).",
     "Oder als Zahl:": "Or as a number:",
     "Offene Ports": "Open ports",
@@ -3906,6 +3909,7 @@ EN = {
     "Welten jetzt sichern": "Back up worlds now",
     "Welten und Einstellungen bleiben, die Plugins bleiben auch (bei Paper und Purpur).": "Worlds and settings stay, the plugins stay too (for Paper and Purpur).",
     "Welten werden gespeichert": "Saving worlds",
+    "Welten {}": "Worlds {}",
     "Weltkarte der Besucher": "World map of visitors",
     "Wenig": "Little",
     "Weniger Prozessor, wenn niemand online ist": "Less processor when nobody is online",
@@ -4101,6 +4105,7 @@ EN = {
     "am Namen erkannt": "recognized by name",
     "an": "on",
     "an Ort und Stelle": "in place",
+    "an · {} Regeln": "on · {} rules",
     "an,": "on,",
     "an, {} Regeln": "on, {} rules",
     "angelegt": "created",
@@ -4115,6 +4120,7 @@ EN = {
     "aus": "off",
     "aus (kühl)": "off (cool)",
     "aus · das Mainboard regelt": "off · the mainboard regulates",
+    "aus · {} Regeln": "off · {} rules",
     "aus.": "off.",
     "ausgenommen": "excluded",
     "ausgeschaltet": "switched off",
@@ -4411,6 +4417,11 @@ EN = {
     "schreibend": "writing",
     "sehr gut": "very good",
     "seit": "since",
+    "seit gerade eben": "just now",
+    "seit {} Min": "for {} min",
+    "seit {} Std {} Min": "for {} h {} min",
+    "seit {} Tag {} Std": "for {} day {} h",
+    "seit {} Tagen {} Std": "for {} days {} h",
     "sind Sicherheitsupdates": "are security updates",
     "smartd (Dauerprüfung der Platte)": "smartd (continuous disk check)",
     "smartmontools konnte nicht automatisch eingerichtet werden:": "smartmontools could not be set up automatically:",
@@ -4532,7 +4543,9 @@ EN = {
     "{#} von {#} Prüfungen bestanden": "{} of {} checks passed",
     "{} (Im Protokoll wurde kein bestimmtes fehlerhaftes Plugin genannt, darum wurde nichts abgeschaltet.)": "{} (No specific faulty plugin was named in the log, so nothing was switched off.)",
     "{} (Zähler)": "{} (counter)",
+    "{} (automatisch)": "{} (automatic)",
     "{} (etwa {} von {} Kernen)": "{} (about {} of {} cores)",
+    "{} (fest)": "{} (static)",
     "{} (jetzt)": "{} (now)",
     "{} (keine Ausgabe)": "{} (no output)",
     "{} Auch ohne die Plugins {} ging es nicht (sie sind wieder eingeschaltet).": "{} Even without the plugins {} did not work (they are switched on again).",
@@ -4557,6 +4570,8 @@ EN = {
     "{} GB Arbeitsspeicher": "{} GB memory",
     "{} GB Arbeitsspeicher {} W": "{} GB memory {} W",
     "{} Jahre ({} Stunden)": "{} years ({} hours)",
+    "{} Konten": "{} accounts",
+    "{} Konto": "{} account",
     "{} Länder": "{} countries",
     "{} Min": "{} min",
     "{} Minuten": "{} minutes",
@@ -4585,6 +4600,8 @@ EN = {
     "{} Update · {} Sicherheit · Neustart nötig": "{} update · {} security · restart needed",
     "{} Updates sind verfügbar.": "{} updates are available.",
     "{} Updates · {} Sicherheit · Neustart nötig": "{} updates · {} security · restart needed",
+    "{} Webseite": "{} website",
+    "{} Webseiten": "{} websites",
     "{} Zusätzlich aktiv: {}.": "{} Additionally active: {}.",
     "{} antwortet in {} ms": "{} responds in {} ms",
     "{} antwortet nicht": "{} does not respond",
@@ -4595,6 +4612,7 @@ EN = {
     "{} davon sind Sicherheitsupdates.": "{} of them are security updates.",
     "{} dreht kaum": "{} barely spins",
     "{} fehlgeschlagen: {}": "{} failed: {}",
+    "{} frei": "{} free",
     "{} frei von {}": "{} free of {}",
     "{} für {} gestartet": "{} started for {}",
     "{} gehört schon zum NAS-Speicher.": "{} already belongs to the NAS storage.",
@@ -4608,6 +4626,7 @@ EN = {
     "{} ist schon belegt.": "{} is already in use.",
     "{} ist ungültig oder zu lang.": "{} is invalid or too long.",
     "{} konnte nicht aufgelöst werden.": "{} could not be resolved.",
+    "{} laufen": "{} running",
     "{} liegt auf {}. Das kann das ServerPanel noch nicht klonen.": "{} is on {}. The ServerPanel cannot clone that yet.",
     "{} löschen": "Delete {}",
     "{} mit {} Kern": "{} with {} core",
@@ -4952,7 +4971,7 @@ def _tr_direct(core, depth):
         for _, rx, v in _tr_index["pats"]:
             m = rx.match(core)
             if m:
-                gs = [_tr_core(g, depth + 1) for g in m.groups()]     # eingesetzte Werte nur übersetzen, wenn sie selbst ein bekannter Text sind
+                gs = [_tr_dot(g, depth + 1, False) for g in m.groups()]     # eingesetzte Werte nur übersetzen, wenn sie selbst ein bekannter Text sind
                 it = iter(gs)
                 r = re.sub(r"\{(\d*)\}", lambda _m: gs[int(_m.group(1))] if _m.group(1) else next(it, ""), v)
                 break
@@ -23346,7 +23365,7 @@ function trDirect(core, depth) {                                               /
     for (const [, rx, v] of I18N.pats) {
       const m = rx.exec(core);
       if (!m) continue;
-      const gs = m.slice(1).map(g => trCore(g, depth + 1));
+      const gs = m.slice(1).map(g => trDot(g, depth + 1, false));
       let i = 0;
       r = v.replace(/\{(\d*)\}/g, (_, n) => (n ? gs[+n] : gs[i++]) ?? '');
       break;
