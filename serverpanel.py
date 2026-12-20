@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110197                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110198                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -4955,6 +4955,169 @@ EN = {
     "Es ist kein klassisches VPN, über das dein ganzer Internetverkehr läuft: Nur der Weg zu deinen eigenen Geräten geht darüber. Das Verschlüsseln übernehmen deine Geräte selbst. Preise und Bedingungen stehen bei NetBird.": "It is not a classic VPN that carries all of your internet traffic: only the path to your own devices goes through it. Your devices do the encryption themselves. Prices and terms are listed by NetBird.",
     "Offizielle Anleitung von NetBird (englisch)": "Official NetBird guide (English)",
     "mit allen Einzelheiten.": " with all the details.",
+    "Cloud-Backup fertig: {} Dateien, {} hochgeladen{}": "Cloud backup finished: {} files, {} uploaded{}",
+    "{} Datei(en) aus der Cloud geholt ({}, {} s)": "{} file(s) fetched from the cloud ({}, {} s)",
+    "Bitte „{}“ ausfüllen.": "Please fill in \"{}\".",
+    "„{}“ enthält ungültige Zeichen.": "\"{}\" contains invalid characters.",
+    "Cloud-Backup verbunden: {}": "Cloud backup connected: {}",
+    "=== Cloud-Backup gestartet ({}) ===": "=== Cloud backup started ({}) ===",
+    "Cloud: {} Dateien, {} MB übertragen, {} s": "Cloud: {} files, {} MB transferred, {} s",
+    "– {} Ordner mit Fehlern": "– {} folders with errors",
+    "FEHLER beim Cloud-Wiederherstellen: {}": "ERROR restoring from the cloud: {}",
+    "{}: leer (übersprungen, damit nichts versehentlich in der Cloud verschwindet)": "{}: empty (skipped, so nothing disappears from the cloud by accident)",
+    "Cloud-Zeitplan-Fehler: {}": "Cloud schedule error: {}",
+    "Cloud-Backup getrennt (die Dateien in der Cloud bleiben)": "Cloud backup disconnected (the files in the cloud stay)",
+    "rclone wird installiert (für das Cloud-Backup)": "Installing rclone (for the cloud backup)",
+    "Ungültiger Stand.": "Invalid version.",
+    "rclone ist nicht installiert.": "rclone is not installed.",
+    "Benutzername oder Passwort stimmen nicht.": "Username or password is wrong.",
+    "Der Zugriff wurde verweigert (fehlende Rechte).": "Access was denied (missing permissions).",
+    "Der Server wurde nicht gefunden. Stimmt die Adresse?": "The server was not found. Is the address correct?",
+    "Der Server nimmt keine Verbindung an.": "The server refuses the connection.",
+    "Zeitüberschreitung: der Server antwortet nicht.": "Timeout: the server does not respond.",
+    "Das Sicherheitszertifikat des Servers ist ungültig.": "The server's security certificate is invalid.",
+    "Die Zugangs-ID stimmt nicht.": "The access ID is wrong.",
+    "Der geheime Schlüssel stimmt nicht.": "The secret key is wrong.",
+    "Diesen Bucket gibt es nicht.": "This bucket does not exist.",
+    "Der Token ist abgelaufen oder ungültig. Bitte einen neuen holen.": "The token has expired or is invalid. Please get a new one.",
+    "Der Cloud-Ordner wurde nicht gefunden.": "The cloud folder was not found.",
+    "Das Passwort konnte nicht vorbereitet werden.": "The password could not be prepared.",
+    "Der Ordnername in der Cloud ist ungültig (keine Doppelpunkte, kein „..“).": "The folder name in the cloud is invalid (no colons, no \"..\").",
+    "Die Verbindung zur Cloud klappt nicht:": "The connection to the cloud does not work:",
+    "In diesem Cloud-Ordner liegen schon verschlüsselte Dateien, die mit diesem Schlüssel nicht lesbar sind. Wähle einen anderen Ordner oder gib den richtigen Schlüssel ein.": "This cloud folder already contains encrypted files that cannot be read with this key. Choose another folder or enter the correct key.",
+    "In der Cloud kann nicht geschrieben werden:": "Cannot write to the cloud:",
+    "Bitte zuerst rclone installieren.": "Please install rclone first.",
+    "Es läuft gerade ein Cloud-Backup. Bitte warten.": "A cloud backup is running right now. Please wait.",
+    "Bitte bestätigen.": "Please confirm.",
+    "Die Geschwindigkeit muss zwischen 0,5 und 10000 Mbit/s liegen (0 = unbegrenzt beim Nachts- und Download-Wert).": "The speed must be between 0.5 and 10000 Mbit/s (0 = unlimited for the night and download values).",
+    "Alte Versionen aufheben: 1 bis 3650 Tage.": "Keep old versions: 1 to 3650 days.",
+    "Dieses System hat kein apt-get. Installiere rclone von Hand.": "This system has no apt-get. Install rclone by hand.",
+    "Das Cloud-Backup ist noch nicht eingerichtet.": "The cloud backup is not set up yet.",
+    "Es läuft gerade schon etwas mit der Cloud.": "Something with the cloud is already running.",
+    "Das kann nicht zurückgespielt werden.": "This cannot be restored.",
+    "Es läuft gerade etwas mit der Cloud. Bitte warten.": "Something with the cloud is running right now. Please wait.",
+    "Die Adresse muss mit https:// beginnen. Nur im eigenen Heimnetz (z. B. 192.168.x.x) ist http:// erlaubt.": "The address must start with https://. Only in your own home network (e.g. 192.168.x.x) is http:// allowed.",
+    "Bitte einen Cloud-Dienst wählen.": "Please choose a cloud service.",
+    "Bitte bestätige, dass die Dateien unverschlüsselt in die Cloud gehen.": "Please confirm that the files go to the cloud unencrypted.",
+    "Schlüssel": "Key",
+    "Bitte gültige Uhrzeiten eintragen.": "Please enter valid times.",
+    "Das Cloud-Backup ist nicht eingerichtet.": "The cloud backup is not set up.",
+    "Die Cloud ist gerade nicht erreichbar:": "The cloud is not reachable right now:",
+    "Unerwartete Antwort der Cloud.": "Unexpected answer from the cloud.",
+    "Zum Zurückspielen an den ursprünglichen Platz wähle bitte einen Ordner oder eine Datei aus.": "To restore to the original place, please select a folder or a file.",
+    "Der Bucket-Name ist ungültig.": "The bucket name is invalid.",
+    "Dieser Pfad ist in der Cloud nicht vorhanden.": "This path does not exist in the cloud.",
+    "Geheimer Schlüssel": "Secret key",
+    "Die Server-Adresse muss mit https:// beginnen.": "The server address must start with https://.",
+    "Der Token ist nicht gültig. Er beginnt mit {\"access_token\" und kommt vom Befehl „rclone authorize“.": "The token is not valid. It starts with {\"access_token\" and comes from the \"rclone authorize\" command.",
+    "Der Schlüssel ist zu kurz (mindestens 10 Zeichen).": "The key is too short (at least 10 characters).",
+    "Die Cloud ist nicht erreichbar:": "The cloud is not reachable:",
+    "Die Verbindung zur Cloud klappt nicht: {}": "The connection to the cloud does not work: {}",
+    "In der Cloud kann nicht geschrieben werden: {}": "Cannot write to the cloud: {}",
+    "– {} Ordner mit Fehlern, {} übersprungen": "– {} folders with errors, {} skipped",
+    "Cloud: {} Dateien, {} MB übertragen, {} s, {} alte Version(en) gelöscht": "Cloud: {} files, {} MB transferred, {} s, {} old version(s) deleted",
+    "Die Cloud ist gerade nicht erreichbar: {}": "The cloud is not reachable right now: {}",
+    "{}: Fehler {}": "{}: error {}",
+    "Die Cloud ist nicht erreichbar: {}": "The cloud is not reachable: {}",
+    "Nextcloud, ownCloud, Synology, Hetzner Storage Box, IONOS HiDrive und viele mehr.": "Nextcloud, ownCloud, Synology, Hetzner Storage Box, IONOS HiDrive and many more.",
+    "Backblaze B2, Wasabi, Cloudflare R2, Amazon S3 und andere. Günstig für große Backups.": "Backblaze B2, Wasabi, Cloudflare R2, Amazon S3 and others. Cheap for large backups.",
+    "Braucht einmalig einen Zugangs-Token von deinem Computer (Anleitung mit „!“).": "Needs an access token from your computer once (guide with \"!\").",
+    "Das ServerPanel kopiert deine Dateien einmal pro Tag (oder auf Knopfdruck) in die Cloud. Beim nächsten Mal wird nur noch hochgeladen, was neu oder geändert ist.": "ServerPanel copies your files to the cloud once a day (or at the press of a button). Next time only what is new or changed is uploaded.",
+    "Verschlüsselt:": "Encrypted:",
+    "Alles wird auf deinem Server verschlüsselt, bevor es hochgeladen wird. Auch der Cloud-Anbieter kann nichts lesen. Der Schlüssel steht nur auf deinem Server und in deinem Notizbuch.": "Everything is encrypted on your server before it is uploaded. Even the cloud provider cannot read anything. The key only exists on your server and in your notebook.",
+    "Das Hochladen ist auf die eingestellte Geschwindigkeit begrenzt und läuft mit niedriger Priorität. So bleibt deine Internetleitung für Spiele-Server, Webseiten und alles andere frei.": "Uploading is limited to the speed you set and runs at low priority. This keeps your internet connection free for game servers, websites and everything else.",
+    "Das Cloud-Backup und das Backup auf die Festplatte sind unabhängig und dürfen gleichzeitig laufen.": "The cloud backup and the backup to the disk are independent and may run at the same time.",
+    "Geänderte oder gelöschte Dateien werden nicht sofort entfernt, sondern im Archiv der Cloud so lange aufgehoben, wie du einstellst.": "Changed or deleted files are not removed right away but kept in the cloud archive for as long as you set.",
+    "Besitzer und Dateirechte werden in der Cloud nicht mitgespeichert. Für den Notfall „ganzer Server“ nimm weiter das Festplatten-Backup. Die Cloud ist für deine Daten gedacht.": "Owners and file permissions are not stored in the cloud. For the emergency \"whole server\" keep using the disk backup. The cloud is meant for your data.",
+    "In Nextcloud: Einstellungen → Sicherheit → „App-Passwort“ erstellen (nicht dein normales Passwort benutzen).": "In Nextcloud: Settings → Security → create an \"app password\" (do not use your normal password).",
+    "Die WebDAV-Adresse steht in Nextcloud unten links bei „Einstellungen“ der Dateien-App, sie sieht so aus: https://cloud.beispiel.de/remote.php/dav/files/DEINNAME/": "The WebDAV address is shown in Nextcloud at the bottom left under \"Settings\" of the Files app. It looks like this: https://cloud.example.com/remote.php/dav/files/YOURNAME/",
+    "Hier Adresse, Benutzername und das App-Passwort eintragen. Die Adresse muss mit https:// beginnen. Nur im Heimnetz (z. B. 192.168.x.x) geht auch http://.": "Enter the address, username and the app password here. The address must start with https://. Only in the home network (e.g. 192.168.x.x) http:// works too.",
+    "Beim Anbieter einen „Bucket“ (Speicherbereich) anlegen und auf privat stellen.": "At the provider, create a \"bucket\" (storage area) and set it to private.",
+    "Einen Zugangsschlüssel erzeugen, der nur für diesen Bucket gilt. Du bekommst eine Zugangs-ID und einen geheimen Schlüssel. Der geheime Schlüssel wird nur einmal angezeigt.": "Create an access key that only applies to this bucket. You get an access ID and a secret key. The secret key is shown only once.",
+    "Die Server-Adresse (Endpoint) steht beim Bucket, z. B. https://s3.eu-central-003.backblazeb2.com. Bei Amazon S3 bleibt sie leer und nur die Region wird eingetragen.": "The server address (endpoint) is shown with the bucket, e.g. https://s3.eu-central-003.backblazeb2.com. For Amazon S3 leave it empty and only enter the region.",
+    "Auf deinem normalen Computer rclone herunterladen (rclone.org/downloads) und im Terminal den Befehl rclone authorize \"drive\" ausführen.": "On your normal computer download rclone (rclone.org/downloads) and run the command rclone authorize \"drive\" in a terminal.",
+    "Der Browser öffnet sich. Melde dich bei Google an und erlaube den Zugriff.": "The browser opens. Sign in to Google and allow access.",
+    "Im Terminal erscheint ein Text, der mit {\"access_token\": beginnt. Kopiere alles von der ersten bis zur letzten Klammer { } und füge es hier ein.": "A text starting with {\"access_token\": appears in the terminal. Copy everything from the first to the last bracket { } and paste it here.",
+    "Wichtig: Der Token ist wie ein Passwort. Gib ihn niemandem.": "Important: the token is like a password. Do not give it to anyone.",
+    "Auf deinem normalen Computer rclone herunterladen (rclone.org/downloads) und im Terminal den Befehl rclone authorize \"dropbox\" ausführen.": "On your normal computer download rclone (rclone.org/downloads) and run the command rclone authorize \"dropbox\" in a terminal.",
+    "Der Browser öffnet sich. Melde dich bei Dropbox an und erlaube den Zugriff.": "The browser opens. Sign in to Dropbox and allow access.",
+    "Dokumentation von rclone (englisch)": "rclone documentation (English)",
+    "Installation gestartet. Das dauert etwa eine Minute.": "Installation started. This takes about a minute.",
+    "Passwort (am besten ein App-Passwort)": "Password (ideally an app password)",
+    "Art des Servers": "Type of server",
+    "Anderer / weiß ich nicht": "Other / I don't know",
+    "Bucket (Name des Speicherbereichs)": "Bucket (name of the storage area)",
+    "Token (von „rclone authorize“)": "Token (from \"rclone authorize\")",
+    "Nicht empfohlen:": "Not recommended:",
+    "Ohne Verschlüsselung kann der Anbieter alle deine Dateien lesen, auch Passwörter und private Daten.": "Without encryption the provider can read all your files, including passwords and private data.",
+    "Ich weiß das und will trotzdem unverschlüsselt hochladen.": "I know that and still want to upload unencrypted.",
+    "Verbinden und testen": "Connect and test",
+    "Ordner und Verschlüsselung": "Folder and encryption",
+    "Ordner in der Cloud": "Folder in the cloud",
+    "Wird angelegt, falls es ihn nicht gibt.": "Is created if it does not exist.",
+    "Alles verschlüsseln (empfohlen)": "Encrypt everything (recommended)",
+    "Dateien und Namen werden auf deinem Server verschlüsselt. In der Cloud sieht man nur Zeichensalat.": "Files and names are encrypted on your server. In the cloud you only see gibberish.",
+    "Eigener Schlüssel (leer lassen = automatisch erzeugen)": "Own key (leave empty = generate automatically)",
+    "Ohne diesen Schlüssel sind die Backups in der Cloud für immer unlesbar, auch für uns. Du bekommst ihn nach dem Verbinden einmal angezeigt. Schreib ihn auf oder speichere ihn im Passwortmanager, nicht nur auf diesem Server.": "Without this key the backups in the cloud are unreadable forever, even for us. It is shown to you once after connecting. Write it down or save it in your password manager, not only on this server.",
+    "Teste die Verbindung … das dauert bis zu einer Minute.": "Testing the connection … this takes up to a minute.",
+    "Cloud verbunden.": "Cloud connected.",
+    "Dein Schlüssel für das Cloud-Backup": "Your key for the cloud backup",
+    "Jetzt aufschreiben!": "Write it down now!",
+    "Diesen Schlüssel siehst du nur dieses eine Mal. Ohne ihn kann niemand die Backups in der Cloud wieder lesen, wenn dieser Server kaputt geht.": "You only see this key this one time. Without it nobody can read the backups in the cloud again if this server breaks.",
+    "Bitte von Hand kopieren (Strg+C).": "Please copy by hand (Ctrl+C).",
+    "Ich habe den Schlüssel gesichert": "I have saved the key",
+    "Wiederherstellung aus der Cloud läuft …": "Restore from the cloud is running …",
+    "Wird abgebrochen …": "Cancelling …",
+    "Alles gespeichert.": "All saved.",
+    "Ungespeicherte Änderungen.": "Unsaved changes.",
+    "Das letzte Cloud-Backup ist fehlgeschlagen": "The last cloud backup failed",
+    "Das letzte Cloud-Backup hat geklappt": "The last cloud backup worked",
+    "Noch kein Cloud-Backup gemacht": "No cloud backup made yet",
+    "Drück „Jetzt in die Cloud sichern“, um das erste Mal hochzuladen. Das erste Mal dauert am längsten.": "Press \"Back up to the cloud now\" to upload for the first time. The first time takes the longest.",
+    "Jetzt in die Cloud sichern": "Back up to the cloud now",
+    "Dateien aus der Cloud holen": "Fetch files from the cloud",
+    "Hochladen mit höchstens": "Upload at most",
+    "Hochladen ohne Begrenzung": "Upload without limit",
+    "Zuletzt aus der Cloud geholt:": "Last fetched from the cloud:",
+    "verschlüsselt": "encrypted",
+    "unverschlüsselt": "unencrypted",
+    "Ordner in der Cloud:": "Folder in the cloud:",
+    "(nächstes Mal": "(next time",
+    "Nur auf Knopfdruck.": "Only when you press the button.",
+    "Gesichert wird dasselbe wie beim Festplatten-Backup (Einstellungen dort).": "The same is backed up as with the disk backup (settings there).",
+    "Geschwindigkeit und Zeitplan": "Speed and schedule",
+    "Höchstens hochladen (Mbit/s)": "Upload at most (Mbit/s)",
+    "Wähle etwa die Hälfte deiner Upload-Geschwindigkeit, damit nichts ruckelt.": "Choose about half of your upload speed so nothing lags.",
+    "Mehr Einstellungen": "More settings",
+    "Nachts schneller (Mbit/s, 0 = wie tagsüber)": "Faster at night (Mbit/s, 0 = same as daytime)",
+    "Nacht von": "Night from",
+    "Nacht bis": "Night until",
+    "Gilt beim Zurückholen.": "Applies when fetching back.",
+    "Geänderte und gelöschte Dateien bleiben so lange im Archiv der Cloud.": "Changed and deleted files stay in the cloud archive for this long.",
+    "Automatisch jeden Tag in die Cloud sichern": "Back up to the cloud automatically every day",
+    "Löscht nur die Zugangsdaten und den Schlüssel von diesem Server. Die Dateien in der Cloud bleiben liegen. Zum Zurückholen brauchst du später deinen aufgeschriebenen Schlüssel.": "Only deletes the credentials and the key from this server. The files in the cloud stay. To fetch them back later you need the key you wrote down.",
+    "Zugangsdaten und Schlüssel werden von diesem Server gelöscht. Hast du den Schlüssel aufgeschrieben? Ohne ihn sind die Backups in der Cloud nicht mehr lesbar.": "Credentials and key are deleted from this server. Did you write the key down? Without it the backups in the cloud can no longer be read.",
+    "Lade aus der Cloud …": "Loading from the cloud …",
+    "Hier ist nichts.": "There is nothing here.",
+    "Aktueller Stand (zuletzt hochgeladen)": "Current version (last uploaded)",
+    "Frühere Version vom": "Earlier version from",
+    "Frühere Versionen enthalten nur die Dateien, die später geändert oder gelöscht wurden.": "Earlier versions only contain the files that were changed or deleted later.",
+    "Alles in diesem Stand": "Everything in this version",
+    "Deine aktuellen Dateien bleiben unberührt.": "Your current files stay untouched.",
+    "Gleichnamige Dateien werden ersetzt. Dafür muss oben ein Ordner oder eine Datei ausgewählt sein.": "Files with the same name are replaced. For this a folder or a file must be selected above.",
+    "Cloud-Backup: ein Hilfsprogramm fehlt noch": "Cloud backup: a helper program is still missing",
+    "Für das Cloud-Backup nutzt das ServerPanel das freie Programm rclone (Open Source, rclone.org). Es wird aus den Paketquellen deines Servers installiert und dauert etwa eine Minute.": "For the cloud backup ServerPanel uses the free program rclone (open source, rclone.org). It is installed from your server's package sources and takes about a minute.",
+    "rclone wird installiert …": "Installing rclone …",
+    "rclone jetzt installieren": "Install rclone now",
+    "Zusätzlich zur Festplatte kannst du eine Kopie in einem Cloud-Speicher ablegen. Sie ist verschlüsselt und wird schonend hochgeladen, damit deine Internetleitung nicht ausgelastet wird. Beides läuft unabhängig voneinander.": "In addition to the disk you can store a copy in cloud storage. It is encrypted and uploaded gently so your internet connection is not maxed out. Both run independently of each other.",
+    "Hochladen mit höchstens {} Mbit/s, nachts ({} bis {}) {} Mbit/s": "Upload at most {} Mbit/s, at night ({} to {}) {} Mbit/s",
+    "Hochladen mit höchstens {} Mbit/s": "Upload at most {} Mbit/s",
+    "Ordner in der Cloud: {}. {}. Jeden Tag um {} Uhr (nächstes Mal {}).": "Folder in the cloud: {}. {}. Every day at {} (next time {}).",
+    "Ordner in der Cloud: {}. {}. Jeden Tag um {} Uhr.": "Folder in the cloud: {}. {}. Every day at {}.",
+    "Ordner in der Cloud: {}. {}. Nur auf Knopfdruck.": "Folder in the cloud: {}. {}. Only when you press the button.",
+    "Jeden Tag um {} Uhr (nächstes Mal {}).": "Every day at {} (next time {}).",
+    "(nächstes Mal {})": "(next time {})",
+    "Frühere Version vom {}": "Earlier version from {}",
 }
 # Datei: py/sprache.py
 # Sprache des ServerPanels (Deutsch / Englisch): Deutsch ist die Quellsprache im Programm, Englisch kommt aus der Tabelle EN
@@ -14145,6 +14308,745 @@ def api_backup_selftest(req):
     return {"results": res, "ok": all(r["ok"] for r in res)}
 
 
+# Datei: py/backup/cloud.py
+# Backup in die Cloud (WebDAV, S3, Google Drive, Dropbox) mit dem Programm rclone. Läuft getrennt vom Festplatten-Backup und
+# parallel dazu. Verschlüsselt (rclone crypt), mit Geschwindigkeitsbegrenzung, niedriger Priorität und alten Ständen im Archiv.
+
+# ================================================================ CLOUD-BACKUP
+CLOUD_DIR = os.path.join(DATA, "cloud")
+CLOUD_CONF = os.path.join(CLOUD_DIR, "rclone.conf")        # enthält Zugangsdaten und Schlüssel: nur root darf lesen (0600)
+CLOUD_JSON = os.path.join(CLOUD_DIR, "cloud.json")         # nur Einstellungen ohne Geheimnisse
+CLOUD_MARK = ".serverpanel-cloud"
+CLOUD_DEFAULTS = {"type": "", "label": "", "path": "serverpanel-backup", "encrypt": True, "bw_day": 8.0, "bw_night": 0.0, "night_from": "23:00", "night_to": "06:00",
+                  "dl_limit": 0.0, "keep_days": 30, "schedule_enabled": True, "schedule_time": "04:00", "last_auto_date": "", "last_upload": {}}
+CLOUD_TYPES = {"webdav", "s3", "drive", "dropbox"}
+cloud_lock = threading.Lock()
+cloud_cfg_lock = threading.RLock()
+CLOUD = dict(CLOUD_DEFAULTS)
+cloud_job = {"running": False, "kind": "", "msg": "", "bytes": 0, "total": 0, "speed": 0, "files": 0, "total_files": 0, "eta": 0, "started": 0.0, "src": ""}
+cloud_last = {"upload": {"ok": None, "msg": "", "time": ""}, "restore": {"ok": None, "msg": "", "time": "", "dest": ""}}
+cloud_install = {"state": "", "error": ""}
+cloud_proc = {"p": None, "cancel": False}
+
+
+def cloud_load():
+    CLOUD.clear()
+    CLOUD.update(CLOUD_DEFAULTS)
+    try:
+        with open(CLOUD_JSON) as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            CLOUD.update({k: v for k, v in d.items() if k in CLOUD_DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    if isinstance(CLOUD.get("last_upload"), dict) and CLOUD["last_upload"].get("msg"):
+        cloud_last["upload"] = CLOUD["last_upload"]
+
+
+def cloud_save():
+    os.makedirs(CLOUD_DIR, mode=0o700, exist_ok=True)
+    tmp = CLOUD_JSON + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(CLOUD, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CLOUD_JSON)
+
+
+def rclone_bin():
+    return shutil.which("rclone")
+
+
+def rclone_version():
+    b = rclone_bin()
+    if not b:
+        return ""
+    rc, out, _ = run([b, "version"], timeout=15)
+    m = re.search(r"rclone v?([\w.\-+]+)", out or "")
+    return m.group(1) if rc == 0 and m else ""
+
+
+def cloud_connected():
+    return bool(CLOUD.get("type")) and os.path.isfile(CLOUD_CONF)
+
+
+def mbit_bytes(m):
+    return max(0, int(float(m) * 1e6 / 8))
+
+
+def bwlimit_arg(up_only=True):
+    """Upload-Grenze für rclone (tagsüber, nachts). Zeiten ohne Fehler: nachts darf es optional schneller sein."""
+    d = mbit_bytes(CLOUD.get("bw_day") or 0)
+    n = mbit_bytes(CLOUD.get("bw_night") or 0) or d
+    f, t = CLOUD.get("night_from") or "23:00", CLOUD.get("night_to") or "06:00"
+    def v(x):
+        return f"{x}B" if x else "off"
+    if n == d or not (re.fullmatch(r"\d\d:\d\d", f) and re.fullmatch(r"\d\d:\d\d", t)):
+        return v(d)
+    return f"{t},{v(d)} {f},{v(n)}"
+
+
+def cloud_remember():
+    """Ergebnis des letzten Hochladens merken (überlebt einen Neustart des Panels)."""
+    try:
+        with cloud_cfg_lock:
+            CLOUD["last_upload"] = dict(cloud_last["upload"])
+            if cloud_connected():
+                cloud_save()
+    except OSError:
+        pass
+
+
+def cloud_cmd(args, extra_env=None):
+    """rclone mit niedriger Priorität (CPU und Festplatte) und festem Konfigurationsort starten."""
+    cmd = []
+    if shutil.which("nice"):
+        cmd += ["nice", "-n", "19"]
+    if shutil.which("ionice"):
+        cmd += ["ionice", "-c", "3"]
+    return cmd + [rclone_bin(), "--config", CLOUD_CONF] + args
+
+
+def cloud_env():
+    env = dict(os.environ)
+    env.update(GOMAXPROCS="2", LC_ALL="C")                 # rclone soll höchstens zwei Prozessorkerne nutzen
+    return env
+
+
+def rc_run(args, timeout=60, inp=None, conf=None):
+    """rclone kurz ausführen (Auflisten, Test, Löschen). -> (rc, out, err)"""
+    if not rclone_bin():
+        return 127, "", "rclone ist nicht installiert."
+    cmd = cloud_cmd(args)
+    if conf:
+        cmd[cmd.index(CLOUD_CONF)] = conf
+    try:
+        p = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout, env=cloud_env())
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "Zeitüberschreitung"
+
+
+def rc_msg(err):
+    """Lesbare, kurze Fehlermeldung aus der Ausgabe von rclone (ohne Zugangsdaten)."""
+    lines = [l for l in (err or "").splitlines() if l.strip()]
+    s = (lines[-1] if lines else "unbekannter Fehler")
+    s = re.sub(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d ", "", s)
+    s = re.sub(r"^(ERROR|CRITICAL|NOTICE) *: *", "", s)
+    s = re.sub(r"https?://[^\s@/]+@", "https://", s)
+    for pat, de in (("401 Unauthorized", "Benutzername oder Passwort stimmen nicht."), ("403 Forbidden", "Der Zugriff wurde verweigert (fehlende Rechte)."), ("no such host", "Der Server wurde nicht gefunden. Stimmt die Adresse?"),
+                    ("connection refused", "Der Server nimmt keine Verbindung an."), ("i/o timeout", "Zeitüberschreitung: der Server antwortet nicht."), ("certificate", "Das Sicherheitszertifikat des Servers ist ungültig."),
+                    ("InvalidAccessKeyId", "Die Zugangs-ID stimmt nicht."), ("SignatureDoesNotMatch", "Der geheime Schlüssel stimmt nicht."), ("NoSuchBucket", "Diesen Bucket gibt es nicht."),
+                    ("invalid_grant", "Der Token ist abgelaufen oder ungültig. Bitte einen neuen holen."), ("couldn't find root directory", "Der Cloud-Ordner wurde nicht gefunden.")):
+        if pat.lower() in s.lower():
+            return de
+    return s[:220]
+
+
+def obscure(pw):
+    rc, out, err = rc_run(["obscure", "-"], timeout=15, inp=pw)
+    if rc != 0 or not out.strip():
+        raise ApiError("Das Passwort konnte nicht vorbereitet werden.")
+    return out.strip()
+
+
+def clean_val(v, name, maxlen=300, req=True):
+    v = (v or "").strip() if isinstance(v, str) else ""
+    if req and not v:
+        raise ApiError(f"Bitte „{name}“ ausfüllen.")
+    if any(c in v for c in "\r\n\0") or len(v) > maxlen:
+        raise ApiError(f"„{name}“ enthält ungültige Zeichen.")
+    return v
+
+
+def cloud_path(p):
+    p = (p or "").strip().strip("/")
+    comps = [c for c in p.split("/") if c]
+    if not comps or any(c in (".", "..") for c in comps) or any(c in x for c in comps for x in ("\0", "\r", "\n", ":")) or len(p) > 200:
+        raise ApiError("Der Ordnername in der Cloud ist ungültig (keine Doppelpunkte, kein „..“).")
+    return "/".join(comps)
+
+
+def lan_http(url):
+    """http:// ist nur für Geräte im eigenen Netz erlaubt (private Adresse oder localhost), nie über das Internet."""
+    m = re.match(r"http://([^/:@\s]+)(:\d+)?(/\S*)?$", url)
+    if not m:
+        return False
+    host = m.group(1)
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback
+
+
+def conf_text(b, enc_pw, path):
+    """Baut die rclone-Konfiguration: Abschnitt [raw] = Cloud-Konto, [cloud] = verschlüsselte (oder unverschlüsselte) Sicht darauf."""
+    t = b.get("type")
+    L = ["[raw]"]
+    root = path
+    if t == "webdav":
+        url = clean_val(b.get("url"), "Adresse")
+        if not (re.match(r"https://[^\s]+$", url) or lan_http(url)):
+            raise ApiError("Die Adresse muss mit https:// beginnen. Nur im eigenen Heimnetz (z. B. 192.168.x.x) ist http:// erlaubt.")
+        vendor = b.get("vendor") if b.get("vendor") in ("nextcloud", "owncloud", "other") else "other"
+        L += ["type = webdav", f"url = {url}", f"vendor = {vendor}", "user = " + clean_val(b.get("user"), "Benutzer"), "pass = " + obscure(clean_val(b.get("pass"), "Passwort"))]
+    elif t == "s3":
+        prov = b.get("provider") if b.get("provider") in ("AWS", "Wasabi", "Cloudflare", "Other") else "Other"
+        bucket = clean_val(b.get("bucket"), "Bucket", 120)
+        if not re.fullmatch(r"[A-Za-z0-9._\-]+", bucket):
+            raise ApiError("Der Bucket-Name ist ungültig.")
+        L += ["type = s3", f"provider = {prov}", "env_auth = false", "access_key_id = " + clean_val(b.get("access_key"), "Zugangs-ID"), "secret_access_key = " + clean_val(b.get("secret_key"), "Geheimer Schlüssel"),
+              "no_check_bucket = true", "acl = private"]
+        ep = clean_val(b.get("endpoint"), "Server-Adresse", 200, req=prov in ("Other", "Cloudflare"))
+        if ep:
+            if not re.match(r"https://[^\s]+$", ep):
+                raise ApiError("Die Server-Adresse muss mit https:// beginnen.")
+            L.append(f"endpoint = {ep}")
+        rg = clean_val(b.get("region"), "Region", 50, req=False)
+        if rg:
+            L.append(f"region = {rg}")
+        root = bucket + "/" + path
+    elif t in ("drive", "dropbox"):
+        tok = clean_val(b.get("token"), "Token", 6000)
+        try:
+            tj = json.loads(tok)
+            ok = isinstance(tj, dict) and tj.get("access_token")
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ApiError("Der Token ist nicht gültig. Er beginnt mit {\"access_token\" und kommt vom Befehl „rclone authorize“.")
+        L += [f"type = {t}", "token = " + json.dumps(tj, separators=(",", ":"))]
+        if t == "drive":
+            L += ["scope = drive"]
+    else:
+        raise ApiError("Unbekannter Cloud-Dienst.")
+    L += ["", "[cloud]"]
+    if enc_pw:
+        L += ["type = crypt", f"remote = raw:{root}", "filename_encryption = standard", "directory_name_encryption = true", "password = " + obscure(enc_pw)]
+    else:
+        L += ["type = alias", f"remote = raw:{root}"]
+    return "\n".join(L) + "\n"
+
+
+def write_conf(path, text):
+    os.makedirs(CLOUD_DIR, mode=0o700, exist_ok=True)
+    os.chmod(CLOUD_DIR, 0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
+
+
+SAFE_ARGS = ["--timeout", "40s", "--contimeout", "20s", "--retries", "1", "--low-level-retries", "1"]
+
+
+def cloud_test(conf, encrypted):
+    """Verbindung prüfen: Ordner anlegen, Schlüssel-Kennung prüfen oder anlegen. -> Text mit Problem oder ''"""
+    rc, out, err = rc_run(["mkdir", "cloud:"] + SAFE_ARGS, timeout=70, conf=conf)
+    if rc != 0:
+        return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
+    rc, out, err = rc_run(["cat", f"cloud:{CLOUD_MARK}"] + SAFE_ARGS, timeout=70, conf=conf)
+    if rc == 0 and "serverpanel" in out:
+        return ""
+    if encrypted:                                                     # liegen im Zielordner schon (fremd verschlüsselte) Dateien?
+        m = re.search(r"remote = raw:(.*)", open(conf).read())
+        rcr, rawl, _ = rc_run(["lsf", "--max-depth", "1", "raw:" + (m.group(1) if m else "")] + SAFE_ARGS, timeout=70, conf=conf)
+        if rcr == 0 and rawl.strip():
+            return "In diesem Cloud-Ordner liegen schon verschlüsselte Dateien, die mit diesem Schlüssel nicht lesbar sind. Wähle einen anderen Ordner oder gib den richtigen Schlüssel ein."
+    rc4, _, err4 = rc_run(["rcat", f"cloud:{CLOUD_MARK}"] + SAFE_ARGS, timeout=70, inp="serverpanel cloud backup v1\n", conf=conf)
+    if rc4 != 0:
+        return "In der Cloud kann nicht geschrieben werden: " + rc_msg(err4)
+    return ""
+
+
+def api_cloud_connect(req):
+    b = req.body
+    if not rclone_bin():
+        raise ApiError("Bitte zuerst rclone installieren.")
+    if cloud_job["running"] or not cloud_lock.acquire(blocking=False):
+        raise ApiError("Es läuft gerade ein Cloud-Backup. Bitte warten.")
+    try:
+        t = b.get("type")
+        if t not in CLOUD_TYPES:
+            raise ApiError("Bitte einen Cloud-Dienst wählen.")
+        path = cloud_path(b.get("path") or "serverpanel-backup")
+        enc = bool(b.get("encrypt", True))
+        if not enc and not b.get("confirm_plain"):
+            raise ApiError("Bitte bestätige, dass die Dateien unverschlüsselt in die Cloud gehen.")
+        key, shown = "", ""
+        if enc:
+            key = clean_val(b.get("passphrase"), "Schlüssel", 200, req=False)
+            if not key:
+                key = shown = secrets.token_urlsafe(24)
+            elif len(key) < 10:
+                raise ApiError("Der Schlüssel ist zu kurz (mindestens 10 Zeichen).")
+        label = clean_val(b.get("label"), "Name", 60, req=False) or {"webdav": "WebDAV", "s3": "S3", "drive": "Google Drive", "dropbox": "Dropbox"}[t]
+        new = CLOUD_CONF + ".new"
+        try:
+            write_conf(new, conf_text(b, key, path))
+            problem = cloud_test(new, enc)
+            if problem:
+                raise ApiError(problem)
+            os.replace(new, CLOUD_CONF)
+        finally:
+            try:
+                os.unlink(new)
+            except OSError:
+                pass
+        with cloud_cfg_lock:
+            CLOUD.update(type=t, label=label, path=path, encrypt=enc)
+            n = datetime.now()                                       # gerade erst verbunden: nicht sofort losladen, erst zur eingestellten Uhrzeit (oder auf Knopfdruck)
+            CLOUD["last_auto_date"] = n.strftime("%Y-%m-%d") if n.strftime("%H:%M") >= CLOUD["schedule_time"] else ""
+            cloud_save()
+        audit(req.user, f"Cloud-Backup verbunden: {label}")
+        return {"ok": True, "key": shown}
+    finally:
+        cloud_lock.release()
+
+
+def api_cloud_disconnect(req):
+    if cloud_job["running"]:
+        raise ApiError("Es läuft gerade etwas. Bitte warten.")
+    if not req.body.get("confirm"):
+        raise ApiError("Bitte bestätigen.")
+    for p in (CLOUD_CONF, CLOUD_JSON):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+    cloud_load()
+    audit(req.user, "Cloud-Backup getrennt (die Dateien in der Cloud bleiben)")
+    return {"ok": True}
+
+
+def api_cloud_settings(req):
+    b = req.body
+    try:
+        day, night, dl = float(b.get("bw_day", 8)), float(b.get("bw_night", 0)), float(b.get("dl_limit", 0))
+        keep = int(b.get("keep_days", 30))
+    except (TypeError, ValueError):
+        raise ApiError("Ungültige Eingabe.")
+    if not 0.5 <= day <= 10000 or not 0 <= night <= 10000 or not 0 <= dl <= 10000:
+        raise ApiError("Die Geschwindigkeit muss zwischen 0,5 und 10000 Mbit/s liegen (0 = unbegrenzt beim Nachts- und Download-Wert).")
+    if not 1 <= keep <= 3650:
+        raise ApiError("Alte Versionen aufheben: 1 bis 3650 Tage.")
+    at, nf_, nt = b.get("schedule_time", "04:00"), b.get("night_from", "23:00"), b.get("night_to", "06:00")
+    for x in (at, nf_, nt):
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", x or ""):
+            raise ApiError("Bitte gültige Uhrzeiten eintragen.")
+    with cloud_cfg_lock:
+        new_sched = bool(b.get("schedule_enabled")) and (not CLOUD["schedule_enabled"] or CLOUD["schedule_time"] != at)
+        CLOUD.update(bw_day=day, bw_night=night, dl_limit=dl, keep_days=keep, schedule_enabled=bool(b.get("schedule_enabled")), schedule_time=at, night_from=nf_, night_to=nt)
+        if new_sched:
+            n = datetime.now()
+            CLOUD["last_auto_date"] = n.strftime("%Y-%m-%d") if n.strftime("%H:%M") >= at else ""
+        cloud_save()
+    audit(req.user, "Cloud-Backup-Einstellungen gespeichert")
+    return {"ok": True}
+
+
+def api_cloud_install(req):
+    if rclone_bin():
+        return {"ok": True}
+    if cloud_install["state"] == "running":
+        raise ApiError("Die Installation läuft schon.")
+    if not shutil.which("apt-get"):
+        raise ApiError("Dieses System hat kein apt-get. Installiere rclone von Hand.")
+    cloud_install.update(state="running", error="")
+    audit(req.user, "rclone wird installiert (für das Cloud-Backup)")
+
+    def work():
+        cmd = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "rclone"]
+        rc, out, err = run(cmd, timeout=900)
+        if rc != 0 or not rclone_bin():
+            run(["apt-get", "update", "-q"], timeout=300)
+            rc, out, err = run(cmd, timeout=900)
+        if rc == 0 and rclone_bin():
+            cloud_install.update(state="ok", error="")
+        else:
+            cloud_install.update(state="failed", error=rc_msg(err or out))
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- Hochladen
+def rc_filter_rules(src, excludes, others):
+    """Ausschlüsse des Backups als rclone-Regeln für genau diese Quelle."""
+    rules = []
+
+    def esc(s):
+        return re.sub(r"([{}\\])", r"\\\1", s)
+    base = src.rstrip("/")
+    for p in excludes:
+        p = (p or "").strip()
+        if not p:
+            continue
+        if p.startswith("/"):
+            p = "/" + p.strip("/")
+            if p == "/":
+                continue
+            if p == base:
+                return None                                              # die Quelle selbst ist ausgenommen
+            if p.startswith(base + "/"):
+                rel = esc(p[len(base):])
+                rules += [f"- {rel}", f"- {rel}/**"]
+        else:
+            n = esc(p.rstrip("/"))
+            rules += [f"- {n}", f"- {n}/**"]
+    for o in others:
+        if o != src and o.startswith(base + "/"):
+            rel = esc(o[len(base):])
+            rules += [f"- {rel}", f"- {rel}/**"]
+    return rules
+
+
+def cloud_sources(cfg):
+    full = bool(cfg.get("full_system"))
+    wanted = system_sources(cfg.get("target") or "") if full else cfg.get("sources", [])
+    srcs = sorted({os.path.normpath(s) for s in wanted if os.path.lexists(s)})
+    if not full:
+        srcs = [s for s in srcs if not any(s != o and s.startswith(o.rstrip("/") + "/") for o in srcs)]
+    return srcs, full
+
+
+def cloud_excludes(cfg, full):
+    tgt = cfg.get("target") or ""
+    ex = list(BUILTIN_EXCLUDES) + (FULL_EXCLUDES + [DATA] if full else [CLOUD_DIR]) + list(cfg.get("excludes", [])) + gm_backup_auto_excludes()
+    ex.append(CLOUD_DIR)
+    if tgt:
+        ex += [tgt, os.path.realpath(tgt)]
+    return ex
+
+
+def rc_stream(args, on_stats, errors):
+    """rclone mit Fortschrittsanzeige starten und warten. -> Rückgabecode"""
+    cmd = cloud_cmd(args + ["-v", "--use-json-log", "--stats", "2s", "--stats-log-level", "NOTICE"])
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=cloud_env())
+    cloud_proc["p"] = p
+    try:
+        for line in p.stderr:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if "stats" in o and isinstance(o["stats"], dict):
+                on_stats(o["stats"])
+            elif o.get("level") in ("error", "critical") and len(errors) < 20:
+                errors.append(rc_msg(o.get("msg", "")))
+        p.wait()
+    finally:
+        cloud_proc["p"] = None
+    return p.returncode
+
+
+def cloud_prune(keep_days):
+    """Archiv-Ordner älter als keep_days löschen (dort liegen nur geänderte oder gelöschte Dateien alter Stände)."""
+    rc, out, err = rc_run(["lsjson", "--dirs-only", "cloud:archiv"] + SAFE_ARGS, timeout=90)
+    if rc != 0:
+        return 0
+    try:
+        names = [e["Name"] for e in json.loads(out) if e.get("IsDir")]
+    except (ValueError, KeyError):
+        return 0
+    limit = time.time() - keep_days * 86400
+    n = 0
+    for name in names:
+        if not SNAP_RE.fullmatch(name):
+            continue
+        try:
+            ts = datetime.strptime(name, "%Y-%m-%d_%H%M%S").timestamp()
+        except ValueError:
+            continue
+        if ts < limit and rc_run(["purge", f"cloud:archiv/{name}"] + SAFE_ARGS, timeout=600)[0] == 0:
+            n += 1
+    return n
+
+
+def do_cloud_upload(trigger, locked=False):
+    if not locked and not cloud_lock.acquire(blocking=False):
+        return False
+    cloud_job.update(running=True, kind="upload", msg="Cloud-Backup läuft …", bytes=0, total=0, speed=0, files=0, total_files=0, eta=0, started=time.time(), src="")
+    cloud_proc["cancel"] = False
+    t0 = time.time()
+    tmpfiles = []
+    try:
+        with cfg_lock:
+            cfg = json.loads(json.dumps(CFG))
+        with cloud_cfg_lock:
+            cc = dict(CLOUD)
+        blog(f"=== Cloud-Backup gestartet ({trigger}) ===")
+        if not rclone_bin() or not cloud_connected():
+            raise RuntimeError("Das Cloud-Backup ist nicht eingerichtet.")
+        srcs, full = cloud_sources(cfg)
+        if not srcs:
+            raise RuntimeError("Es ist nichts zum Sichern ausgewählt.")
+        ex = cloud_excludes(cfg, full)
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        done_b = done_f = 0
+        errors, skipped = [], []
+        cur = {"b": 0, "tb": 0, "f": 0, "tf": 0}
+
+        def on_stats(s):
+            cur.update(b=s.get("bytes", 0), tb=s.get("totalBytes", 0), f=s.get("transfers", 0), tf=s.get("totalTransfers", 0))
+            cloud_job.update(bytes=done_b + cur["b"], total=done_b + cur["tb"], files=done_f + cur["f"], total_files=done_f + cur["tf"], speed=s.get("speed", 0), eta=s.get("eta") or 0)
+        for s in srcs:
+            if cloud_proc["cancel"]:
+                raise RuntimeError("Abgebrochen.")
+            try:
+                empty = not os.listdir(s)
+            except OSError as e:
+                skipped.append(f"{s}: {e.strerror}")
+                continue
+            if empty:
+                skipped.append(f"{s}: leer (übersprungen, damit nichts versehentlich in der Cloud verschwindet)")
+                continue
+            rules = rc_filter_rules(s, ex, srcs)
+            if rules is None:
+                continue
+            fd, ff = tempfile.mkstemp(prefix="sp-cloud-filter-", dir=CLOUD_DIR)
+            tmpfiles.append(ff)
+            with os.fdopen(fd, "w") as f:
+                f.write("\n".join(rules) + "\n")
+            rel = s.strip("/")
+            cloud_job["src"] = s
+            cur.update(b=0, tb=0, f=0, tf=0)
+            args = ["sync", s, "cloud:current/" + rel if rel else "cloud:current", "--filter-from", ff, "--links", "--one-file-system", "--create-empty-src-dirs",
+                    "--backup-dir", "cloud:archiv/" + stamp + ("/" + rel if rel else ""), "--bwlimit", bwlimit_arg(), "--transfers", "2", "--checkers", "2", "--tpslimit", "6",
+                    "--buffer-size", "4M", "--timeout", "120s", "--contimeout", "30s", "--retries", "2", "--low-level-retries", "5", "--ignore-errors"]
+            errs = []
+            rc = rc_stream(args, on_stats, errs)
+            if cloud_proc["cancel"]:
+                raise RuntimeError("Abgebrochen.")
+            done_b += cur["b"]
+            done_f += cur["f"]
+            if rc != 0:
+                errors.append(f"{s}: " + (errs[-1] if errs else f"Fehler {rc}"))
+        if errors and len(errors) >= len(srcs) - len(skipped):
+            raise RuntimeError(errors[0])
+        pruned = 0
+        try:
+            pruned = cloud_prune(int(cc.get("keep_days", 30)))
+        except Exception:
+            pass
+        dur = time.time() - t0
+        blog(f"  Cloud: {done_f} Dateien, {done_b / 1e6:.1f} MB übertragen, {dur:.0f} s" + (f", {pruned} alte Version(en) gelöscht" if pruned else ""))
+        warn = (f" – {len(errors)} Ordner mit Fehlern" if errors else "") + (f", {len(skipped)} übersprungen" if skipped else "")
+        msg = f"Cloud-Backup fertig: {done_f} Dateien, {cloud_fmt(done_b)} hochgeladen{warn}"
+        blog(msg)
+        cloud_last["upload"] = {"ok": not errors, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "warnings": (errors + skipped)[:10]}
+        cloud_remember()
+        notify("backup_ok" if not errors else "backup_fail", ("☁️ " if not errors else "⚠️ ") + msg)
+    except Exception as e:
+        blog(f"CLOUD-FEHLER: {e}")
+        cloud_last["upload"] = {"ok": False, "msg": str(e), "time": f"{datetime.now():%d.%m.%Y %H:%M}", "warnings": []}
+        cloud_remember()
+        notify("backup_fail", f"❌ Cloud-Backup fehlgeschlagen: {e}")
+    finally:
+        for f in tmpfiles:
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+        cloud_job["running"] = False
+        cloud_lock.release()
+    return True
+
+
+def cloud_fmt(n):
+    n = float(n)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or u == "TB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1000.0
+
+
+def api_cloud_run(req):
+    if not cloud_connected() or not rclone_bin():
+        raise ApiError("Das Cloud-Backup ist noch nicht eingerichtet.")
+    if not cloud_lock.acquire(blocking=False):
+        raise ApiError("Es läuft gerade schon etwas mit der Cloud.")
+    audit(req.user, "Cloud-Backup von Hand gestartet")
+    cloud_job.update(running=True, kind="upload", msg="Cloud-Backup läuft …", bytes=0, total=0, files=0, total_files=0, speed=0, started=time.time())
+    threading.Thread(target=do_cloud_upload, args=("von Hand", True), daemon=True).start()
+    time.sleep(0.2)
+    return {"ok": True}
+
+
+def api_cloud_cancel(req):
+    p = cloud_proc.get("p")
+    if not cloud_job["running"]:
+        return {"ok": True}
+    cloud_proc["cancel"] = True
+    if p:
+        try:
+            p.terminate()
+        except OSError:
+            pass
+    audit(req.user, "Cloud-Vorgang abgebrochen")
+    return {"ok": True}
+
+
+def cloud_scheduler():
+    while True:
+        time.sleep(30)
+        try:
+            with cloud_cfg_lock:
+                on, at, lastd = CLOUD["schedule_enabled"], CLOUD["schedule_time"], CLOUD["last_auto_date"]
+            now = datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            if on and cloud_connected() and lastd != today and now.strftime("%H:%M") >= at:
+                with cloud_cfg_lock:
+                    CLOUD["last_auto_date"] = today
+                    cloud_save()
+                do_cloud_upload("automatisch")
+        except Exception as e:
+            blog(f"Cloud-Zeitplan-Fehler: {e}")
+
+
+# ---------------------------------------------------------------- Ansehen und Wiederherstellen
+def cloud_snap(name):
+    if name == "current":
+        return "current"
+    if SNAP_RE.fullmatch(name or ""):
+        return "archiv/" + name
+    raise ApiError("Ungültiger Stand.")
+
+
+def api_cloud_versions(req):
+    if not cloud_connected() or not rclone_bin():
+        raise ApiError("Das Cloud-Backup ist noch nicht eingerichtet.")
+    rc, out, err = rc_run(["lsjson", "--dirs-only", "cloud:archiv"] + SAFE_ARGS, timeout=90)
+    names = []
+    if rc == 0:
+        try:
+            names = sorted((e["Name"] for e in json.loads(out) if e.get("IsDir") and SNAP_RE.fullmatch(e.get("Name", ""))), reverse=True)
+        except (ValueError, KeyError):
+            pass
+    elif "directory not found" not in (err or "").lower() and "not found" not in (err or "").lower():
+        raise ApiError("Die Cloud ist gerade nicht erreichbar: " + rc_msg(err))
+    return {"archive": names}
+
+
+def api_cloud_browse(req):
+    if not cloud_connected() or not rclone_bin():
+        raise ApiError("Das Cloud-Backup ist noch nicht eingerichtet.")
+    base = cloud_snap(req.q1("snapshot") or "current")
+    sub = _clean_sub(req.q1("path"))
+    rc, out, err = rc_run(["lsjson", f"cloud:{base}/{sub}" if sub else f"cloud:{base}"] + SAFE_ARGS, timeout=120)
+    if rc != 0:
+        if "not found" in (err or "").lower():
+            return {"path": sub, "entries": []}
+        raise ApiError("Die Cloud ist gerade nicht erreichbar: " + rc_msg(err))
+    try:
+        items = json.loads(out)
+    except ValueError:
+        raise ApiError("Unerwartete Antwort der Cloud.")
+    ents = [{"name": e.get("Name", ""), "dir": bool(e.get("IsDir")), "size": max(0, e.get("Size", 0)), "mtime": 0} for e in items[:3000]]
+    ents.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    return {"path": sub, "entries": ents}
+
+
+def _do_cloud_restore(user, snap, sub, dest, is_dir):
+    t0 = time.time()
+    cloud_job.update(running=True, kind="restore", msg="Cloud-Wiederherstellung läuft …", bytes=0, total=0, files=0, total_files=0, speed=0, started=t0, src="")
+    cloud_proc["cancel"] = False
+    base = cloud_snap(snap)
+    errs = []
+
+    def on_stats(s):
+        cloud_job.update(bytes=s.get("bytes", 0), total=s.get("totalBytes", 0), files=s.get("transfers", 0), total_files=s.get("totalTransfers", 0), speed=s.get("speed", 0), eta=s.get("eta") or 0)
+    try:
+        blog(f"=== Cloud-Wiederherstellen: {snap} /{sub} -> {dest} ===")
+        src = f"cloud:{base}/{sub}" if sub else f"cloud:{base}"
+        out_path = os.path.join(dest, sub) if sub else dest
+        dl = mbit_bytes(CLOUD.get("dl_limit") or 0)
+        bw = "off:" + (f"{dl}B" if dl else "off")
+        common = ["--links", "--bwlimit", bw, "--transfers", "2", "--checkers", "2", "--timeout", "120s", "--contimeout", "30s", "--retries", "2"]
+        if is_dir:
+            os.makedirs(out_path, exist_ok=True)
+            rc = rc_stream(["copy", src, out_path] + common, on_stats, errs)
+        else:
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            rc = rc_stream(["copyto", src, out_path] + common, on_stats, errs)
+        if cloud_proc["cancel"]:
+            raise RuntimeError("Abgebrochen.")
+        if rc != 0:
+            raise RuntimeError(errs[-1] if errs else f"Fehler {rc}")
+        msg = f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)"
+        blog(msg)
+        audit(user, f"Cloud-Backup wiederhergestellt ({snap} /{sub} -> {dest}): {msg}")
+        cloud_last["restore"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "dest": dest}
+    except Exception as e:
+        blog(f"FEHLER beim Cloud-Wiederherstellen: {e}")
+        cloud_last["restore"] = {"ok": False, "msg": str(e), "time": f"{datetime.now():%d.%m.%Y %H:%M}", "dest": dest}
+    finally:
+        cloud_job["running"] = False
+        cloud_lock.release()
+        notify_restore()
+
+
+def api_cloud_restore(req):
+    b = req.body
+    if not cloud_connected() or not rclone_bin():
+        raise ApiError("Das Cloud-Backup ist noch nicht eingerichtet.")
+    snap = b.get("snapshot") or "current"
+    base = cloud_snap(snap)
+    sub = _clean_sub(b.get("path", ""))
+    mode = b.get("mode")
+    if mode not in ("folder", "original"):
+        raise ApiError("Bitte wähle, wohin wiederhergestellt werden soll.")
+    if mode == "original":
+        if not b.get("confirm"):
+            raise ApiError("Bitte bestätige, dass vorhandene Dateien überschrieben werden dürfen.")
+        if not sub:
+            raise ApiError("Zum Zurückspielen an den ursprünglichen Platz wähle bitte einen Ordner oder eine Datei aus.")
+        dest = "/"
+    else:
+        dest = _norm_abs(b.get("dest") or f"/restore/cloud-{snap}")
+        real = os.path.realpath(dest)
+        with cfg_lock:
+            tr = os.path.realpath(CFG["target"]) if CFG.get("target") else ""
+        if tr and (real == tr or real.startswith(tr + "/")):
+            raise ApiError("Bitte nicht in den Backup-Ordner selbst wiederherstellen.")
+    if any(dest == x or dest.startswith(x + "/") for x in NO_TOUCH):
+        raise ApiError("Hier kann nicht wiederhergestellt werden.")
+    if mode == "original" and any(("/" + sub) == x or ("/" + sub).startswith(x + "/") for x in NO_TOUCH + (CLOUD_DIR,)):
+        raise ApiError("Das kann nicht zurückgespielt werden.")
+    if "/" + sub == CLOUD_DIR or ("/" + sub).startswith(CLOUD_DIR + "/"):
+        raise ApiError("Das kann nicht zurückgespielt werden.")
+    is_dir = True
+    if sub:
+        rc, out, err = rc_run(["lsjson", "--stat", f"cloud:{base}/{sub}"] + SAFE_ARGS, timeout=90)
+        if rc != 0:
+            raise ApiError("Dieser Pfad ist in der Cloud nicht vorhanden." if "not found" in (err or "").lower() else "Die Cloud ist nicht erreichbar: " + rc_msg(err))
+        try:
+            is_dir = bool(json.loads(out).get("IsDir"))
+        except (ValueError, AttributeError):
+            pass
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as e:
+        raise ApiError(f"Zielordner nicht nutzbar: {e.strerror}")
+    if not cloud_lock.acquire(blocking=False):
+        raise ApiError("Es läuft gerade etwas mit der Cloud. Bitte warten.")
+    cloud_job.update(running=True, kind="restore", msg="Cloud-Wiederherstellung läuft …", bytes=0, total=0, files=0, total_files=0, speed=0, started=time.time())
+    threading.Thread(target=_do_cloud_restore, args=(req.user, snap, sub, dest, is_dir), daemon=True).start()
+    return {"ok": True, "dest": dest}
+
+
+def api_cloud_status(req):
+    with cloud_cfg_lock:
+        cc = {k: v for k, v in CLOUD.items() if k not in ("last_auto_date", "last_upload")}
+        sched = dict(CLOUD)
+    ok = bool(rclone_bin())
+    nxt = ""
+    if sched["schedule_enabled"] and cloud_connected():
+        n = datetime.now()
+        nxt = (f"heute um {sched['schedule_time']} Uhr" if sched["last_auto_date"] != n.strftime("%Y-%m-%d") and n.strftime("%H:%M") < sched["schedule_time"] else f"morgen um {sched['schedule_time']} Uhr")
+    return {"rclone": {"installed": ok, "version": rclone_version() if ok else "", "install": dict(cloud_install)}, "connected": cloud_connected(), "config": cc,
+            "job": dict(cloud_job), "last": cloud_last, "next": nxt, "bw_now": bwlimit_arg()}
 # Datei: py/backup/status.py
 # Backup, Status und Einstellungen: Laufwerke finden, nächster Lauf, Zeitplan, Schnappschuss-Liste.
 
@@ -21736,6 +22638,16 @@ ROUTES = {
     ("POST", "/api/restore/system"): (api_restore_system, "admin"),
     ("POST", "/api/backup/delete"): (api_backup_delete, "admin"),
     ("POST", "/api/backup/selftest"): (api_backup_selftest, "admin"),
+    ("GET", "/api/cloud/status"): (api_cloud_status, "admin"),
+    ("POST", "/api/cloud/install"): (api_cloud_install, "admin"),
+    ("POST", "/api/cloud/connect"): (api_cloud_connect, "admin"),
+    ("POST", "/api/cloud/disconnect"): (api_cloud_disconnect, "admin"),
+    ("POST", "/api/cloud/settings"): (api_cloud_settings, "admin"),
+    ("POST", "/api/cloud/run"): (api_cloud_run, "admin"),
+    ("POST", "/api/cloud/cancel"): (api_cloud_cancel, "admin"),
+    ("GET", "/api/cloud/versions"): (api_cloud_versions, "admin"),
+    ("GET", "/api/cloud/browse"): (api_cloud_browse, "admin"),
+    ("POST", "/api/cloud/restore"): (api_cloud_restore, "admin"),
 }
 
 COOKIE = "sp_session"
@@ -21904,6 +22816,8 @@ def serve():
     SAMPLER.sample()
     SAMPLER.start()
     threading.Thread(target=scheduler, daemon=True).start()
+    cloud_load()
+    threading.Thread(target=cloud_scheduler, daemon=True).start()
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=tg_poller, daemon=True).start()
     srv = Server(("0.0.0.0", PORT), Handler)
@@ -24106,11 +25020,11 @@ function ViewBackup(root) {
   let st = null, tab = S.bkTab, edit = null, drives = null, driveCheck = null, selftest = null, R = { snap: null };
   const tabsEl = h('div', { class: 'tabs', role: 'tablist' });
   const content = h('div');
-  const T = { status: statusTab(), restore: restoreTab(), settings: settingsTab() };
+  const T = { status: statusTab(), restore: restoreTab(), settings: settingsTab(), cloud: cloudTab() };
   root.append(head('Backup', 'Sichert deine Dateien oder den ganzen Server auf eine Festplatte, holt einzelne Dateien zurück und stellt bei Bedarf den ganzen Server wieder her.'), tabsEl, content);
 
   function drawTabs() {
-    tabsEl.replaceChildren(...[['status', 'Status'], ['restore', 'Wiederherstellen'], ['settings', 'Einstellungen']].map(([k, t]) =>
+    tabsEl.replaceChildren(...[['status', 'Status'], ['restore', 'Wiederherstellen'], ['cloud', 'Cloud'], ['settings', 'Einstellungen']].map(([k, t]) =>
       h('button', { class: 'tab' + (tab === k ? ' on' : ''), role: 'tab', 'aria-selected': String(tab === k), onclick: () => show(k) }, t)));
   }
   function show(k) {
@@ -24413,6 +25327,230 @@ function ViewBackup(root) {
   return { poll, interval: 2000 };
 }
 
+/* Datei: web/js/cloud.js – Oberfläche, Backup-Reiter „Cloud“: Cloud-Dienst verbinden, hochladen (mit Tempolimit), Dateien aus der Cloud zurückholen. */
+const CLOUD_SVC = [
+  ['webdav', 'Nextcloud / WebDAV', 'Nextcloud, ownCloud, Synology, Hetzner Storage Box, IONOS HiDrive und viele mehr.'],
+  ['s3', 'S3-Speicher', 'Backblaze B2, Wasabi, Cloudflare R2, Amazon S3 und andere. Günstig für große Backups.'],
+  ['drive', 'Google Drive', 'Braucht einmalig einen Zugangs-Token von deinem Computer (Anleitung mit „!“).'],
+  ['dropbox', 'Dropbox', 'Braucht einmalig einen Zugangs-Token von deinem Computer (Anleitung mit „!“).'],
+];
+
+function cloudTab() {
+  const el = h('div', { class: 'stack' });
+  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
+  const progBox = h('div');
+
+  async function refresh() {
+    let r; try { r = await api('/api/cloud/status'); } catch (e) { return; }
+    cs = r;
+    const k = JSON.stringify([r.rclone, r.connected, r.config, r.last, r.next, r.job.running, r.job.kind]);
+    if (k !== key && !busy) { key = k; if (!edit || JSON.stringify(edit) === JSON.stringify(r.config)) edit = null; draw(); }
+    drawProg();
+  }
+  function update() { refresh(); }
+
+  function help(type) {
+    const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
+    const ol = (...k) => h('ol', { style: 'padding-left:20px;margin:0' }, ...k);
+    const parts = {
+      general: [h('b', null, 'So funktioniert es'), h('ul', { style: 'padding-left:20px;margin:0' },
+        li('Das ServerPanel kopiert deine Dateien einmal pro Tag (oder auf Knopfdruck) in die Cloud. Beim nächsten Mal wird nur noch hochgeladen, was neu oder geändert ist.'),
+        li(h('b', null, 'Verschlüsselt: '), 'Alles wird auf deinem Server verschlüsselt, bevor es hochgeladen wird. Auch der Cloud-Anbieter kann nichts lesen. Der Schlüssel steht nur auf deinem Server und in deinem Notizbuch.'),
+        li(h('b', null, 'Schonend: '), 'Das Hochladen ist auf die eingestellte Geschwindigkeit begrenzt und läuft mit niedriger Priorität. So bleibt deine Internetleitung für Spiele-Server, Webseiten und alles andere frei.'),
+        li(h('b', null, 'Parallel: '), 'Das Cloud-Backup und das Backup auf die Festplatte sind unabhängig und dürfen gleichzeitig laufen.'),
+        li(h('b', null, 'Alte Versionen: '), 'Geänderte oder gelöschte Dateien werden nicht sofort entfernt, sondern im Archiv der Cloud so lange aufgehoben, wie du einstellst.'),
+        li(h('b', null, 'Gut zu wissen: '), 'Besitzer und Dateirechte werden in der Cloud nicht mitgespeichert. Für den Notfall „ganzer Server“ nimm weiter das Festplatten-Backup. Die Cloud ist für deine Daten gedacht.'))],
+      webdav: [h('b', null, 'Nextcloud / WebDAV einrichten'), ol(
+        li('In Nextcloud: Einstellungen → Sicherheit → „App-Passwort“ erstellen (nicht dein normales Passwort benutzen).'),
+        li('Die WebDAV-Adresse steht in Nextcloud unten links bei „Einstellungen“ der Dateien-App, sie sieht so aus: https://cloud.beispiel.de/remote.php/dav/files/DEINNAME/'),
+        li('Hier Adresse, Benutzername und das App-Passwort eintragen. Die Adresse muss mit https:// beginnen. Nur im Heimnetz (z. B. 192.168.x.x) geht auch http://.'))],
+      s3: [h('b', null, 'S3-Speicher einrichten (Beispiel Backblaze B2)'), ol(
+        li('Beim Anbieter einen „Bucket“ (Speicherbereich) anlegen und auf privat stellen.'),
+        li('Einen Zugangsschlüssel erzeugen, der nur für diesen Bucket gilt. Du bekommst eine Zugangs-ID und einen geheimen Schlüssel. Der geheime Schlüssel wird nur einmal angezeigt.'),
+        li('Die Server-Adresse (Endpoint) steht beim Bucket, z. B. https://s3.eu-central-003.backblazeb2.com. Bei Amazon S3 bleibt sie leer und nur die Region wird eingetragen.'))],
+      drive: [h('b', null, 'Google Drive: Token holen (einmalig)'), ol(
+        li('Auf deinem normalen Computer rclone herunterladen (rclone.org/downloads) und im Terminal den Befehl rclone authorize "drive" ausführen.'),
+        li('Der Browser öffnet sich. Melde dich bei Google an und erlaube den Zugriff.'),
+        li('Im Terminal erscheint ein Text, der mit {"access_token": beginnt. Kopiere alles von der ersten bis zur letzten Klammer { } und füge es hier ein.'),
+        li('Wichtig: Der Token ist wie ein Passwort. Gib ihn niemandem.'))],
+      dropbox: [h('b', null, 'Dropbox: Token holen (einmalig)'), ol(
+        li('Auf deinem normalen Computer rclone herunterladen (rclone.org/downloads) und im Terminal den Befehl rclone authorize "dropbox" ausführen.'),
+        li('Der Browser öffnet sich. Melde dich bei Dropbox an und erlaube den Zugriff.'),
+        li('Im Terminal erscheint ein Text, der mit {"access_token": beginnt. Kopiere alles von der ersten bis zur letzten Klammer { } und füge es hier ein.'),
+        li('Wichtig: Der Token ist wie ein Passwort. Gib ihn niemandem.'))],
+    };
+    const d = dialog('Anleitung: Cloud-Backup', h('div', { class: 'stack' }, ...parts.general, ...(parts[type] || []),
+      h('div', null, h('a', { href: 'https://rclone.org/docs/', target: '_blank', rel: 'noopener noreferrer' }, 'Dokumentation von rclone (englisch)'), ' mit allen Einzelheiten.')),
+      [h('button', { class: 'btn blue', onclick: () => d.close() }, 'Verstanden')]);
+  }
+  const helpBtn = type => h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => help(type) }, '!');
+
+  async function install() {
+    try { await api('/api/cloud/install', {}); toast('Installation gestartet. Das dauert etwa eine Minute.'); refresh(); } catch (e) { fail(e); }
+  }
+
+  function connectForm() {
+    const t = F.type;
+    const inp = (k, label, ph, type, hint) => h('label', { class: 'field s6' }, h('span', null, label),
+      h('input', { type: type || 'text', value: F[k] || '', placeholder: ph || '', autocomplete: 'off', spellcheck: 'false', oninput: e => { F[k] = e.target.value; } }), hint ? h('span', { class: 'hint', style: 'font-weight:400' }, hint) : null);
+    const fields = t === 'webdav' ? [
+      h('label', { class: 'field s12' }, h('span', null, 'WebDAV-Adresse'), h('input', { type: 'text', value: F.url || '', placeholder: 'https://cloud.beispiel.de/remote.php/dav/files/NAME/', autocomplete: 'off', spellcheck: 'false', oninput: e => { F.url = e.target.value; } })),
+      inp('user', 'Benutzername', ''), inp('pass', 'Passwort (am besten ein App-Passwort)', '', 'password'),
+      h('label', { class: 'field s6' }, h('span', null, 'Art des Servers'), h('select', { onchange: e => { F.vendor = e.target.value; } }, ...[['nextcloud', 'Nextcloud'], ['owncloud', 'ownCloud'], ['other', 'Anderer / weiß ich nicht']].map(([v, n]) => h('option', { value: v, selected: F.vendor === v }, n))))]
+      : t === 's3' ? [
+        h('label', { class: 'field s6' }, h('span', null, 'Anbieter'), h('select', { onchange: e => { F.provider = e.target.value; } }, ...[['Other', 'Backblaze B2 / anderer'], ['Wasabi', 'Wasabi'], ['Cloudflare', 'Cloudflare R2'], ['AWS', 'Amazon S3']].map(([v, n]) => h('option', { value: v, selected: F.provider === v }, n)))),
+        inp('bucket', 'Bucket (Name des Speicherbereichs)', ''), inp('endpoint', 'Server-Adresse (Endpoint)', 'https://s3.beispiel.com'), inp('region', 'Region (falls verlangt)', 'eu-central-1'),
+        inp('access_key', 'Zugangs-ID', ''), inp('secret_key', 'Geheimer Schlüssel', '', 'password')]
+        : [h('label', { class: 'field s12' }, h('span', null, 'Token (von „rclone authorize“)'), h('textarea', { rows: 4, placeholder: '{"access_token":"…","token_type":"Bearer","refresh_token":"…","expiry":"…"}', spellcheck: 'false', autocomplete: 'off', oninput: e => { F.token = e.target.value; } }, F.token || ''))];
+    const plain = !F.encrypt ? h('div', { class: 'notice bad' }, h('b', null, 'Nicht empfohlen: '), 'Ohne Verschlüsselung kann der Anbieter alle deine Dateien lesen, auch Passwörter und private Daten. ', h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', checked: F.confirm_plain, onchange: e => { F.confirm_plain = e.target.checked; } }), h('span', null, 'Ich weiß das und will trotzdem unverschlüsselt hochladen.'))) : null;
+    const go = h('button', { class: 'btn go', onclick: connect }, icon('plus'), 'Verbinden und testen');
+    return h('div', { class: 'stack' },
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), 'Welchen Cloud-Dienst nutzt du?', h('span', { class: 'r' }, helpBtn(F.type))),
+        h('div', { class: 'stack' }, ...CLOUD_SVC.map(([v, n, d]) => h('div', { class: 'opt' + (F.type === v ? ' sel' : ''), onclick: () => { F.type = v; draw(); } }, h('input', { type: 'radio', name: 'cs', checked: F.type === v, 'aria-label': n }), h('div', null, h('b', null, n), h('span', { class: 'hint' }, d)))))),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '2'), 'Zugangsdaten'), h('div', { class: 'grid' }, ...fields)),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '3'), 'Ordner und Verschlüsselung'),
+        h('div', { class: 'grid' }, inp('path', 'Ordner in der Cloud', 'serverpanel-backup', 'text', 'Wird angelegt, falls es ihn nicht gibt.')),
+        h('div', { class: 'sp' }),
+        h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: F.encrypt, onchange: e => { F.encrypt = e.target.checked; draw(); } }), h('span', null, h('b', null, 'Alles verschlüsseln (empfohlen)'), h('span', { class: 'hint', style: 'display:block' }, 'Dateien und Namen werden auf deinem Server verschlüsselt. In der Cloud sieht man nur Zeichensalat.'))),
+        F.encrypt ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'grid' }, h('label', { class: 'field s6' }, h('span', null, 'Eigener Schlüssel (leer lassen = automatisch erzeugen)'), h('input', { type: 'password', value: F.passphrase || '', autocomplete: 'new-password', placeholder: 'mindestens 10 Zeichen', oninput: e => { F.passphrase = e.target.value; } }))),
+          h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Wichtig: '), 'Ohne diesen Schlüssel sind die Backups in der Cloud für immer unlesbar, auch für uns. Du bekommst ihn nach dem Verbinden einmal angezeigt. Schreib ihn auf oder speichere ihn im Passwortmanager, nicht nur auf diesem Server.')) : null,
+        plain),
+      h('div', { class: 'row' }, go));
+  }
+  async function connect() {
+    if (busy) return;
+    busy = true;
+    const payload = Object.assign({}, F, { passphrase: F.encrypt ? (F.passphrase || '') : '' });
+    toast('Teste die Verbindung … das dauert bis zu einer Minute.');
+    try {
+      const r = await api('/api/cloud/connect', payload);
+      F.pass = F.secret_key = F.token = ''; busy = false;
+      if (r.key) showKey(r.key);
+      else toast('Cloud verbunden.', 'ok');
+      key = ''; refresh();
+    } catch (e) { busy = false; fail(e); }
+  }
+  function showKey(k) {
+    const box = h('input', { type: 'text', readonly: true, value: k, 'aria-label': 'Schlüssel', style: 'font-family:monospace;font-size:16px', onfocus: e => e.target.select() });
+    const d = dialog('Dein Schlüssel für das Cloud-Backup', h('div', { class: 'stack' },
+      h('div', { class: 'notice bad' }, h('b', null, 'Jetzt aufschreiben! '), 'Diesen Schlüssel siehst du nur dieses eine Mal. Ohne ihn kann niemand die Backups in der Cloud wieder lesen, wenn dieser Server kaputt geht.'),
+      box, h('button', { class: 'btn grey sm', onclick: async () => { box.select(); try { await navigator.clipboard.writeText(k); toast('Kopiert.', 'ok'); } catch (e) { toast('Bitte von Hand kopieren (Strg+C).'); } } }, 'Kopieren')),
+      [h('button', { class: 'btn blue', onclick: () => d.close() }, 'Ich habe den Schlüssel gesichert')]);
+  }
+
+  function fmtEta(s) { s = Math.round(s); return s > 3600 ? Math.floor(s / 3600) + ' Std ' + Math.round(s % 3600 / 60) + ' Min' : s > 60 ? Math.round(s / 60) + ' Min' : s + ' s'; }
+  function drawProg() {
+    if (!cs || !cs.connected) { progBox.replaceChildren(); return; }
+    const j = cs.job;
+    if (!j.running) { progBox.replaceChildren(); return; }
+    const l = j.total ? led(40) : busyLed(40); if (j.total) l.set(Math.min(100, j.bytes / j.total * 100), { color: 'info' });
+    const rest = j.speed > 0 && j.total > j.bytes ? ' · noch etwa ' + fmtEta((j.total - j.bytes) / j.speed) : '';
+    progBox.replaceChildren(h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'spin' }), j.kind === 'restore' ? 'Wiederherstellung aus der Cloud läuft …' : 'Cloud-Backup läuft …',
+      h('span', { class: 'r' }, fmtB(j.bytes) + (j.total ? ' von ' + fmtB(j.total) : '') + ' · ' + nf(j.files) + ' Dateien')), l,
+      h('div', { class: 'hint', style: 'margin-top:8px' }, (j.speed ? fmtB(j.speed) + '/s (' + (j.speed * 8 / 1e6).toFixed(1) + ' Mbit/s)' : 'Starte …') + rest + (j.src ? ' · ' + j.src : '')),
+      h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn grey sm', onclick: async () => { try { await api('/api/cloud/cancel', {}); toast('Wird abgebrochen …'); } catch (e) { fail(e); } } }, 'Abbrechen'))));
+  }
+
+  function connectedView() {
+    const c = cs.config, lu = cs.last.upload, lr = cs.last.restore, j = cs.job;
+    if (!edit) edit = JSON.parse(JSON.stringify(c));
+    const dirty = () => JSON.stringify(edit) !== JSON.stringify(c);
+    const num = (k, label, hint, step) => h('label', { class: 'field s4' }, h('span', null, label), h('input', { type: 'number', min: 0, step: step || 0.5, value: edit[k], onchange: e => { edit[k] = +e.target.value; mark(); } }), hint ? h('span', { class: 'hint', style: 'font-weight:400' }, hint) : null);
+    const saveB = h('button', { class: 'btn go sm', disabled: true, onclick: save }, 'Speichern');
+    const stTxt = h('span', { class: 'hint' }, 'Alles gespeichert.');
+    function mark() { const d = dirty(); saveB.disabled = !d; stTxt.textContent = d ? 'Ungespeicherte Änderungen.' : 'Alles gespeichert.'; }
+    async function save() { try { await api('/api/cloud/settings', edit); toast('Gespeichert.', 'ok'); key = ''; refresh(); } catch (e) { fail(e); } }
+    mark();
+    const lamps = j.running ? 'info' : lu.ok === false ? 'bad' : lu.ok === true ? (lu.warnings && lu.warnings.length ? 'warn' : 'ok') : '';
+    const title = j.running ? 'Cloud-Backup läuft …' : lu.ok === false ? 'Das letzte Cloud-Backup ist fehlgeschlagen' : lu.ok === true ? 'Das letzte Cloud-Backup hat geklappt' : 'Noch kein Cloud-Backup gemacht';
+    const det = lu.msg ? lu.msg + ' (' + lu.time + ')' : 'Drück „Jetzt in die Cloud sichern“, um das erste Mal hochzuladen. Das erste Mal dauert am längsten.';
+    const run = h('button', { class: 'btn go', disabled: j.running, onclick: async () => { try { await api('/api/cloud/run', {}); toast('Cloud-Backup gestartet.'); refresh(); } catch (e) { fail(e); } } }, icon('play'), 'Jetzt in die Cloud sichern');
+    const rest = h('button', { class: 'btn blue', disabled: j.running, onclick: openRestore }, icon('back'), 'Dateien aus der Cloud holen');
+    const bwTxt = c.bw_day ? 'Hochladen mit höchstens ' + c.bw_day + ' Mbit/s' + (c.bw_night ? ', nachts (' + c.night_from + ' bis ' + c.night_to + ') ' + c.bw_night + ' Mbit/s' : '') : 'Hochladen ohne Begrenzung';
+    return h('div', { class: 'stack' },
+      h('div', { class: 'gmsave' }, stTxt, h('span', { class: 'grow' }), h('button', { class: 'btn grey sm', onclick: () => { edit = null; draw(); } }, 'Verwerfen'), saveB, helpBtn(c.type)),
+      h('div', { class: 'plate' }, h('div', { class: 'row wrap', style: 'gap:20px;align-items:flex-start' }, lamp(lamps, 'xl'), h('div', { class: 'grow', style: 'min-width:240px' }, h('h2', { class: 'h1', style: 'font-size:26px' }, title), h('p', { class: 'hint', style: 'margin-top:6px' }, det),
+        lu.warnings && lu.warnings.length ? h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Hinweis: '), lu.warnings.slice(0, 3).join('; ')) : null), h('div', { class: 'row wrap' }, run, rest))),
+      progBox,
+      lr.msg ? h('div', { class: 'notice ' + (lr.ok ? 'ok' : 'bad') }, h('b', null, lr.ok ? 'Zuletzt aus der Cloud geholt: ' : 'Wiederherstellung fehlgeschlagen: '), lr.msg + (lr.ok && lr.dest && lr.dest !== '/' ? ' Du findest die Dateien in ' + lr.dest + '.' : '')) : null,
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Verbunden: ' + c.label, h('span', { class: 'r' }, c.encrypt ? h('span', { class: 'chip ok' }, 'verschlüsselt') : h('span', { class: 'chip bad' }, 'unverschlüsselt'))),
+        h('p', { class: 'hint' }, 'Ordner in der Cloud: ' + c.path + '. ' + bwTxt + '. ' + (c.schedule_enabled ? 'Jeden Tag um ' + c.schedule_time + ' Uhr' + (cs.next ? ' (nächstes Mal ' + cs.next + ')' : '') + '.' : 'Nur auf Knopfdruck.')),
+        h('p', { class: 'hint' }, 'Gesichert wird dasselbe wie beim Festplatten-Backup (Einstellungen dort).')),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Geschwindigkeit und Zeitplan'),
+        h('div', { class: 'grid' }, num('bw_day', 'Höchstens hochladen (Mbit/s)', 'Wähle etwa die Hälfte deiner Upload-Geschwindigkeit, damit nichts ruckelt.', 0.5)),
+        h('div', { class: 'sp' }),
+        h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, 'Mehr Einstellungen'), h('div', { class: 'sp' }),
+          h('div', { class: 'grid' }, num('bw_night', 'Nachts schneller (Mbit/s, 0 = wie tagsüber)', '', 0.5),
+            h('label', { class: 'field s4' }, h('span', null, 'Nacht von'), h('input', { type: 'time', value: edit.night_from, onchange: e => { edit.night_from = e.target.value; mark(); } })),
+            h('label', { class: 'field s4' }, h('span', null, 'Nacht bis'), h('input', { type: 'time', value: edit.night_to, onchange: e => { edit.night_to = e.target.value; mark(); } })),
+            num('dl_limit', 'Herunterladen begrenzen (Mbit/s, 0 = unbegrenzt)', 'Gilt beim Zurückholen.', 1),
+            h('label', { class: 'field s4' }, h('span', null, 'Jeden Tag um'), h('input', { type: 'time', value: edit.schedule_time, onchange: e => { edit.schedule_time = e.target.value; mark(); } })),
+            h('label', { class: 'field s4' }, h('span', null, 'Alte Versionen aufheben (Tage)'), h('input', { type: 'number', min: 1, max: 3650, value: edit.keep_days, onchange: e => { edit.keep_days = +e.target.value; mark(); } }), h('span', { class: 'hint', style: 'font-weight:400' }, 'Geänderte und gelöschte Dateien bleiben so lange im Archiv der Cloud.'))),
+          h('div', { class: 'sp' }), h('div', { class: 'row' }, rocker(edit.schedule_enabled, on => { edit.schedule_enabled = on; mark(); }, 'Automatisch jeden Tag in die Cloud sichern'), h('span', { class: 'nm' }, 'Automatisch jeden Tag in die Cloud sichern')))),
+      h('details', { class: 'plate' }, h('summary', { class: 'nm', style: 'cursor:pointer' }, 'Cloud-Verbindung entfernen'), h('div', { class: 'sp' }),
+        h('p', { class: 'hint' }, 'Löscht nur die Zugangsdaten und den Schlüssel von diesem Server. Die Dateien in der Cloud bleiben liegen. Zum Zurückholen brauchst du später deinen aufgeschriebenen Schlüssel.'),
+        h('button', { class: 'btn stop sm', disabled: j.running, onclick: async () => { if (await confirmBox('Cloud-Verbindung entfernen?', 'Zugangsdaten und Schlüssel werden von diesem Server gelöscht. Hast du den Schlüssel aufgeschrieben? Ohne ihn sind die Backups in der Cloud nicht mehr lesbar.', 'Entfernen')) { try { await api('/api/cloud/disconnect', { confirm: true }); toast('Entfernt.'); key = ''; refresh(); } catch (e) { fail(e); } } } }, 'Verbindung entfernen')));
+  }
+
+  /* ----- Wiederherstellen aus der Cloud ----- */
+  async function openRestore() {
+    const R = { snap: 'current', path: '', sel: '', mode: 'folder', dest: '/restore/cloud', confirm: false, entries: [], versions: [], loading: true };
+    const body = h('div', { class: 'stack' });
+    const go = h('button', { class: 'btn blue', onclick: start }, 'Jetzt wiederherstellen');
+    const d = dialog('Dateien aus der Cloud holen', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Schließen'), go]);
+    async function load(p) {
+      R.loading = true; drawD();
+      try { const r = await api('/api/cloud/browse?snapshot=' + R.snap + '&path=' + encodeURIComponent(p)); R.path = r.path; R.entries = r.entries; } catch (e) { fail(e); R.entries = []; }
+      R.loading = false; drawD();
+    }
+    function drawD() {
+      go.disabled = R.loading || (R.mode === 'original' && (!R.confirm || !R.sel));
+      const crumbs = h('div', { class: 'crumbs' }, h('button', { onclick: () => load('') }, 'Alles'));
+      let acc = ''; R.path.split('/').filter(Boolean).forEach(pp => { acc += (acc ? '/' : '') + pp; const a = acc; crumbs.append(h('span', null, '/'), h('button', { onclick: () => load(a) }, pp)); });
+      const list = h('div', { style: 'max-height:260px;overflow:auto' }, ...(R.loading ? [h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lade aus der Cloud …')] : R.entries.length ? R.entries.map(e => {
+        const full = (R.path ? R.path + '/' : '') + e.name;
+        return h('div', { class: 'li' }, icon(e.dir ? 'folder' : 'file'), e.dir ? h('button', { class: 'btn lnk grow', style: 'text-align:left;justify-content:flex-start', onclick: () => load(full) }, e.name) : h('span', { class: 'grow nm' }, e.name),
+          e.dir ? null : h('span', { class: 'hint hide-s' }, fmtB(e.size)), h('button', { class: 'btn sm ' + (R.sel === full ? 'blue' : 'grey'), onclick: () => { R.sel = full; drawD(); } }, R.sel === full ? 'Ausgewählt' : 'Auswählen'));
+      }) : [h('div', { class: 'empty' }, 'Hier ist nichts.')]));
+      const sel = h('select', { 'aria-label': 'Stand', onchange: e => { R.snap = e.target.value; R.sel = ''; load(''); } }, h('option', { value: 'current', selected: R.snap === 'current' }, 'Aktueller Stand (zuletzt hochgeladen)'),
+        ...R.versions.map(v => h('option', { value: v, selected: R.snap === v }, 'Frühere Version vom ' + v.replace('_', ' ').replace(/(\d\d)(\d\d)(\d\d)$/, '$1:$2:$3'))));
+      const dest = h('input', { type: 'text', value: R.dest, 'aria-label': 'Zielordner', oninput: e => { R.dest = e.target.value; } });
+      body.replaceChildren(
+        h('label', { class: 'field' }, h('span', null, 'Welcher Stand?'), sel, R.snap !== 'current' ? h('span', { class: 'hint', style: 'font-weight:400' }, 'Frühere Versionen enthalten nur die Dateien, die später geändert oder gelöscht wurden.') : null),
+        h('div', { class: 'notice' }, h('b', null, 'Ausgewählt: '), R.sel ? '/' + R.sel : 'Alles in diesem Stand', R.sel ? h('button', { class: 'btn lnk', onclick: () => { R.sel = ''; drawD(); } }, 'Alles nehmen') : null),
+        crumbs, list,
+        h('div', { class: 'opt' + (R.mode === 'folder' ? ' sel' : ''), onclick: () => { R.mode = 'folder'; drawD(); } }, h('input', { type: 'radio', name: 'cm', checked: R.mode === 'folder', 'aria-label': 'In einen neuen Ordner' }),
+          h('div', { class: 'grow' }, h('b', null, 'In einen neuen Ordner (sicher)'), h('div', { class: 'hint' }, 'Deine aktuellen Dateien bleiben unberührt.'), R.mode === 'folder' ? h('div', { class: 'row', style: 'margin-top:10px', onclick: e => e.stopPropagation() }, dest) : null)),
+        h('div', { class: 'opt' + (R.mode === 'original' ? ' sel' : ''), onclick: () => { R.mode = 'original'; drawD(); } }, h('input', { type: 'radio', name: 'cm', checked: R.mode === 'original', 'aria-label': 'An den ursprünglichen Platz' }),
+          h('div', { class: 'grow' }, h('b', null, 'An den ursprünglichen Platz'), h('div', { class: 'hint' }, 'Gleichnamige Dateien werden ersetzt. Dafür muss oben ein Ordner oder eine Datei ausgewählt sein.'),
+            R.mode === 'original' ? h('label', { class: 'ck', style: 'margin-top:10px', onclick: e => e.stopPropagation() }, h('input', { type: 'checkbox', checked: R.confirm, onchange: e => { R.confirm = e.target.checked; drawD(); } }), 'Ich weiß, dass vorhandene Dateien überschrieben werden.') : null)));
+    }
+    async function start() {
+      go.disabled = true;
+      try { await api('/api/cloud/restore', { snapshot: R.snap, path: R.sel, mode: R.mode, dest: R.dest, confirm: R.confirm }); d.close(); toast('Wiederherstellung gestartet.', 'ok'); refresh(); } catch (e) { fail(e); drawD(); }
+    }
+    drawD();
+    try { R.versions = (await api('/api/cloud/versions')).archive; } catch (e) { fail(e); }
+    load('');
+  }
+
+  function draw() {
+    if (!cs) { el.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lade …')); return; }
+    const rc = cs.rclone;
+    if (!rc.installed) {
+      const ins = rc.install || {};
+      el.replaceChildren(h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Cloud-Backup: ein Hilfsprogramm fehlt noch'),
+        h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Für das Cloud-Backup nutzt das ServerPanel das freie Programm rclone (Open Source, rclone.org). Es wird aus den Paketquellen deines Servers installiert und dauert etwa eine Minute.'),
+        ins.state === 'running' ? h('div', { class: 'row' }, h('span', { class: 'spin' }), 'rclone wird installiert …') : h('button', { class: 'btn go', onclick: install }, icon('plus'), 'rclone jetzt installieren'),
+        ins.state === 'failed' ? h('div', { class: 'notice bad', style: 'margin-top:12px' }, h('b', null, 'Das hat nicht geklappt: '), ins.error) : null));
+      return;
+    }
+    el.replaceChildren(...(cs.connected ? [connectedView()] : [h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Backup in die Cloud'), h('p', { class: 'hint' }, 'Zusätzlich zur Festplatte kannst du eine Kopie in einem Cloud-Speicher ablegen. Sie ist verschlüsselt und wird schonend hochgeladen, damit deine Internetleitung nicht ausgelastet wird. Beides läuft unabhängig voneinander.')), connectForm()]));
+    drawProg();
+  }
+  draw();
+  return { el, update };
+}
 /* Datei: web/js/benutzer.js – Oberfläche, Seite Benutzer: Benutzer und Gruppen verwalten. */
 /* ===================== Seite: Benutzer ===================== */
 function ViewUsers(root) {
