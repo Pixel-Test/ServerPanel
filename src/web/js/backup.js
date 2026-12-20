@@ -4,11 +4,11 @@ function ViewBackup(root) {
   let st = null, tab = S.bkTab, edit = null, drives = null, driveCheck = null, selftest = null, R = { snap: null };
   const tabsEl = h('div', { class: 'tabs', role: 'tablist' });
   const content = h('div');
-  const T = { status: statusTab(), restore: restoreTab(), settings: settingsTab() };
+  const T = { status: statusTab(), restore: restoreTab(), settings: settingsTab(), cloud: cloudTab() };
   root.append(head('Backup', 'Sichert deine Dateien oder den ganzen Server auf eine Festplatte, holt einzelne Dateien zurück und stellt bei Bedarf den ganzen Server wieder her.'), tabsEl, content);
 
   function drawTabs() {
-    tabsEl.replaceChildren(...[['status', 'Status'], ['restore', 'Wiederherstellen'], ['settings', 'Einstellungen']].map(([k, t]) =>
+    tabsEl.replaceChildren(...[['status', 'Status'], ['restore', 'Wiederherstellen'], ['cloud', 'Cloud'], ['settings', 'Einstellungen']].map(([k, t]) =>
       h('button', { class: 'tab' + (tab === k ? ' on' : ''), role: 'tab', 'aria-selected': String(tab === k), onclick: () => show(k) }, t)));
   }
   function show(k) {

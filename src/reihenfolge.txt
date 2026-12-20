@@ -36,6 +36,7 @@ py/updates.py
 py/backup/sichern.py
 py/backup/wiederherstellen.py
 py/backup/selbsttest.py
+py/backup/cloud.py
 py/backup/status.py
 py/ruhemodus.py
 py/neue_festplatte.py
@@ -81,6 +82,7 @@ web/js/sprache.js
 web/js/festplatten_zustand.js
 web/js/uebersicht.js
 web/js/backup.js
+web/js/cloud.js
 web/js/benutzer.js
 web/js/dateien.js
 web/js/nas.js
