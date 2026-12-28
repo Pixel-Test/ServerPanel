@@ -28,6 +28,10 @@
   .gmgroup>summary,.gmgroup>.gh{padding:13px 15px;flex-wrap:wrap;row-gap:4px}
   .gmrow{padding:13px 15px;gap:10px}
   .gmrow>.lb{flex:1 1 190px}
+  .gmrow.wide>.lb{flex:none}
+  .tabs.tabs4{display:grid;grid-template-columns:repeat(2,1fr)}
+  .tabs.tabs7{display:grid;grid-template-columns:repeat(4,1fr)}
+  .tabs.tabs7>.tab{padding:9px 2px;font-size:12.5px;white-space:normal;line-height:1.2}
   .gmrow>.row{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
   .gmrow>.row:has(>.lb){flex:1 1 100%!important;margin-left:0;flex-wrap:nowrap;justify-content:flex-start}
   .gmrow>.row:has(>.lb)>.lb{flex:1 1 0;min-width:0}

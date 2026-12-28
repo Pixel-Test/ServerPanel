@@ -40,11 +40,23 @@ function gmButtons(s, act, kill) {                          // Knöpfe passend z
   ];
 }
 function gmProg(pct) { return h('div', { class: 'gmprog' + (pct == null ? ' ind' : '') }, h('i', { style: pct == null ? '' : 'width:' + clamp(pct, 4, 100) + '%' })); }
+function gmProblems(s) {                                    // Plugins, die laut Protokoll nicht zur Server-Version passen (nur Belege aus dem Protokoll)
+  return (s.problems || []).map(p => {
+    const name = p.plugin ? '„' + p.plugin + '“' : '';
+    const [head, body] = p.kind === 'java'
+      ? [p.plugin ? 'Das Plugin ' + name + ' braucht eine neuere Java-Version.' : 'Ein Plugin braucht eine neuere Java-Version.', 'Installiere die passende Java-Version bei den Server-Einstellungen oder nimm ein älteres Plugin.']
+      : p.kind === 'apiver'
+        ? ['Das Plugin ' + name + ' ist für eine andere Minecraft-Version gebaut.', 'Hol dir beim Entwickler die Version, die zu deinem Server passt, und ersetze die Datei unter „Plugins / Mods“.']
+        : [p.plugin ? 'Das Plugin ' + name + ' passt wahrscheinlich nicht zur Server-Version.' : 'Ein Plugin passt wahrscheinlich nicht zur Server-Version. Welches, ist aus dem Protokoll nicht sicher zu sehen.',
+          'Das Protokoll enthält einen Fehler, der meist heißt: Das Plugin ist zu alt für diese Minecraft-Version. Das kann dazu führen, dass Spieler beim Verbinden rausfliegen. Hol dir die neueste Version des Plugins und ersetze die Datei unter „Plugins / Mods“. Danach den Server ganz neu starten.'];
+    return h('div', { class: 'notice warn', style: 'margin-top:10px' }, h('b', null, head), h('details', { style: 'margin-top:4px' }, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600;font-size:13px' }, 'Details anzeigen'), h('div', { style: 'margin-top:4px' }, body), h('div', { class: 'hint', style: 'margin-top:4px;word-break:break-word' }, 'Protokoll: ' + p.text)));
+  });
+}
 function gmNotes(s) {                                       // Schritt, Fehler, Hinweis, Küken
   const busy = gmBusy(s.state), chick = ['starting', 'restarting', 'stopping'].includes(s.state), bar = busy && !chick ? gmProg(s.pct) : null;
   return [s.stage ? h('div', { class: 'hint', style: 'margin-top:10px;color:var(--info);font-weight:600' }, s.stage + (s.stage_pct != null ? ' – ' + s.stage_pct + ' %' : ' …')) : null,
     s.err && !busy ? h('div', { class: 'hint', style: 'color:var(--bad);margin-top:8px' }, s.err) : null, s.notice && !busy ? h('div', { class: 'hint', style: 'color:var(--warn);margin-top:8px' }, s.notice) : null,
-    s.err && !busy ? h('div', { style: 'margin-top:8px' }, gmJavaBtn(s.err, () => { })) : null, s.standby_info ? h('div', { class: 'hint', style: 'margin-top:8px' }, '💤 ' + s.standby_info) : null, bar, chick ? gmChick() : null];
+    s.err && !busy ? h('div', { style: 'margin-top:8px' }, gmJavaBtn(s.err, () => { })) : null, ...gmProblems(s), s.standby_info ? h('div', { class: 'hint', style: 'margin-top:8px' }, '💤 ' + s.standby_info) : null, bar, chick ? gmChick() : null];
 }
 
 const gmBusy = s => !['running', 'starting', 'stopped', 'crashed', 'failed', 'standby'].includes(s);
@@ -125,14 +137,14 @@ function ViewGames(root) {
     else if (miss.length) kids.push(h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Es fehlt noch etwas'), h('p', { style: 'margin:0 0 14px' }, 'Für Minecraft-Server braucht dein Server: ' + miss.join(' und ') + '.'),
       inst.err ? h('p', { class: 'hint', style: 'color:var(--bad)' }, inst.err) : null,
       t.apt ? h('div', { class: 'row wrap' }, h('button', { class: 'btn go', onclick: install }, icon('plus'), 'Jetzt installieren')) : h('p', { class: 'hint' }, 'Dieses System hat kein apt. Installiere screen und Java 21 von Hand.')));
-    if (!D.user_ok) kids.push(h('div', { class: 'plate' }, h('p', { class: 'hint' }, D.user_why)));
+    if (!D.user_ok && !(!D.servers.length && /gibt es nicht|does not exist/.test(D.user_why))) kids.push(h('div', { class: 'plate' }, h('p', { class: 'hint' }, D.user_why)));
     info.replaceChildren(...kids);
   }
   function drawSum() {
     const sv = D.servers, run = sv.filter(x => x.state === 'running').length, pl = sv.reduce((a, x) => a + (x.players || []).length, 0), sz = sv.reduce((a, x) => a + (x.size_mb || 0), 0);
     sum.replaceChildren(...(sv.length ? [gmStat('Server', String(sv.length), null, null, run + ' laufen'), gmStat('Spieler online', String(pl)), gmStat('Gesamtgröße', fmtB(sz * 1048576)), gmStat('Freier Platz', nf(D.free_gb, 0) + ' GB', null, null, 'im Spiele-Ordner')] : []));
   }
-  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
+  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.problems, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
   function build(s, i) {
     const act = (a, label) => () => gmAct(s.id, a, label, load), stats = gmStats(s);
     const el = h('div', { class: 'plate gmcard', 'data-st': s.state, style: '--i:' + i },
@@ -253,10 +265,10 @@ function importDialog(D, done) {
 function ViewGameDetail(root, id) {
   let S0 = null, tab = (location.hash.match(/\?tab=(\w+)/) || [])[1] || 'console', sig = '', hkey = '', statsEl = null;
   if (/[?&]icon=1/.test(location.hash)) GM_ICON_OPEN = true;                  // Klick auf das Symbol: Einstellungen mit aufgeklapptem Symbol-Bereich
-  const headBox = h('div', { class: 'plate gmhead' }), tabs = h('div', { class: 'tabs', role: 'tablist' }), content = h('div');
+  const headBox = h('div', { class: 'plate gmhead' }), tabs = h('div', { class: 'tabs tabs7', role: 'tablist' }), content = h('div');
   root.append(h('div', { class: 'row', style: 'margin-bottom:8px' }, h('a', { class: 'btn lnk', href: '#/games' }, icon('back'), 'Alle Server')), headBox, tabs, content);
   const TABS = [['console', 'Konsole'], ['settings', 'Einstellungen'], ['players', 'Spieler'], ['plugins', 'Plugins / Mods'], ['files', 'Dateien'], ['backups', 'Sicherungen'], ['server', 'Server']];
-  let tabView = null;
+  let tabView = null, gone = false;
   const act = (a, label) => () => gmAct(id, a, label, poll);
   function drawHead() {
     const s = S0;
@@ -267,17 +279,24 @@ function ViewGameDetail(root, id) {
       statsEl, ...gmNotes(s));
   }
   function drawTabs() {
-    tabs.replaceChildren(...TABS.map(([k, t]) => h('button', { class: 'tab' + (tab === k ? ' on' : ''), role: 'tab', 'aria-selected': String(tab === k), onclick: () => { tab = k; drawTabs(); drawTab(); } }, t)));
+    tabs.replaceChildren(...TABS.map(([k, t]) => h('button', { class: 'tab' + (tab === k ? ' on' : ''), role: 'tab', 'aria-selected': String(tab === k), onclick: () => goTab(k) }, t)));
+  }
+  const unsaved = () => (tab === 'settings' || tab === 'server') && !!content.querySelector('button.btn.go:not(:disabled)');
+  async function goTab(k) {
+    if (k !== tab && unsaved() && !await confirmBox('Änderungen verwerfen?', 'Du hast Änderungen, die noch nicht gespeichert sind.', 'Verwerfen')) return;
+    tab = k; S.hash = '#/games/' + id + '?tab=' + k; history.replaceState(null, '', S.hash);   // Neu laden bleibt im selben Reiter
+    drawTabs(); drawTab();
   }
   function drawTab() {
     if (tabView && tabView.stop) tabView.stop();
     content.replaceChildren(); content.classList.remove('gmtabc'); void content.offsetWidth; content.classList.add('gmtabc');
-    tabView = ({ console: tConsole, settings: tSettings, players: tPlayers, plugins: tPlugins, files: tFiles, backups: tBackups, server: tServer })[tab](content, () => S0, poll, k => { tab = k; drawTabs(); drawTab(); });
+    tabView = ({ console: tConsole, settings: tSettings, players: tPlayers, plugins: tPlugins, files: tFiles, backups: tBackups, server: tServer })[tab](content, () => S0, poll, goTab);
   }
-  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
+  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.problems, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
   async function poll() {
     try {
       const d = await api('/api/games');
+      if (gone) return;                                  // Seite schon verlassen: nichts mehr zeichnen und keine Zeitgeber starten
       if (!d.enabled) { S.me.games = false; refreshNav(); location.hash = '#/overview'; return; }
       const s = d.servers.find(x => x.id === id);
       if (!s) { toast('Diesen Server gibt es nicht mehr.', 'bad'); location.hash = '#/games'; return; }
@@ -291,7 +310,7 @@ function ViewGameDetail(root, id) {
     } catch (e) { /* nächstes Mal */ }
   }
   poll();
-  return { poll: () => { if (!anyDialogOpen()) poll(); }, interval: 2500 };
+  return { poll: () => { if (!anyDialogOpen()) poll(); }, interval: 2500, dirty: unsaved, stop: () => { gone = true; if (tabView && tabView.stop) tabView.stop(); } };
 }
 
 function gmLogLines(text) {                                 // Protokoll mit Farben: Fehler rot, Warnungen gelb, Beitritte grün …
@@ -703,6 +722,10 @@ function tPlugins(root, get, refresh, goTab) {
   async function updOne(u) {
     try { await api('/api/games/plugin_update', { id: get().id, folder: u.folder, file: u.file }); toast('Aktualisiert. Gilt nach dem Start. Die alte Datei liegt in .sp-old.', 'ok'); await check(); } catch (e) { fail(e); }
   }
+  async function updDev(u) {
+    if (!await confirmBox('Entwickler-Build holen?', 'Das ist eine Vorabversion (' + u.dev.version + ', ' + u.dev.date + ') vom Entwickler. Sie ist weniger geprüft und kann Fehler haben. Mach vorher ein Backup. Die alte Datei bleibt in .sp-old liegen.', 'Entwickler-Build holen', 'stop')) return;
+    try { await api('/api/games/plugin_update', { id: get().id, folder: u.folder, file: u.file, dev: true }); toast('Entwickler-Build geladen. Gilt nach dem Start. Die alte Datei liegt in .sp-old.', 'ok'); await check(); } catch (e) { fail(e); }
+  }
   async function replaceFile(p, f, force) {
     if (!f) return;
     if (!/\.jar$/i.test(f.name)) return toast('Es muss eine .jar-Datei sein.', 'bad');
@@ -739,8 +762,19 @@ function tPlugins(root, get, refresh, goTab) {
         return h('div', { class: 'gmplug' + (p.enabled ? '' : ' off'), style: '--i:' + i },
           h('div', { class: 'row' }, h('div', { class: 'gmav', style: 'background:hsl(' + hue(p.name) + ' 50% 42%)' }, p.name.charAt(0).toUpperCase()), h('div', { class: 'grow', style: 'min-width:0' }, h('b', { style: 'word-break:break-word' }, p.name), h('div', { class: 'hint' }, (p.version ? 'Version ' + p.version + ' · ' : '') + fmtB(p.size))),
             rocker(p.enabled, async () => { await load({ op: 'toggle', folder: p.folder, name: p.file }); }, p.name)),
-          p.state && p.state !== 'unknown' ? h('div', { class: 'row wrap', style: 'gap:6px' }, p.state === 'loaded' ? h('span', { class: 'chip ok' }, '● geladen') : p.state === 'off' ? h('span', { class: 'chip' }, '○ ausgeschaltet') : h('span', { class: 'chip bad', title: p.why || '' }, '● nicht geladen'), p.why && p.state !== 'loaded' && p.state !== 'off' ? h('span', { class: 'hint', style: 'color:var(--bad);font-size:12.5px' }, p.why) : null) : null,
-          u ? h('div', { class: 'row wrap', style: 'gap:6px' }, u.status === 'update' ? h('span', { class: 'chip warn' }, 'Update ' + u.version) : u.status === 'ok' ? h('span', { class: 'chip ok' }, 'aktuell') : h('span', { class: 'chip', title: 'Auf Modrinth, Hangar, GitHub und SpigotMC nicht gefunden' }, 'Quelle unbekannt'),
+          p.state && p.state !== 'unknown' ? h('div', { class: 'row wrap', style: 'gap:6px' }, p.state === 'loaded' ? h('span', { class: 'chip ok' }, '● geladen') : p.state === 'incompat' ? h('span', { class: 'chip warn', title: p.why || '' }, '⚠ passt wahrscheinlich nicht zur Version') : p.state === 'untested' ? h('span', { class: 'chip warn', title: p.why || '' }, '⚠ Version laut Plugin nicht getestet') : p.state === 'off' ? h('span', { class: 'chip' }, '○ ausgeschaltet') : h('span', { class: 'chip bad', title: p.why || '' }, '● nicht geladen'), p.why && !['loaded', 'off', 'incompat', 'untested', 'failed'].includes(p.state) ? h('span', { class: 'hint', style: 'color:var(--bad);font-size:12.5px;overflow-wrap:anywhere;min-width:0' }, p.why) : null) : null,
+          p.selfupd ? h('div', { class: 'row wrap', style: 'gap:6px' }, h('span', { class: 'chip warn', title: p.selfupd }, '⚠ Plugin meldet: Update da')) : null,
+          (() => { const t = [['incompat', 'untested', 'failed'].includes(p.state) && p.why ? h('div', { class: 'hint', style: 'color:var(--bad);font-size:12.5px;overflow-wrap:anywhere' }, p.why) : null,
+          p.state === 'incompat' || p.state === 'failed' ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px' }, p.state === 'incompat' ? 'Das Protokoll zeigt einen Fehler, der zu diesem Plugin gehört. Es ist wahrscheinlich zu alt für diese Minecraft-Version. Hol die neueste Version, auch wenn „aktuell“ dasteht: Manche Entwickler bieten die passende nur als Entwickler-Build an.' : 'Das Plugin ließ sich nicht starten. Meist ist es zu alt oder zu neu für diese Minecraft-Version. Hol die passende Version und starte den Server neu.') : null,
+          p.state === 'untested' ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px' }, 'Das Plugin schreibt selbst ins Protokoll, dass es deine Minecraft-Version noch nicht kennt. Es kann trotzdem laufen. Schau, ob es ein Update gibt.') : null,
+          p.selfupd ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px;overflow-wrap:anywhere' }, h('span', null, 'Das Plugin meldet selbst im Protokoll, dass es ein Update gibt:'), ' ', p.selfupd) : null,
+          u && u.status !== 'unknown' && u.compat === 'untested' ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px' }, h('span', null, 'Der Entwickler nennt deine Minecraft-Version nicht als getestet.'), u.tested && u.tested.length ? h('span', null, ' Genannt:') : null, u.tested && u.tested.length ? ' ' + u.tested.join(', ') : null) : null,
+          u && u.status !== 'unknown' && u.compat === 'unknown' ? h('div', { class: 'hint', style: 'font-size:12.5px' }, 'Diese Quelle sagt nichts dazu, ob es zu deiner Minecraft-Version passt.') : null,
+          ].filter(Boolean); return t.length ? h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600;font-size:13px' }, 'Details anzeigen'), h('div', { class: 'stack', style: 'gap:6px;margin-top:6px' }, ...t)) : null; })(),
+          u && u.dev ? h('div', { class: 'row wrap', style: 'gap:6px' }, h('span', { class: 'chip warn', title: 'Vorabversion des Entwicklers, weniger geprüft' }, h('span', null, 'Entwickler-Build'), ' ' + u.dev.version + ' · ' + u.dev.date),
+            u.dev.auto ? h('button', { class: 'btn grey sm', onclick: () => updDev(u) }, 'Entwickler-Build holen …') : null,
+            u.dev.page ? h('a', { class: 'btn grey sm', href: u.dev.page, target: '_blank', rel: 'noopener noreferrer' }, 'Seite öffnen') : null) : null,
+          u ? h('div', { class: 'row wrap', style: 'gap:6px' }, u.status === 'update' ? h('span', { class: 'chip warn' }, 'Update ' + u.version) : u.status === 'ok' ? (p.state === 'incompat' || p.state === 'failed' ? h('span', { class: 'chip', title: 'Laut Quelle die neueste Version, aber der Server meldet ein Problem' }, 'aktuell laut Quelle') : h('span', { class: 'chip ok', title: 'Das ist die neueste Version bei dieser Quelle. Es sagt nicht, ob sie zu deiner Minecraft-Version passt.' }, 'aktuell')) : h('span', { class: 'chip', title: 'Auf Modrinth, Hangar, GitHub und SpigotMC nicht gefunden' }, 'Quelle unbekannt'),
             u.source_name ? h('span', { class: 'chip info' }, u.source_name) : null) : null,
           h('div', { class: 'row wrap', style: 'gap:6px' },
             u && u.status === 'update' && u.auto ? h('button', { class: 'btn go sm', onclick: () => updOne(u) }, 'Aktualisieren') : null,
@@ -1146,7 +1180,7 @@ function webUpdateSite(sid, cb) {                               // Knopf „Webs
 function ViewWebSite(root, sid) {
   const box = h('div', { class: 'stack' });
   root.append(h('a', { class: 'btn lnk', href: '#/web', style: 'align-self:flex-start' }, '← Alle Webseiten'), box);
-  let D = null, S1 = null, edit = null, base = '', cwd = '', files = null, stats = null, range = '24', shown = {}, sig = '', tab = 'over';
+  let D = null, S1 = null, edit = null, base = '', cwd = '', files = null, stats = null, range = '24', shown = {}, sig = '', tab = (location.hash.match(/\?tab=(\w+)/) || [])[1] || 'over';
   const key = () => JSON.stringify(edit), dirty = () => S1 && key() !== base;
   const date = t => new Date(t * 1000).toLocaleDateString(LOC());
   const sumTxt = t => h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, t);
@@ -1219,7 +1253,7 @@ function ViewWebSite(root, sid) {
   async function loadStats() { try { const n = await api('/api/web/stats', { id: sid }); const same = stats && JSON.stringify(n) === JSON.stringify(stats); stats = n; if (tab === 'log' && !same) { calm = true; sig = ''; await load(false); calm = false; } } catch (e) { calm = false; if (!stats) fail(e); } }
   const inp = (label, k, attrs, hint) => h('label', { class: 'field' }, h('span', null, label), h('input', Object.assign({ type: 'text', value: edit[k], 'aria-label': label, oninput: e => { edit[k] = e.target.value; markDirty(); } }, attrs || {})), hint ? h('span', { class: 'hint' }, hint) : null);
   function markDirty() { const b = box.querySelector('.gmsave'); if (!b) return draw(); b.style.display = dirty() ? '' : 'none'; }
-  const go = t => { tab = t; sig = ''; draw(); window.scrollTo(0, 0); if (t === 'log') loadStats(); };
+  const go = t => { tab = t; sig = ''; S.hash = '#/web/' + sid + '?tab=' + t; history.replaceState(null, '', S.hash); draw(); window.scrollTo(0, 0); if (t === 'log') loadStats(); };
   const tunnelOn = () => S1.quick.on || D.tunnel.own.set || D.tunnel.ext;
 
   function tabOver() {
@@ -1337,8 +1371,8 @@ function ViewWebSite(root, sid) {
     }
   }
   let n_after = null, calm = false, logOpen = false;
-  load(true);
-  return { poll: () => { if (!anyDialogOpen() && !dirty()) { if (tab === 'log') loadStats(); else load(false); } }, interval: 8000 };
+  load(true).then(() => { if (tab === 'log' && S1) loadStats(); });
+  return { poll: () => { if (!anyDialogOpen() && !dirty()) { if (tab === 'log') loadStats(); else load(false); } }, interval: 8000, dirty: () => !!dirty() };
 }
 
 const PAGES = [
@@ -1346,7 +1380,12 @@ const PAGES = [
   ['files', 'Dateien', 'folder', true, ViewFiles], ['services', 'Dienste', 'power', true, ViewServices], ['network', 'Netzwerk', 'net', true, ViewNetwork, 'Netz'], ['remote', 'Fernzugriff', 'shield', true, ViewRemote, 'Fern'], ['games', 'Spiele', 'game', true, ViewGames], ['web', 'Webseiten', 'web', true, ViewWeb, 'Web'], ['server', 'Server', 'server', true, ViewServer],
 ];
 let pollT = null;
-function stopPoll() { clearInterval(pollT); pollT = null; S.view = null; }
+function stopView() {                                           // alte Seite ganz beenden: auch ihre eigenen Zeitgeber (Konsole, Countdown …)
+  clearInterval(pollT); pollT = null;
+  if (S.view && S.view.stop) S.view.stop();
+  S.view = null;
+}
+function stopPoll() { stopView(); document.querySelectorAll('dialog[open]').forEach(d => d.close()); S.hash = null; }
 async function logout() { try { await api('/api/logout', {}); } catch (e) { /* egal */ } S.me = null; showLogin(); }
 
 const pageVisible = p => (!p[3] || S.me.admin) && !(p[0] === 'games' && !S.me.games) && !(p[0] === 'web' && !S.me.web) && !((S.me.hide || []).includes(p[0]));      // Spiele nur wenn eingeschaltet, NAS/Dateien/Netzwerk nur wenn nicht ausgeblendet
@@ -1356,13 +1395,13 @@ function navFill(nav) {
   for (const p of vis) if (main4.length < 4 && !main4.includes(p)) main4.push(p);
   if (vis.length <= 5) main4 = vis;                              // wenige Seiten: alle passen in die Leiste, kein „Mehr“
   const GRP = { backup: 'Speicher', users: 'Verwaltung', games: 'Apps', server: 'System' };
-  nav.replaceChildren(...vis.flatMap(p => [GRP[p[0]] && vis.length > 5 ? h('div', { class: 'navgrp' }, GRP[p[0]]) : null, h('a', { class: 'nl' + (main4.includes(p) ? '' : ' sec'), href: '#/' + p[0], 'data-p': p[0] }, icon(p[2]), h('span', { class: 'nt' }, h('span', { class: 'long' }, p[1]), h('span', { class: 'short' }, p[5] || p[1])))]).filter(Boolean),
+  nav.replaceChildren(...vis.flatMap(p => [GRP[p[0]] && vis.length > 5 ? h('div', { class: 'navgrp' }, GRP[p[0]]) : null, h('a', { class: 'nl' + (main4.includes(p) ? '' : ' sec'), href: '#/' + p[0], 'data-p': p[0], onclick: () => { if (location.hash === '#/' + p[0]) window.scrollTo({ top: 0, behavior: 'smooth' }); } }, icon(p[2]), h('span', { class: 'nt' }, h('span', { class: 'long' }, p[1]), h('span', { class: 'short' }, p[5] || p[1])))]).filter(Boolean),
     ...(vis.length > main4.length ? [h('button', { class: 'nl more', type: 'button', 'aria-label': 'Mehr Seiten', onclick: navMore }, icon('more'), h('span', { class: 'nt' }, h('span', { class: 'short' }, 'Mehr')))] : []));
 }
 function navMore() {                                            // Handy: alle Seiten, Benutzer und Abmelden auf einen Blick
   const cur = S.page;
   let d = null;
-  const grid = h('div', { class: 'moregrid' }, ...PAGES.filter(pageVisible).map(p => h('a', { class: 'moreit' + (p[0] === cur ? ' on' : ''), href: '#/' + p[0], onclick: () => d.close() }, icon(p[2]), h('span', null, p[1]))));
+  const grid = h('div', { class: 'moregrid' }, ...PAGES.filter(pageVisible).map(p => h('a', { class: 'moreit' + (p[0] === cur ? ' on' : ''), href: '#/' + p[0], onclick: () => { d.close(); if (location.hash === '#/' + p[0]) window.scrollTo({ top: 0, behavior: 'smooth' }); } }, icon(p[2]), h('span', null, p[1]))));
   d = dialog('Alle Seiten', h('div', { class: 'stack' }, grid, h('div', { class: 'row moreme' }, h('span', { class: 'av' }, S.me.user[0].toUpperCase()), h('div', { class: 'grow' }, h('b', null, S.me.user), h('div', { class: 'hint' }, (S.me.admin ? 'Administrator' : 'Benutzer') + ' · Version ' + (S.me.version || ''))), h('button', { class: 'btn grey sm', onclick: () => { d.close(); logout(); } }, 'Abmelden'))), []);
 }
 function navMark(cur) {                                         // aktive Seite markieren; liegt sie im „Mehr“-Menü, leuchtet „Mehr“
@@ -1389,15 +1428,25 @@ function route() {
   if (!S.me) return;
   let name = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'overview';
   let p = PAGES.find(x => x[0] === name && pageVisible(x)) || PAGES[0];
-  navMark(p[0]);
   const main = document.getElementById('main'); if (!main) return;
-  clearInterval(pollT); showMotion(1200); main.replaceChildren(); window.scrollTo(0, 0);
+  if (p[0] !== name) history.replaceState(null, '', '#/' + p[0]);               // unbekannte oder ausgeschaltete Seite: Adresse richtigstellen
+  const hash = location.hash;
+  if (S.view && S.hash !== hash && S.view.dirty && S.view.dirty()) {            // Ungespeichertes: erst fragen, sonst bleibt man auf der Seite
+    history.replaceState(null, '', S.hash);
+    if (!anyDialogOpen()) confirmBox('Änderungen verwerfen?', 'Du hast Änderungen, die noch nicht gespeichert sind.', 'Verwerfen').then(ok => { if (ok) { S.view.dirty = null; location.hash = hash; } });
+    return;
+  }
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());            // offene Fenster gehören zur alten Seite
+  navMark(p[0]);
+  if (S.view && S.page === p[0] && S.view.nav && main.firstChild) { S.hash = hash; S.view.nav(); return; }
+  stopView(); S.hash = hash; showMotion(1200); main.replaceChildren(); window.scrollTo(0, 0);
   document.querySelectorAll('.navprog').forEach(x => x.remove()); { const np = h('div', { class: 'navprog' }); document.body.append(np); setTimeout(() => np.remove(), 900); }
   S.page = p[0]; document.title = p[1] + ' – ServerPanel';
   S.view = p[4](main);
   if (S.view && S.view.interval) pollT = setInterval(() => { if (!document.hidden && S.view) S.view.poll(); }, S.view.interval);
 }
 window.addEventListener('hashchange', route);
+window.addEventListener('beforeunload', ev => { if (S.view && S.view.dirty && S.view.dirty()) { ev.preventDefault(); ev.returnValue = ''; } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view && S.view.interval) S.view.poll(); });
 
 async function boot() {

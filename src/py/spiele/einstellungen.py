@@ -166,12 +166,27 @@ def gm_plugin_states(rec, entries):
             k = gm_norm(m.group(1).replace(".jar", ""))
             bad[k] = True
             why.setdefault(k, re.sub(r"^\[[^\]]*\]\s*(\[[^\]]*\]:?\s*)?", "", line_of(m.start()).strip())[:160])
+    tmp = {}
+    try:
+        gm_scan_problems(rec, tmp, txt.splitlines())              # Fehler, die auf ein zu altes/neues Plugin hindeuten (nur mit Beleg im Protokoll)
+    except Exception:
+        pass
+    incompat = {gm_norm(x["plugin"]): x["text"] for x in tmp.get("problems", []) if x.get("plugin") and x.get("kind") not in ("java", "untested")}
+    untested = {gm_norm(x["plugin"]): x["text"] for x in tmp.get("problems", []) if x.get("plugin") and x.get("kind") == "untested"}
     out = {}
     for fn, name in entries:
         if fn.endswith(".disabled"):
             out[fn] = ("off", "")
             continue
         keys = [gm_norm(fn[:-4]), gm_norm(name)]
+        inc = next((v for k, v in incompat.items() if any(k == x or (len(k) >= 4 and x.startswith(k)) for x in keys if x)), None)
+        if inc and not any(k in bad for k in keys):
+            out[fn] = ("incompat", inc)
+            continue
+        unt = next((v for k, v in untested.items() if any(k == x for x in keys if x)), None)
+        if unt and not any(k in bad for k in keys):
+            out[fn] = ("untested", unt)
+            continue
         hit = next((k for k in bad if any(k == x or (len(k) >= 4 and x.startswith(k)) for x in keys if x)), None)
         if hit:
             out[fn] = ("failed", why.get(hit, ""))
@@ -211,8 +226,12 @@ def api_games_plugins(req):
                 n, v = gm_plugin_meta(p)
                 out.append({"folder": folder, "file": fn, "name": n or fn.split(".jar")[0], "version": v, "enabled": not fn.endswith(".disabled"), "size": os.path.getsize(p)})
     st = gm_plugin_states(rec, [(x["file"], x["name"]) for x in out if x["folder"] == "plugins"]) if rec.get("kind") != "fabric" else {}
+    lg = gm_log_fresh(rec, 800_000)
+    lg = lg[max(0, lg.rfind("Starting minecraft server version")):]
+    su = gm_plugin_selfupd(rec, lg)
     for x in out:
         x["state"], x["why"] = st.get(x["file"], ("", "")) if x["folder"] == "plugins" else ("", "")
+        x["selfupd"] = su.get(gm_norm(x["name"]), "") if x["folder"] == "plugins" else ""
     return {"items": out, "running": gm_running(rec), "kind": rec.get("kind"), "folders": gm_plugin_dirs(rec)}
 
 
@@ -345,7 +364,7 @@ def gm_src_hangar(rec, name, cur):
         fi = d.get("fileInfo") or {}
         if url and fi.get("name"):
             page = f"https://hangar.papermc.io/{(hit.get('namespace') or {}).get('owner', '')}/{slug}"
-            return {"source": "hangar", "version": str(v.get("name") or ""), "url": url, "filename": fi["name"], "hashes": {"sha256": fi.get("sha256Hash")} if fi.get("sha256Hash") else {}, "page": page}
+            return {"source": "hangar", "version": str(v.get("name") or ""), "url": url, "filename": fi["name"], "hashes": {"sha256": fi.get("sha256Hash")} if fi.get("sha256Hash") else {}, "page": page, "compat": "yes" if pv else "unknown"}
     return None
 
 
@@ -358,7 +377,7 @@ def gm_src_github(rec, site, cur):
     if not assets:
         return None
     a = assets[0]
-    return {"source": "github", "version": str(rel.get("tag_name") or ""), "url": a.get("browser_download_url") or "", "filename": a["name"], "hashes": {}, "page": f"https://github.com/{m.group(1)}/{m.group(2)}/releases"}
+    return {"source": "github", "version": str(rel.get("tag_name") or ""), "url": a.get("browser_download_url") or "", "filename": a["name"], "hashes": {}, "page": f"https://github.com/{m.group(1)}/{m.group(2)}/releases", "gh": f"{m.group(1)}/{m.group(2)}"}
 
 
 def gm_src_spiget(rec, name, cur):
@@ -373,7 +392,11 @@ def gm_src_spiget(rec, name, cur):
     v = gm_json(f"https://api.spiget.org/v2/resources/{int(hit['id'])}/versions/latest") or {}
     if not v.get("name"):
         return None
-    return {"source": "spiget", "version": str(v["name"]), "url": "", "filename": "", "hashes": {}, "page": f"https://www.spigotmc.org/resources/{int(hit['id'])}/", "auto": False}
+    det = gm_json(f"https://api.spiget.org/v2/resources/{int(hit['id'])}") or {}
+    tested = [str(x) for x in (det.get("testedVersions") or []) if re.fullmatch(r"[\w.\-]{1,20}", str(x))][:40]
+    mg = re.match(r"^https://github\.com/([\w.\-]+/[\w.\-]+?)(?:\.git)?(?:/.*)?$", str(det.get("sourceCodeLink") or ""))
+    return {"source": "spiget", "version": str(v["name"]), "url": "", "filename": "", "hashes": {}, "page": f"https://www.spigotmc.org/resources/{int(hit['id'])}/", "auto": False,
+            "tested": tested, "gh": mg.group(1) if mg else ""}
 
 
 def gm_resolve_plugin(rec, folder, fn, mr):
@@ -387,6 +410,7 @@ def gm_resolve_plugin(rec, folder, fn, mr):
         hs = f.get("hashes") or {}
         res = {"source": "modrinth", "version": str(v.get("version_number") or ""), "url": f.get("url") or "", "filename": f.get("filename") or "", "hashes": hs, "page": ""}
         res["status"] = "ok" if hs.get("sha1") == h1 else "update"
+        res["compat"] = "yes"
         return res
     for fnc, arg in ((gm_src_hangar, name), (gm_src_github, site), (gm_src_spiget, name)):
         ck = (fnc.__name__, rec.get("kind"), rec.get("version"), arg)
@@ -403,10 +427,45 @@ def gm_resolve_plugin(rec, folder, fn, mr):
             res = dict(res)
             nw = gm_newer(res["version"], cur)
             res["status"] = "update" if nw else ("ok" if nw is False else "unknown")
+            if "compat" not in res:                                   # was die Quelle über die Minecraft-Version sagt
+                tl, ver = res.get("tested"), str(rec.get("version") or "")
+                res["compat"] = "unknown" if not tl or not ver else ("tested" if any(ver == t or ver.startswith(t + ".") or t.startswith(ver) for t in tl) else "untested")
+            if not res.get("gh"):
+                mg = re.match(r"^https?://(?:www\.)?github\.com/([\w.\-]+/[\w.\-]+?)(?:\.git)?(?:/.*)?$", site or "")
+                res["gh"] = mg.group(1) if mg else ""
             if res["status"] == "update" and res.get("auto") is not False:
                 res["auto"] = bool(res.get("url"))
             return res
     return {"status": "unknown", "source": "", "version": "", "url": "", "filename": "", "hashes": {}, "page": ""}
+
+
+GM_DEV_CACHE = {}
+
+
+def gm_dev_build(repo):
+    """Neuester Entwickler-Build (Vorabversion mit .jar) auf GitHub, wenn er neuer ist als die letzte normale Version. Nur zum einzelnen Holen, nie automatisch."""
+    if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo or ""):
+        return None
+    c = GM_DEV_CACHE.get(repo)
+    if c and time.time() - c[0] < 600:
+        return c[1]
+    res = None
+    try:
+        rels = gm_json(f"https://api.github.com/repos/{repo}/releases?per_page=15")
+        rels = [r for r in rels if isinstance(r, dict) and not r.get("draft")] if isinstance(rels, list) else []
+        stable = max([str(r.get("published_at") or "") for r in rels if not r.get("prerelease")] or [""])
+        for r in sorted((r for r in rels if r.get("prerelease")), key=lambda r: str(r.get("published_at") or ""), reverse=True):
+            assets = [a for a in (r.get("assets") or []) if isinstance(a, dict) and str(a.get("name", "")).endswith(".jar") and not re.search(r"sources|javadoc|api\.jar", str(a.get("name", "")), re.I)]
+            if assets and str(r.get("published_at") or "") > stable:
+                a = assets[0]
+                dg = str(a.get("digest") or "")
+                res = {"version": str(r.get("tag_name") or r.get("name") or "")[:60], "date": str(r.get("published_at") or "")[:10], "url": a.get("browser_download_url") or "", "filename": a["name"],
+                       "hashes": {"sha256": dg[7:]} if re.fullmatch(r"sha256:[0-9a-f]{64}", dg) else {}, "page": f"https://github.com/{repo}/releases/tag/{quote(str(r.get('tag_name') or ''))}"}
+                break
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        res = None
+    GM_DEV_CACHE[repo] = (time.time(), res)
+    return res
 
 
 def api_games_plugin_check(req):
@@ -421,7 +480,9 @@ def api_games_plugin_check(req):
         res = list(ex.map(lambda t: gm_resolve_plugin(rec, t[0], t[1], mr), files))
     items = []
     for (folder, fn), r in zip(files, res):
-        items.append({"folder": folder, "file": fn, "status": r["status"], "version": r["version"] if r["status"] == "update" else "", "source": r["source"], "source_name": GM_SRC_NAMES.get(r["source"], ""),
+        dv = gm_dev_build(r.get("gh")) if r.get("gh") else None
+        items.append({"folder": folder, "file": fn, "compat": r.get("compat", "unknown"), "tested": (r.get("tested") or [])[-4:],
+                      "dev": {"version": dv["version"], "date": dv["date"], "page": dv["page"] if dv["page"].startswith("https://") else "", "auto": bool(dv["url"])} if dv else None, "status": r["status"], "version": r["version"] if r["status"] == "update" else "", "source": r["source"], "source_name": GM_SRC_NAMES.get(r["source"], ""),
                       "auto": bool(r.get("auto", True)) and bool(r.get("url")), "page": r.get("page") if str(r.get("page", "")).startswith("https://") else ""})
     return {"items": items}
 
@@ -442,7 +503,12 @@ def api_games_plugin_update(req):
         raise ApiError("Diese Datei gibt es nicht.")
     cur = gm_file_hash(full)
     r = gm_resolve_plugin(rec, folder, name, gm_mr_latest(rec, folder, [cur]))
-    if r["status"] == "ok":
+    if b.get("dev") is True:                                          # Entwickler-Build: nur einzeln und nur auf ausdrücklichen Wunsch
+        dv = gm_dev_build(r.get("gh")) if r.get("gh") else None
+        if not dv:
+            raise ApiError("Für dieses Plugin wurde kein Entwickler-Build gefunden.")
+        r = dict(dv, status="update", source="github")
+    elif r["status"] == "ok":
         raise ApiError("Das ist schon die neueste Version.")
     if r["status"] != "update":
         raise ApiError("Dafür wurde keine passende neuere Version gefunden.")
@@ -489,7 +555,7 @@ def api_games_plugin_update(req):
     os.replace(dest + ".sp-tmp", dest)
     if dest != full:
         os.remove(full)
-    audit(req.user, f"Spiele: {folder}/{name} von „{rec['name']}“ auf {str(r.get('version') or '')[:30]} aktualisiert ({GM_SRC_NAMES.get(r['source'], '')})")
+    audit(req.user, f"Spiele: {folder}/{name} von „{rec['name']}“ auf {str(r.get('version') or '')[:30]} aktualisiert ({GM_SRC_NAMES.get(r['source'], '')}{', Entwickler-Build' if b.get('dev') is True else ''})")
     return {"ok": True, "file": dest_name}
 
 

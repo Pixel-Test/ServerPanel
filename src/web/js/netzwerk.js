@@ -173,7 +173,7 @@ function ViewNetwork(root) {
     drawPend();
     const nics = N.interfaces, be = { networkmanager: 'NetworkManager', ifupdown: 'ifupdown (/etc/network/interfaces)', networkd: 'systemd-networkd', unknown: 'unbekannt' }[N.backend];
     const rows = [];
-    rows.push(h('div', { class: 'hint' }, 'Das Netzwerk wird auf diesem Server mit ' + be + ' eingerichtet. ' + (N.writable ? 'Das ServerPanel kann die IP-Adresse hier ändern.' : 'Das ServerPanel zeigt die Einstellungen an, ändern kannst du sie bei dieser Art der Einrichtung nur von Hand.')));
+    rows.push(h('div', { class: 'hint' }, (N.backend === 'unknown' ? 'Womit das Netzwerk auf diesem Server eingerichtet wird, ist nicht erkennbar. ' : 'Das Netzwerk wird auf diesem Server mit ' + be + ' eingerichtet. ') + (N.writable ? 'Das ServerPanel kann die IP-Adresse hier ändern.' : 'Das ServerPanel zeigt die Einstellungen an, ändern kannst du sie bei dieser Art der Einrichtung nur von Hand.')));
     if (!nics.length) rows.push(h('div', { class: 'notice' }, 'Es wurde keine Netzwerkkarte gefunden.'));
     nics.forEach(n => rows.push(h('div', { class: 'li nicrow', style: 'align-items:flex-start' }, lampOf(n.state === 'up'),
       h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'nm' }, n.name, ' ', h('span', { class: 'chip' }, n.kind === 'wlan' ? 'WLAN' : 'Kabel'), ' ', n.state === 'up' ? h('span', { class: 'chip ok' }, 'verbunden') : h('span', { class: 'chip bad' }, n.carrier ? 'aus' : 'kein Kabel')),
@@ -184,7 +184,7 @@ function ViewNetwork(root) {
     rows.push(h('div', { class: 'row wrap' }, h('span', { class: 'nm' }, 'DNS-Server'), h('span', { class: 'hint' }, (N.dns.servers.length ? N.dns.servers.join(', ') : 'keine eingetragen') + (N.dns.stub ? ' (über systemd-resolved)' : ''))));
     nicBox.replaceChildren(...rows);
     const main = nics.find(n => n.state === 'up' && n.v4.length);
-    F.nic.sum.textContent = main ? main.name + ': ' + main.v4[0].addr + (main.speed ? ' · ' + speedTxt(main) : '') : 'nicht verbunden';
+    F.nic.sum.textContent = main ? main.name + ': ' + main.v4[0].addr + (main.speed ? ' · ' + speedTxt(main) : '') : nics.some(n => n.state === 'up') ? 'verbunden, ohne IPv4-Adresse' : 'nicht verbunden';
     // Name
     const hn = h('input', { type: 'text', value: N.hostname, maxlength: 63, 'aria-label': 'Name des Servers', style: 'max-width:320px' });
     hostBox.replaceChildren(h('p', { class: 'hint' }, 'So heißt der Server im Netzwerk und in Telegram-Nachrichten. Nur Kleinbuchstaben, Ziffern und Bindestriche. Die Anmeldung und das ServerPanel laufen unverändert weiter.'),
@@ -212,6 +212,6 @@ function ViewNetwork(root) {
   testBox.replaceChildren(h('p', { class: 'hint' }, 'Prüft der Reihe nach: Kabel, Router, Internet, Namen und Webseiten. So siehst du, wo es hakt.'), h('div', null, h('button', { class: 'btn blue', onclick: guardClick(runCheck) }, 'Jetzt prüfen')));
   F.test.sum.textContent = 'Kabel, Router, Internet, DNS';
   drawTools(); load(); loadPorts();
-  return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000 };
+  return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000, stop: () => { clearInterval(countT); fw.stop(); } };
 }
 

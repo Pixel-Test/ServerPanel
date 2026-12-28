@@ -223,6 +223,18 @@ ROUTES = {
     ("POST", "/api/restore/system"): (api_restore_system, "admin"),
     ("POST", "/api/backup/delete"): (api_backup_delete, "admin"),
     ("POST", "/api/backup/selftest"): (api_backup_selftest, "admin"),
+    ("GET", "/api/cloud/status"): (api_cloud_status, "admin"),
+    ("POST", "/api/cloud/install"): (api_cloud_install, "admin"),
+    ("POST", "/api/cloud/connect"): (api_cloud_connect, "admin"),
+    ("POST", "/api/cloud/disconnect"): (api_cloud_disconnect, "admin"),
+    ("POST", "/api/cloud/settings"): (api_cloud_settings, "admin"),
+    ("POST", "/api/cloud/run"): (api_cloud_run, "admin"),
+    ("POST", "/api/cloud/cancel"): (api_cloud_cancel, "admin"),
+    ("GET", "/api/cloud/versions"): (api_cloud_versions, "admin"),
+    ("GET", "/api/cloud/browse"): (api_cloud_browse, "admin"),
+    ("POST", "/api/cloud/restore"): (api_cloud_restore, "admin"),
+    ("GET", "/api/restore/cloud/info"): (api_restore_cloud_info, "admin"),
+    ("POST", "/api/restore/cloud/system"): (api_restore_cloud_system, "admin"),
 }
 
 COOKIE = "sp_session"
@@ -391,6 +403,8 @@ def serve():
     SAMPLER.sample()
     SAMPLER.start()
     threading.Thread(target=scheduler, daemon=True).start()
+    cloud_load()
+    threading.Thread(target=cloud_scheduler, daemon=True).start()
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=tg_poller, daemon=True).start()
     srv = Server(("0.0.0.0", PORT), Handler)

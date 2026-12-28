@@ -73,6 +73,14 @@ function ViewRemote(root) {
       nodes.push(h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindung', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, D.version || '')),
         row(up ? 'Verbunden' : 'Nicht verbunden', up ? 'Adresse im NetBird-Netz: ' + st.ip + (st.fqdn ? ' (' + st.fqdn + ')' : '') + ' · Geräte online: ' + st.peers_up + ' von ' + st.peers_total : (st && !st.daemon ? 'Der NetBird-Dienst antwortet nicht: ' + (st.text || '') : 'Verbinde den Server mit deinem NetBird-Netz.'),
           up ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { if (!await confirmBox('Verbindung trennen?', 'Du erreichst den Server dann nicht mehr von außen.', 'Trennen')) return; try { await api('/api/nb/down', {}); toast('Getrennt.', 'ok'); sig = ''; load(); } catch (e) { fail(e); } }) }, 'Trennen') : D.login && D.login.state === 'waiting' ? null : h('button', { class: 'btn blue sm', onclick: guardClick(startLogin) }, 'Mit NetBird-Konto anmelden'))));
+      nodes.push(h('details', { class: 'gmgroup', open: up ? '' : null }, h('summary', { class: 'gh', style: 'cursor:pointer' }, 'Anmeldung läuft ab? Ablaufzeit einstellen'), h('div', { class: 'stack', style: 'padding:4px 18px 16px' },
+        h('div', null, 'Steht in der NetBird-Verwaltung „Login required“, ist die Anmeldung dieses Servers abgelaufen. Das regelt dein NetBird-Konto, nicht das Panel. Standard sind 24 Stunden. Du kannst die Zeit verlängern (1 Stunde bis 180 Tage) oder das Ablaufen ganz ausschalten.'),
+        h('ol', { style: 'padding-left:20px;margin:0' },
+          h('li', { style: 'margin-bottom:8px' }, h('b', null, 'Nur für diesen Server:'), ' ', 'In der NetBird-Verwaltung unter „Peers“ den Server öffnen und „Session Expiration“ ausschalten. Dann läuft nur dieser Server nie ab.'),
+          h('li', { style: 'margin-bottom:8px' }, h('b', null, 'Für alle Geräte:'), ' ', 'In der NetBird-Verwaltung „Settings“ → „Authentication“ öffnen. Bei „Peer Session Expiration“ die Zeit ändern oder den Schalter ausschalten.'),
+          h('li', null, h('b', null, 'Abgelaufen?'), ' ', 'Einmal neu anmelden („Mit NetBird-Konto anmelden“). Danach gilt die neue Einstellung.')),
+        h('div', { class: 'hint' }, 'Mit Setup-Key verbundene Geräte laufen nie ab. Das Panel ändert nichts im NetBird-Konto und braucht dafür keinen Zugangsschlüssel (Token).'),
+        h('div', null, h('a', { href: 'https://app.netbird.io', target: '_blank', rel: 'noopener noreferrer' }, 'NetBird-Verwaltung öffnen'), ' · ', h('a', { href: 'https://docs.netbird.io/manage/settings/enforce-periodic-user-authentication', target: '_blank', rel: 'noopener noreferrer' }, 'Anleitung von NetBird (englisch)')))));
       if (!up) {
         const lg = D.login || {};
         if (lg.state === 'waiting') nodes.push(h('div', { class: 'notice' }, h('b', null, 'Anmeldung läuft. '), lg.url ? 'Öffne diesen Link, melde dich bei NetBird an und bestätige das Gerät. Diese Seite erkennt die Verbindung selbst.' : 'Der Anmelde-Link wird geholt …',
@@ -96,5 +104,5 @@ function ViewRemote(root) {
     box.replaceChildren(...nodes);
   }
   load();
-  return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 10000 };
+  return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 10000, stop: () => { clearInterval(fastT); } };
 }

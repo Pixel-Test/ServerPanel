@@ -3,6 +3,7 @@
 /* ===================== Grundbausteine ===================== */
 const NS = 'http://www.w3.org/2000/svg';
 const S = { me: null, page: null, view: null, lampTested: false, bkTab: 'status' };
+try { const t = sessionStorage.getItem('sp_bktab'); if (['status', 'restore', 'cloud', 'settings'].includes(t)) S.bkTab = t; } catch (e) { /* egal */ }
 
 function add(e, kids) {
   for (const k of kids.flat(Infinity)) {
