@@ -233,6 +233,8 @@ ROUTES = {
     ("GET", "/api/cloud/versions"): (api_cloud_versions, "admin"),
     ("GET", "/api/cloud/browse"): (api_cloud_browse, "admin"),
     ("POST", "/api/cloud/restore"): (api_cloud_restore, "admin"),
+    ("GET", "/api/restore/cloud/info"): (api_restore_cloud_info, "admin"),
+    ("POST", "/api/restore/cloud/system"): (api_restore_cloud_system, "admin"),
 }
 
 COOKIE = "sp_session"

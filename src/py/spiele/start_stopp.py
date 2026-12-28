@@ -272,7 +272,7 @@ def gm_start_once(rec, who="panel"):
             raise ApiError("Der Server ist direkt nach dem Start wieder beendet. " + (gm_why(rec) or "Sieh in die Konsole (Protokoll), was passiert ist."))
     rec.pop("err", None)
     rt = GM_RUNTIME.setdefault(rec["id"], {})
-    rt.update(players=set(), pos=0, ready=False, started=time.time(), stopped_clean=False, seen_ready=False, spar_active=False, timed=False)
+    rt.update(players=set(), pos=0, ready=False, started=time.time(), stopped_clean=False, seen_ready=False, spar_active=False, timed=False, problems=[], ino=None)
     rt.pop("empty_since", None)
     rec["want"], rec["last_start"] = True, int(time.time())
     gm_rec_save(rec["id"], rec)
@@ -367,6 +367,97 @@ GM_RE_TICKQ = re.compile(r"Average time per tick:\s*([\d.]+)\s*ms")
 GM_RE_LIST = re.compile(r"There are (\d+) of a max of (\d+) players online:?\s*(.*)$")
 
 
+GM_RE_PROB = re.compile(r"java\.lang\.(AbstractMethodError|NoSuchMethodError|NoSuchFieldError|NoClassDefFoundError|IncompatibleClassChangeError|UnsupportedClassVersionError)(?::\s*(.*))?")
+GM_RE_APIVER = re.compile(r"Unsupported API version (\S+) for plugin (\S+)")
+GM_RE_UNTESTED = re.compile(r"\]: \[([^\]]+)\] (Version \(MC: [\w.\-]+\) has not yet been tested[^\n]*)")
+GM_RE_SELFUPD = re.compile(r"\]: \[([^\]]+)\] .*(?:new update available|update (?:is )?available|newer version (?:is )?available)", re.I)
+GM_RE_PKG = re.compile(r"\b[a-z]\w*(?:[./][a-z]\w*){2,}")
+GM_RE_JARREF = re.compile(r"\[([A-Za-z0-9_.+\-]+\.jar)(?::[^\]]*)?\]")
+GM_PKG_SKIP = ("java.", "javax.", "jdk.", "sun.", "net.minecraft.", "org.bukkit.", "io.papermc.", "io.netty.", "com.mojang.", "org.spigotmc.", "org.apache.", "com.google.", "net.fabricmc.", "org.slf4j.", "org.objectweb.")
+GM_SERVER_JAR = re.compile(r"paper|purpur|folia|spigot|bukkit|fabric|minecraft|server|forge|libraries", re.I)
+
+
+def gm_plugin_packages(rec):
+    """Paket-Anfang -> Plugin-Name, gelesen aus plugin.yml der Plugins (nur eingeschaltete .jar)."""
+    out = {}
+    d = os.path.join(rec["dir"], "plugins")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for fn in names:
+        fp = os.path.join(d, fn)
+        if not fn.endswith(".jar") or not os.path.isfile(fp):
+            continue
+        try:
+            with zipfile.ZipFile(fp) as z:
+                for yml in ("plugin.yml", "paper-plugin.yml"):
+                    if yml not in z.namelist():
+                        continue
+                    y = z.read(yml)[:20000].decode("utf-8", "replace")
+                    mm, nm = re.search(r"^main:\s*['\"]?([\w.$]+)", y, re.M), re.search(r"^name:\s*['\"]?([\w.\- ]+)", y, re.M)
+                    if mm and nm and mm.group(1).count(".") >= 2:
+                        out[mm.group(1).rsplit(".", 1)[0]] = nm.group(1).strip()
+                    break
+        except (OSError, zipfile.BadZipFile, KeyError):
+            continue
+    return out
+
+
+def gm_scan_problems(rec, rt, lines):
+    """Sucht im Protokoll nach Plugins, die nicht zur Server-Version passen. Nur Belege aus dem Protokoll; ist das Plugin nicht sicher bekannt, steht es nicht drin."""
+    probs = rt.setdefault("problems", [])
+    pk = None
+    for i, ln in enumerate(lines):
+        m = GM_RE_PROB.search(ln)
+        a = GM_RE_APIVER.search(ln) if not m else None
+        u = GM_RE_UNTESTED.search(ln) if not m and not a else None
+        if not m and not a and not u:
+            continue
+        if len(probs) >= 6:
+            break
+        if u:
+            key, pr = ("untested", u.group(1)), {"kind": "untested", "plugin": u.group(1), "text": u.group(2)[:160], "sure": True}
+        elif a:
+            key, pr = ("api", a.group(2)), {"kind": "apiver", "plugin": a.group(2), "text": a.group(0)[:160], "sure": True}
+        else:
+            err, msg = m.group(1), (m.group(2) or "")
+            ctx = lines[i:i + 14]
+            cands = [x for x in GM_RE_PKG.findall(msg.replace("/", ".")) ] + [x.replace("/", ".") for c in ctx[1:] for x in GM_RE_PKG.findall(c)]
+            cands = [c for c in cands if not c.startswith(GM_PKG_SKIP)]
+            plug = ""
+            if cands:
+                if pk is None:
+                    pk = gm_plugin_packages(rec)
+                for c in cands:
+                    hit = [n for pre, n in pk.items() if c.startswith(pre + ".") or c == pre]
+                    if hit:
+                        plug = hit[0]
+                        break
+            if not plug:                                              # zweiter Beleg: ein Jar-Name im Stapel (~[Name.jar:?])
+                for c in ctx[1:]:
+                    jr = [j for j in GM_RE_JARREF.findall(c) if not GM_SERVER_JAR.search(j)]
+                    if jr:
+                        plug = re.sub(r"[-_ ]v?\d[\w.+\-]*\.jar$|\.jar$", "", jr[0])
+                        break
+            key = (err, plug)
+            pr = {"kind": "java" if err == "UnsupportedClassVersionError" else "api", "plugin": plug, "text": (err + (": " + msg if msg else ""))[:200], "sure": bool(plug)}
+        if any(x.get("_k") == key for x in probs):
+            continue
+        pr["_k"] = key
+        probs.append(pr)
+
+
+def gm_plugin_selfupd(rec, txt):
+    """Plugins, die im Protokoll selbst melden, dass es ein Update gibt (Name, normalisiert -> Zeile)."""
+    out = {}
+    for ln in txt.splitlines():
+        m = GM_RE_SELFUPD.search(ln)
+        if m and not re.search(r"no update|not available|up-to-date", ln, re.I):
+            out.setdefault(gm_norm(m.group(1)), re.sub(r"^.*?\]: ", "", ln.strip())[:140])
+    return out
+
+
 def gm_track(rec):
     """Liest das Protokoll weiter und merkt sich, wer online ist und ob der Server bereit ist."""
     rt = GM_RUNTIME.setdefault(rec["id"], {"players": set(), "pos": 0, "ready": False})
@@ -375,16 +466,26 @@ def gm_track(rec):
         size = os.path.getsize(p)
     except OSError:
         return rt
-    if size < rt.get("pos", 0):
-        rt.update(players=set(), pos=0, ready=False)                 # neues Protokoll (Neustart)
+    try:
+        ino = os.stat(p).st_ino
+    except OSError:
+        ino = None
+    if size < rt.get("pos", 0) or (rt.get("ino") and ino and rt["ino"] != ino):
+        rt.update(players=set(), pos=0, ready=False, stopped_clean=False, problems=[])   # neues Protokoll (Neustart): auch „wird beendet“ und alte Hinweise vergessen
+    rt["ino"] = ino
     if size > rt.get("pos", 0):
         with open(p, "rb") as f:
             f.seek(rt.get("pos", 0))
             data = f.read(min(size - rt.get("pos", 0), 5_000_000))
         rt["pos"] = rt.get("pos", 0) + len(data)
-        for ln in data.decode("utf-8", "replace").splitlines():
+        lines_ = data.decode("utf-8", "replace").splitlines()
+        try:
+            gm_scan_problems(rec, rt, lines_)
+        except Exception:                                            # die Erkennung darf das Mitlesen nie stören
+            pass
+        for ln in lines_:
             if "Starting minecraft server version" in ln:
-                rt["stage"], rt["pct"] = "Startet", None
+                rt["stage"], rt["pct"], rt["stopped_clean"] = "Startet", None, False
             elif "Preparing level" in ln:
                 rt["stage"] = "Welt wird geladen"
             elif "Preparing spawn area" in ln:
@@ -422,6 +523,7 @@ def gm_track(rec):
                 rt["players"] = {x.strip() for x in m.group(3).split(",") if re.fullmatch(r"\w{2,24}", x.strip())}
             elif "]: Done (" in ln:
                 rt["ready"] = True
+                rt["stopped_clean"] = False
                 rt["stage"], rt["pct"] = "", None
                 if rt.get("started") and not rt.get("timed"):                # Startdauer merken (für die Zeitangabe beim Aufwecken)
                     d_ = time.time() - rt["started"]
@@ -495,7 +597,7 @@ def gm_view(rec):
         state = "crashed" if rec.get("want") and rec.get("gave_up") else ("standby" if rec.get("standby") else "stopped")
     return {"id": rec["id"], "name": rec["name"], "game": rec.get("game", "minecraft"), "kind": rec.get("kind", ""), "kind_name": GM_KINDS.get(rec.get("kind", ""), rec.get("kind", "")),
             "version": rec.get("version", ""), "dir": rec["dir"], "port": int(props.get("server-port") or rec.get("port") or 25565), "ram_mb": rec.get("ram_mb"), "state": state,
-            "players": sorted(rt.get("players", [])) if running else [], "max_players": int(props.get("max-players") or 20), "pct": job.get("pct"), "err": job.get("err") or rec.get("err", ""), "notice": rec.get("notice", ""),
+            "players": sorted(rt.get("players", [])) if running else [], "problems": [{k: v for k, v in x.items() if k != "_k"} for x in rt.get("problems", [])] if running else [], "max_players": int(props.get("max-players") or 20), "pct": job.get("pct"), "err": job.get("err") or rec.get("err", ""), "notice": rec.get("notice", ""),
             "autostart": bool(rec.get("autostart")), "autorestart": rec.get("autorestart") is not False,
             "tps": rt.get("tps") if running and time.time() - rt.get("tps_t", 0) < 180 else None, "mspt": rt.get("mspt") if running and time.time() - rt.get("tps_t", 0) < 180 else None, "icon": gm_icon_url(rec), "size_mb": (gm_sizes(rec) or {}).get("total_mb"), "worlds_mb": (gm_sizes(rec) or {}).get("worlds_mb"), "backup_days": int(rec.get("backup_days") or 0),
             "stage": rt.get("stage", "") if state in ("starting", "stopping") else "", "stage_pct": rt.get("pct") if state == "starting" else None, "standby_on": bool(rec.get("standby_on")), "standby_info": gm_standby_info(rec, rt, running) if state == "running" else "", "standby_min": int(rec.get("standby_min") or 10), "cores": os.cpu_count() or 1, "spar_on": bool(rec.get("spar_on")), "spar_min": int(rec.get("spar_min") or 5), "spar_pct": int(rec.get("spar_pct") or 100), "spar_active": bool(rt.get("spar_active")), "systemd": gm_tools()["systemd_run"],

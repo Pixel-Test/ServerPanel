@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110198                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110201                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -5118,6 +5118,91 @@ EN = {
     "Jeden Tag um {} Uhr (nächstes Mal {}).": "Every day at {} (next time {}).",
     "(nächstes Mal {})": "(next time {})",
     "Frühere Version vom {}": "Earlier version from {}",
+    "Das Plugin ": "The plugin ",
+    " braucht eine neuere Java-Version.": " needs a newer Java version.",
+    "Ein Plugin braucht eine neuere Java-Version.": "A plugin needs a newer Java version.",
+    "Installiere die passende Java-Version bei den Server-Einstellungen oder nimm ein älteres Plugin.": "Install the matching Java version in the server settings or use an older plugin.",
+    " ist für eine andere Minecraft-Version gebaut.": " was built for a different Minecraft version.",
+    "Hol dir beim Entwickler die Version, die zu deinem Server passt, und ersetze die Datei unter „Plugins / Mods“.": "Get the version that fits your server from the developer and replace the file under “Plugins / Mods”.",
+    " passt wahrscheinlich nicht zur Server-Version.": " probably does not fit the server version.",
+    "Ein Plugin passt wahrscheinlich nicht zur Server-Version. Welches, ist aus dem Protokoll nicht sicher zu sehen.": "A plugin probably does not fit the server version. The log does not show for sure which one.",
+    "Das Protokoll enthält einen Fehler, der meist heißt: Das Plugin ist zu alt für diese Minecraft-Version. Das kann dazu führen, dass Spieler beim Verbinden rausfliegen. Hol dir die neueste Version des Plugins und ersetze die Datei unter „Plugins / Mods“. Danach den Server ganz neu starten.": "The log contains an error that usually means the plugin is too old for this Minecraft version. Players may get kicked when they connect. Get the newest version of the plugin and replace the file under “Plugins / Mods”. Then restart the server completely.",
+    "ist für eine andere Minecraft-Version gebaut.": "was built for a different Minecraft version.",
+    "passt wahrscheinlich nicht zur Server-Version.": "probably does not fit the server version.",
+    "braucht eine neuere Java-Version.": "needs a newer Java version.",
+    "Das Plugin": "The plugin",
+    "⚠ passt wahrscheinlich nicht zur Version": "⚠ probably does not fit this version",
+    "Das Protokoll zeigt einen Fehler, der zu diesem Plugin gehört. Es ist wahrscheinlich zu alt für diese Minecraft-Version. Hol die neueste Version, auch wenn „aktuell“ dasteht: Manche Entwickler bieten die passende nur als Entwickler-Build an.": "The log shows an error that belongs to this plugin. It is probably too old for this Minecraft version. Get the newest version, even if it says “up to date”: some developers only offer the matching one as a development build.",
+    "Das Plugin ließ sich nicht starten. Meist ist es zu alt oder zu neu für diese Minecraft-Version. Hol die passende Version und starte den Server neu.": "The plugin could not start. It is usually too old or too new for this Minecraft version. Get the matching version and restart the server.",
+    "aktuell laut Quelle": "up to date per source",
+    "Laut Quelle die neueste Version, aber der Server meldet ein Problem": "Newest version per source, but the server reports a problem",
+    "Das ist die neueste Version bei dieser Quelle. Es sagt nicht, ob sie zu deiner Minecraft-Version passt.": "This is the newest version at this source. It does not say whether it fits your Minecraft version.",
+    "⚠ Version laut Plugin nicht getestet": "⚠ Version not tested per plugin",
+    "Das Plugin schreibt selbst ins Protokoll, dass es deine Minecraft-Version noch nicht kennt. Es kann trotzdem laufen. Schau, ob es ein Update gibt.": "The plugin writes to the log itself that it does not know your Minecraft version yet. It may still run. Check whether there is an update.",
+    "Das Plugin meldet selbst im Protokoll, dass es ein Update gibt: ": "The plugin reports in the log that an update exists: ",
+    "Der Entwickler nennt deine Minecraft-Version nicht als getestet": "The developer does not list your Minecraft version as tested",
+    " (genannt: ": " (listed: ",
+    "Diese Quelle sagt nichts dazu, ob es zu deiner Minecraft-Version passt.": "This source does not say whether it fits your Minecraft version.",
+    "Vorabversion des Entwicklers, weniger geprüft": "Pre-release by the developer, less tested",
+    "Entwickler-Build ": "Developer build ",
+    "Entwickler-Build holen …": "Get developer build …",
+    "Entwickler-Build holen?": "Get developer build?",
+    "Entwickler-Build holen": "Get developer build",
+    "Das ist eine Vorabversion (": "This is a pre-release (",
+    "Sie ist weniger geprüft und kann Fehler haben. Mach vorher ein Backup. Die alte Datei bleibt in .sp-old liegen.": "It is less tested and may contain bugs. Make a backup first. The old file stays in .sp-old.",
+    "Entwickler-Build geladen. Gilt nach dem Start. Die alte Datei liegt in .sp-old.": "Developer build downloaded. Takes effect after the start. The old file is in .sp-old.",
+    "Für dieses Plugin wurde kein Entwickler-Build gefunden.": "No developer build was found for this plugin.",
+    "Das Plugin meldet selbst im Protokoll, dass es ein Update gibt:": "The plugin reports in the log that an update exists:",
+    "=== Ganzer Server aus der Cloud wiederherstellen -> {} (volle Geschwindigkeit) ===": "=== Restoring the whole server from the cloud -> {} (full speed) ===",
+    "Ganzer Server aus der Cloud wiederhergestellt: {}": "Whole server restored from the cloud: {}",
+    "FEHLER beim Wiederherstellen aus der Cloud: {}": "ERROR restoring from the cloud: {}",
+    "Cloud: Besitzer und Rechte von {} Einträgen gesichert": "Cloud: owners and permissions of {} entries saved",
+    "Besitzer/Rechte nicht gesichert: {}": "Owners/permissions not saved: {}",
+    "Dateien einspielen": "Installing files",
+    "Besitzer und Rechte": "Owners and permissions",
+    "In der Cloud wurde kein ServerPanel-Backup gefunden. Stimmen Dienst, Ordner und Schlüssel?": "No ServerPanel backup was found in the cloud. Are the service, folder and key correct?",
+    "Server wird aus der Cloud wiederhergestellt …": "The server is being restored from the cloud …",
+    "Die Cloud ist noch nicht verbunden.": "The cloud is not connected yet.",
+    "In der Cloud liegt kein Backup, das zurückgespielt werden kann.": "There is no backup in the cloud that can be restored.",
+    "(für die Wiederherstellung)": "(for the restore)",
+    "Das Zurückholen aus der Cloud ist nicht vollständig gelungen:": "Fetching from the cloud did not fully succeed:",
+    "Das Zurückholen aus der Cloud ist nicht vollständig gelungen: {}": "Fetching from the cloud did not fully succeed: {}",
+    "Das Zurückholen aus der Cloud ist nicht vollständig gelungen: Fehler {}": "Fetching from the cloud did not fully succeed: error {}",
+    "Cloud-Backup verbunden: {} (für die Wiederherstellung)": "Cloud backup connected: {} (for the restore)",
+    "{} Datei(en) aus der Cloud geholt ({}, {} s), Besitzer und Rechte bei {} Einträgen gesetzt": "{} file(s) fetched from the cloud ({}, {} s), owners and permissions set for {} entries",
+    "{} Datei(en) aus der Cloud geholt ({}, {} s). Achtung: In der Cloud gab es keine Liste mit Besitzern und Rechten, die Dateien gehören jetzt root": "{} file(s) fetched from the cloud ({}, {} s). Note: the cloud had no list of owners and permissions, the files now belong to root",
+    ", Besitzer und Rechte bei {} Einträgen gesetzt": ", owners and permissions set for {} entries",
+    "Von der Backup-Festplatte": "From the backup disk",
+    "Aus der Cloud": "From the cloud",
+    "Die Wiederherstellung aus der Cloud hat begonnen.": "The restore from the cloud has started.",
+    "Wo liegt dein Cloud-Backup?": "Where is your cloud backup?",
+    "Der Ordner, den du beim Einrichten des Cloud-Backups benutzt hast.": "The folder you used when you set up the cloud backup.",
+    "Dein Schlüssel (den du aufgeschrieben hast)": "Your key (the one you wrote down)",
+    "Prüfe die Cloud …": "Checking the cloud …",
+    "Suche dein Backup in der Cloud … das dauert bis zu einer Minute.": "Looking for your backup in the cloud … this takes up to a minute.",
+    "Die gespeicherte Cloud-Verbindung dieses Servers wird entfernt. Die Dateien in der Cloud bleiben.": "The saved cloud connection of this server is removed. The files in the cloud stay.",
+    "Anleitung: Wenn beide Festplatten kaputt sind": "Guide: when both disks are broken",
+    "Debian neu installieren, am besten dieselbe Version wie vorher, und mit Netzwerk.": "Reinstall Debian, ideally the same version as before, with network access.",
+    "ServerPanel installieren und hier anmelden.": "Install ServerPanel and sign in here.",
+    "Hier „Aus der Cloud“ wählen. Falls nötig, rclone installieren lassen.": "Choose \"From the cloud\" here. If needed, let rclone be installed.",
+    "Cloud-Dienst, Zugangsdaten, Ordner und deinen aufgeschriebenen Schlüssel eintragen. Das Panel sucht dein Backup.": "Enter the cloud service, credentials, folder and the key you wrote down. The panel looks for your backup.",
+    "Haken setzen und „Server jetzt wiederherstellen“. Hier gilt kein Tempolimit, das Panel lädt so schnell wie deine Leitung hergibt. Danach den Server neu starten.": "Tick the box and press \"Restore server now\". There is no speed limit here, the panel downloads as fast as your connection allows. Then restart the server.",
+    "Besitzer und Rechte kommen aus der Liste, die das Cloud-Backup mitsichert. Die automatische Cloud-Sicherung ist danach aus. Schalte sie im Reiter „Cloud“ wieder an, wenn der Server läuft.": "Owners and permissions come from the list the cloud backup saves along. The automatic cloud backup is off afterwards. Turn it on again in the \"Cloud\" tab once the server is running.",
+    "Für die Cloud braucht das Panel das freie Programm rclone. Es wird aus den Paketquellen installiert (etwa eine Minute).": "For the cloud the panel needs the free program rclone. It is installed from the package sources (about a minute).",
+    "Verbinden und Backup suchen": "Connect and look for backup",
+    "In dieser Cloud liegt kein Backup.": "There is no backup in this cloud.",
+    "Prüfe Ordner und Schlüssel oder verbinde eine andere Cloud.": "Check folder and key or connect another cloud.",
+    "Backup gefunden:": "Backup found:",
+    ", zuletzt hochgeladen am ": ", last uploaded on ",
+    ", System: ": ", system: ",
+    ". Wiederhergestellt wird der aktuelle Stand.": ". The current version is restored.",
+    "Achtung: Es gibt keine Liste mit Besitzern und Rechten. Die Dateien gehören nach dem Zurückspielen root.": "Note: there is no list of owners and permissions. After restoring, the files belong to root.",
+    "Alle Dateien aus der Cloud werden mit voller Geschwindigkeit auf diesen Server geladen und überschreiben gleichnamige Dateien. Die Datei /etc/fstab bleibt unverändert. Danach werden Besitzer und Rechte gesetzt und die Startdateien erneuert. Dann startest du den Server neu.": "All files from the cloud are downloaded to this server at full speed and overwrite files with the same name. The file /etc/fstab stays unchanged. Afterwards owners and permissions are set and the boot files are renewed. Then you restart the server.",
+    "Details anzeigen": "Show details",
+    "⚠ Plugin meldet: Update da": "⚠ Plugin reports: update available",
+    "Der Entwickler nennt deine Minecraft-Version nicht als getestet.": "The developer does not list your Minecraft version as tested.",
+    "Genannt:": "Listed:",
+    "Entwickler-Build": "Developer build",
 }
 # Datei: py/sprache.py
 # Sprache des ServerPanels (Deutsch / Englisch): Deutsch ist die Quellsprache im Programm, Englisch kommt aus der Tabelle EN
@@ -10395,7 +10480,7 @@ def gm_start_once(rec, who="panel"):
             raise ApiError("Der Server ist direkt nach dem Start wieder beendet. " + (gm_why(rec) or "Sieh in die Konsole (Protokoll), was passiert ist."))
     rec.pop("err", None)
     rt = GM_RUNTIME.setdefault(rec["id"], {})
-    rt.update(players=set(), pos=0, ready=False, started=time.time(), stopped_clean=False, seen_ready=False, spar_active=False, timed=False)
+    rt.update(players=set(), pos=0, ready=False, started=time.time(), stopped_clean=False, seen_ready=False, spar_active=False, timed=False, problems=[], ino=None)
     rt.pop("empty_since", None)
     rec["want"], rec["last_start"] = True, int(time.time())
     gm_rec_save(rec["id"], rec)
@@ -10490,6 +10575,97 @@ GM_RE_TICKQ = re.compile(r"Average time per tick:\s*([\d.]+)\s*ms")
 GM_RE_LIST = re.compile(r"There are (\d+) of a max of (\d+) players online:?\s*(.*)$")
 
 
+GM_RE_PROB = re.compile(r"java\.lang\.(AbstractMethodError|NoSuchMethodError|NoSuchFieldError|NoClassDefFoundError|IncompatibleClassChangeError|UnsupportedClassVersionError)(?::\s*(.*))?")
+GM_RE_APIVER = re.compile(r"Unsupported API version (\S+) for plugin (\S+)")
+GM_RE_UNTESTED = re.compile(r"\]: \[([^\]]+)\] (Version \(MC: [\w.\-]+\) has not yet been tested[^\n]*)")
+GM_RE_SELFUPD = re.compile(r"\]: \[([^\]]+)\] .*(?:new update available|update (?:is )?available|newer version (?:is )?available)", re.I)
+GM_RE_PKG = re.compile(r"\b[a-z]\w*(?:[./][a-z]\w*){2,}")
+GM_RE_JARREF = re.compile(r"\[([A-Za-z0-9_.+\-]+\.jar)(?::[^\]]*)?\]")
+GM_PKG_SKIP = ("java.", "javax.", "jdk.", "sun.", "net.minecraft.", "org.bukkit.", "io.papermc.", "io.netty.", "com.mojang.", "org.spigotmc.", "org.apache.", "com.google.", "net.fabricmc.", "org.slf4j.", "org.objectweb.")
+GM_SERVER_JAR = re.compile(r"paper|purpur|folia|spigot|bukkit|fabric|minecraft|server|forge|libraries", re.I)
+
+
+def gm_plugin_packages(rec):
+    """Paket-Anfang -> Plugin-Name, gelesen aus plugin.yml der Plugins (nur eingeschaltete .jar)."""
+    out = {}
+    d = os.path.join(rec["dir"], "plugins")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for fn in names:
+        fp = os.path.join(d, fn)
+        if not fn.endswith(".jar") or not os.path.isfile(fp):
+            continue
+        try:
+            with zipfile.ZipFile(fp) as z:
+                for yml in ("plugin.yml", "paper-plugin.yml"):
+                    if yml not in z.namelist():
+                        continue
+                    y = z.read(yml)[:20000].decode("utf-8", "replace")
+                    mm, nm = re.search(r"^main:\s*['\"]?([\w.$]+)", y, re.M), re.search(r"^name:\s*['\"]?([\w.\- ]+)", y, re.M)
+                    if mm and nm and mm.group(1).count(".") >= 2:
+                        out[mm.group(1).rsplit(".", 1)[0]] = nm.group(1).strip()
+                    break
+        except (OSError, zipfile.BadZipFile, KeyError):
+            continue
+    return out
+
+
+def gm_scan_problems(rec, rt, lines):
+    """Sucht im Protokoll nach Plugins, die nicht zur Server-Version passen. Nur Belege aus dem Protokoll; ist das Plugin nicht sicher bekannt, steht es nicht drin."""
+    probs = rt.setdefault("problems", [])
+    pk = None
+    for i, ln in enumerate(lines):
+        m = GM_RE_PROB.search(ln)
+        a = GM_RE_APIVER.search(ln) if not m else None
+        u = GM_RE_UNTESTED.search(ln) if not m and not a else None
+        if not m and not a and not u:
+            continue
+        if len(probs) >= 6:
+            break
+        if u:
+            key, pr = ("untested", u.group(1)), {"kind": "untested", "plugin": u.group(1), "text": u.group(2)[:160], "sure": True}
+        elif a:
+            key, pr = ("api", a.group(2)), {"kind": "apiver", "plugin": a.group(2), "text": a.group(0)[:160], "sure": True}
+        else:
+            err, msg = m.group(1), (m.group(2) or "")
+            ctx = lines[i:i + 14]
+            cands = [x for x in GM_RE_PKG.findall(msg.replace("/", ".")) ] + [x.replace("/", ".") for c in ctx[1:] for x in GM_RE_PKG.findall(c)]
+            cands = [c for c in cands if not c.startswith(GM_PKG_SKIP)]
+            plug = ""
+            if cands:
+                if pk is None:
+                    pk = gm_plugin_packages(rec)
+                for c in cands:
+                    hit = [n for pre, n in pk.items() if c.startswith(pre + ".") or c == pre]
+                    if hit:
+                        plug = hit[0]
+                        break
+            if not plug:                                              # zweiter Beleg: ein Jar-Name im Stapel (~[Name.jar:?])
+                for c in ctx[1:]:
+                    jr = [j for j in GM_RE_JARREF.findall(c) if not GM_SERVER_JAR.search(j)]
+                    if jr:
+                        plug = re.sub(r"[-_ ]v?\d[\w.+\-]*\.jar$|\.jar$", "", jr[0])
+                        break
+            key = (err, plug)
+            pr = {"kind": "java" if err == "UnsupportedClassVersionError" else "api", "plugin": plug, "text": (err + (": " + msg if msg else ""))[:200], "sure": bool(plug)}
+        if any(x.get("_k") == key for x in probs):
+            continue
+        pr["_k"] = key
+        probs.append(pr)
+
+
+def gm_plugin_selfupd(rec, txt):
+    """Plugins, die im Protokoll selbst melden, dass es ein Update gibt (Name, normalisiert -> Zeile)."""
+    out = {}
+    for ln in txt.splitlines():
+        m = GM_RE_SELFUPD.search(ln)
+        if m and not re.search(r"no update|not available|up-to-date", ln, re.I):
+            out.setdefault(gm_norm(m.group(1)), re.sub(r"^.*?\]: ", "", ln.strip())[:140])
+    return out
+
+
 def gm_track(rec):
     """Liest das Protokoll weiter und merkt sich, wer online ist und ob der Server bereit ist."""
     rt = GM_RUNTIME.setdefault(rec["id"], {"players": set(), "pos": 0, "ready": False})
@@ -10498,16 +10674,26 @@ def gm_track(rec):
         size = os.path.getsize(p)
     except OSError:
         return rt
-    if size < rt.get("pos", 0):
-        rt.update(players=set(), pos=0, ready=False)                 # neues Protokoll (Neustart)
+    try:
+        ino = os.stat(p).st_ino
+    except OSError:
+        ino = None
+    if size < rt.get("pos", 0) or (rt.get("ino") and ino and rt["ino"] != ino):
+        rt.update(players=set(), pos=0, ready=False, stopped_clean=False, problems=[])   # neues Protokoll (Neustart): auch „wird beendet“ und alte Hinweise vergessen
+    rt["ino"] = ino
     if size > rt.get("pos", 0):
         with open(p, "rb") as f:
             f.seek(rt.get("pos", 0))
             data = f.read(min(size - rt.get("pos", 0), 5_000_000))
         rt["pos"] = rt.get("pos", 0) + len(data)
-        for ln in data.decode("utf-8", "replace").splitlines():
+        lines_ = data.decode("utf-8", "replace").splitlines()
+        try:
+            gm_scan_problems(rec, rt, lines_)
+        except Exception:                                            # die Erkennung darf das Mitlesen nie stören
+            pass
+        for ln in lines_:
             if "Starting minecraft server version" in ln:
-                rt["stage"], rt["pct"] = "Startet", None
+                rt["stage"], rt["pct"], rt["stopped_clean"] = "Startet", None, False
             elif "Preparing level" in ln:
                 rt["stage"] = "Welt wird geladen"
             elif "Preparing spawn area" in ln:
@@ -10545,6 +10731,7 @@ def gm_track(rec):
                 rt["players"] = {x.strip() for x in m.group(3).split(",") if re.fullmatch(r"\w{2,24}", x.strip())}
             elif "]: Done (" in ln:
                 rt["ready"] = True
+                rt["stopped_clean"] = False
                 rt["stage"], rt["pct"] = "", None
                 if rt.get("started") and not rt.get("timed"):                # Startdauer merken (für die Zeitangabe beim Aufwecken)
                     d_ = time.time() - rt["started"]
@@ -10618,7 +10805,7 @@ def gm_view(rec):
         state = "crashed" if rec.get("want") and rec.get("gave_up") else ("standby" if rec.get("standby") else "stopped")
     return {"id": rec["id"], "name": rec["name"], "game": rec.get("game", "minecraft"), "kind": rec.get("kind", ""), "kind_name": GM_KINDS.get(rec.get("kind", ""), rec.get("kind", "")),
             "version": rec.get("version", ""), "dir": rec["dir"], "port": int(props.get("server-port") or rec.get("port") or 25565), "ram_mb": rec.get("ram_mb"), "state": state,
-            "players": sorted(rt.get("players", [])) if running else [], "max_players": int(props.get("max-players") or 20), "pct": job.get("pct"), "err": job.get("err") or rec.get("err", ""), "notice": rec.get("notice", ""),
+            "players": sorted(rt.get("players", [])) if running else [], "problems": [{k: v for k, v in x.items() if k != "_k"} for x in rt.get("problems", [])] if running else [], "max_players": int(props.get("max-players") or 20), "pct": job.get("pct"), "err": job.get("err") or rec.get("err", ""), "notice": rec.get("notice", ""),
             "autostart": bool(rec.get("autostart")), "autorestart": rec.get("autorestart") is not False,
             "tps": rt.get("tps") if running and time.time() - rt.get("tps_t", 0) < 180 else None, "mspt": rt.get("mspt") if running and time.time() - rt.get("tps_t", 0) < 180 else None, "icon": gm_icon_url(rec), "size_mb": (gm_sizes(rec) or {}).get("total_mb"), "worlds_mb": (gm_sizes(rec) or {}).get("worlds_mb"), "backup_days": int(rec.get("backup_days") or 0),
             "stage": rt.get("stage", "") if state in ("starting", "stopping") else "", "stage_pct": rt.get("pct") if state == "starting" else None, "standby_on": bool(rec.get("standby_on")), "standby_info": gm_standby_info(rec, rt, running) if state == "running" else "", "standby_min": int(rec.get("standby_min") or 10), "cores": os.cpu_count() or 1, "spar_on": bool(rec.get("spar_on")), "spar_min": int(rec.get("spar_min") or 5), "spar_pct": int(rec.get("spar_pct") or 100), "spar_active": bool(rt.get("spar_active")), "systemd": gm_tools()["systemd_run"],
@@ -11334,12 +11521,27 @@ def gm_plugin_states(rec, entries):
             k = gm_norm(m.group(1).replace(".jar", ""))
             bad[k] = True
             why.setdefault(k, re.sub(r"^\[[^\]]*\]\s*(\[[^\]]*\]:?\s*)?", "", line_of(m.start()).strip())[:160])
+    tmp = {}
+    try:
+        gm_scan_problems(rec, tmp, txt.splitlines())              # Fehler, die auf ein zu altes/neues Plugin hindeuten (nur mit Beleg im Protokoll)
+    except Exception:
+        pass
+    incompat = {gm_norm(x["plugin"]): x["text"] for x in tmp.get("problems", []) if x.get("plugin") and x.get("kind") not in ("java", "untested")}
+    untested = {gm_norm(x["plugin"]): x["text"] for x in tmp.get("problems", []) if x.get("plugin") and x.get("kind") == "untested"}
     out = {}
     for fn, name in entries:
         if fn.endswith(".disabled"):
             out[fn] = ("off", "")
             continue
         keys = [gm_norm(fn[:-4]), gm_norm(name)]
+        inc = next((v for k, v in incompat.items() if any(k == x or (len(k) >= 4 and x.startswith(k)) for x in keys if x)), None)
+        if inc and not any(k in bad for k in keys):
+            out[fn] = ("incompat", inc)
+            continue
+        unt = next((v for k, v in untested.items() if any(k == x for x in keys if x)), None)
+        if unt and not any(k in bad for k in keys):
+            out[fn] = ("untested", unt)
+            continue
         hit = next((k for k in bad if any(k == x or (len(k) >= 4 and x.startswith(k)) for x in keys if x)), None)
         if hit:
             out[fn] = ("failed", why.get(hit, ""))
@@ -11379,8 +11581,12 @@ def api_games_plugins(req):
                 n, v = gm_plugin_meta(p)
                 out.append({"folder": folder, "file": fn, "name": n or fn.split(".jar")[0], "version": v, "enabled": not fn.endswith(".disabled"), "size": os.path.getsize(p)})
     st = gm_plugin_states(rec, [(x["file"], x["name"]) for x in out if x["folder"] == "plugins"]) if rec.get("kind") != "fabric" else {}
+    lg = gm_log_fresh(rec, 800_000)
+    lg = lg[max(0, lg.rfind("Starting minecraft server version")):]
+    su = gm_plugin_selfupd(rec, lg)
     for x in out:
         x["state"], x["why"] = st.get(x["file"], ("", "")) if x["folder"] == "plugins" else ("", "")
+        x["selfupd"] = su.get(gm_norm(x["name"]), "") if x["folder"] == "plugins" else ""
     return {"items": out, "running": gm_running(rec), "kind": rec.get("kind"), "folders": gm_plugin_dirs(rec)}
 
 
@@ -11513,7 +11719,7 @@ def gm_src_hangar(rec, name, cur):
         fi = d.get("fileInfo") or {}
         if url and fi.get("name"):
             page = f"https://hangar.papermc.io/{(hit.get('namespace') or {}).get('owner', '')}/{slug}"
-            return {"source": "hangar", "version": str(v.get("name") or ""), "url": url, "filename": fi["name"], "hashes": {"sha256": fi.get("sha256Hash")} if fi.get("sha256Hash") else {}, "page": page}
+            return {"source": "hangar", "version": str(v.get("name") or ""), "url": url, "filename": fi["name"], "hashes": {"sha256": fi.get("sha256Hash")} if fi.get("sha256Hash") else {}, "page": page, "compat": "yes" if pv else "unknown"}
     return None
 
 
@@ -11526,7 +11732,7 @@ def gm_src_github(rec, site, cur):
     if not assets:
         return None
     a = assets[0]
-    return {"source": "github", "version": str(rel.get("tag_name") or ""), "url": a.get("browser_download_url") or "", "filename": a["name"], "hashes": {}, "page": f"https://github.com/{m.group(1)}/{m.group(2)}/releases"}
+    return {"source": "github", "version": str(rel.get("tag_name") or ""), "url": a.get("browser_download_url") or "", "filename": a["name"], "hashes": {}, "page": f"https://github.com/{m.group(1)}/{m.group(2)}/releases", "gh": f"{m.group(1)}/{m.group(2)}"}
 
 
 def gm_src_spiget(rec, name, cur):
@@ -11541,7 +11747,11 @@ def gm_src_spiget(rec, name, cur):
     v = gm_json(f"https://api.spiget.org/v2/resources/{int(hit['id'])}/versions/latest") or {}
     if not v.get("name"):
         return None
-    return {"source": "spiget", "version": str(v["name"]), "url": "", "filename": "", "hashes": {}, "page": f"https://www.spigotmc.org/resources/{int(hit['id'])}/", "auto": False}
+    det = gm_json(f"https://api.spiget.org/v2/resources/{int(hit['id'])}") or {}
+    tested = [str(x) for x in (det.get("testedVersions") or []) if re.fullmatch(r"[\w.\-]{1,20}", str(x))][:40]
+    mg = re.match(r"^https://github\.com/([\w.\-]+/[\w.\-]+?)(?:\.git)?(?:/.*)?$", str(det.get("sourceCodeLink") or ""))
+    return {"source": "spiget", "version": str(v["name"]), "url": "", "filename": "", "hashes": {}, "page": f"https://www.spigotmc.org/resources/{int(hit['id'])}/", "auto": False,
+            "tested": tested, "gh": mg.group(1) if mg else ""}
 
 
 def gm_resolve_plugin(rec, folder, fn, mr):
@@ -11555,6 +11765,7 @@ def gm_resolve_plugin(rec, folder, fn, mr):
         hs = f.get("hashes") or {}
         res = {"source": "modrinth", "version": str(v.get("version_number") or ""), "url": f.get("url") or "", "filename": f.get("filename") or "", "hashes": hs, "page": ""}
         res["status"] = "ok" if hs.get("sha1") == h1 else "update"
+        res["compat"] = "yes"
         return res
     for fnc, arg in ((gm_src_hangar, name), (gm_src_github, site), (gm_src_spiget, name)):
         ck = (fnc.__name__, rec.get("kind"), rec.get("version"), arg)
@@ -11571,10 +11782,45 @@ def gm_resolve_plugin(rec, folder, fn, mr):
             res = dict(res)
             nw = gm_newer(res["version"], cur)
             res["status"] = "update" if nw else ("ok" if nw is False else "unknown")
+            if "compat" not in res:                                   # was die Quelle über die Minecraft-Version sagt
+                tl, ver = res.get("tested"), str(rec.get("version") or "")
+                res["compat"] = "unknown" if not tl or not ver else ("tested" if any(ver == t or ver.startswith(t + ".") or t.startswith(ver) for t in tl) else "untested")
+            if not res.get("gh"):
+                mg = re.match(r"^https?://(?:www\.)?github\.com/([\w.\-]+/[\w.\-]+?)(?:\.git)?(?:/.*)?$", site or "")
+                res["gh"] = mg.group(1) if mg else ""
             if res["status"] == "update" and res.get("auto") is not False:
                 res["auto"] = bool(res.get("url"))
             return res
     return {"status": "unknown", "source": "", "version": "", "url": "", "filename": "", "hashes": {}, "page": ""}
+
+
+GM_DEV_CACHE = {}
+
+
+def gm_dev_build(repo):
+    """Neuester Entwickler-Build (Vorabversion mit .jar) auf GitHub, wenn er neuer ist als die letzte normale Version. Nur zum einzelnen Holen, nie automatisch."""
+    if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo or ""):
+        return None
+    c = GM_DEV_CACHE.get(repo)
+    if c and time.time() - c[0] < 600:
+        return c[1]
+    res = None
+    try:
+        rels = gm_json(f"https://api.github.com/repos/{repo}/releases?per_page=15")
+        rels = [r for r in rels if isinstance(r, dict) and not r.get("draft")] if isinstance(rels, list) else []
+        stable = max([str(r.get("published_at") or "") for r in rels if not r.get("prerelease")] or [""])
+        for r in sorted((r for r in rels if r.get("prerelease")), key=lambda r: str(r.get("published_at") or ""), reverse=True):
+            assets = [a for a in (r.get("assets") or []) if isinstance(a, dict) and str(a.get("name", "")).endswith(".jar") and not re.search(r"sources|javadoc|api\.jar", str(a.get("name", "")), re.I)]
+            if assets and str(r.get("published_at") or "") > stable:
+                a = assets[0]
+                dg = str(a.get("digest") or "")
+                res = {"version": str(r.get("tag_name") or r.get("name") or "")[:60], "date": str(r.get("published_at") or "")[:10], "url": a.get("browser_download_url") or "", "filename": a["name"],
+                       "hashes": {"sha256": dg[7:]} if re.fullmatch(r"sha256:[0-9a-f]{64}", dg) else {}, "page": f"https://github.com/{repo}/releases/tag/{quote(str(r.get('tag_name') or ''))}"}
+                break
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        res = None
+    GM_DEV_CACHE[repo] = (time.time(), res)
+    return res
 
 
 def api_games_plugin_check(req):
@@ -11589,7 +11835,9 @@ def api_games_plugin_check(req):
         res = list(ex.map(lambda t: gm_resolve_plugin(rec, t[0], t[1], mr), files))
     items = []
     for (folder, fn), r in zip(files, res):
-        items.append({"folder": folder, "file": fn, "status": r["status"], "version": r["version"] if r["status"] == "update" else "", "source": r["source"], "source_name": GM_SRC_NAMES.get(r["source"], ""),
+        dv = gm_dev_build(r.get("gh")) if r.get("gh") else None
+        items.append({"folder": folder, "file": fn, "compat": r.get("compat", "unknown"), "tested": (r.get("tested") or [])[-4:],
+                      "dev": {"version": dv["version"], "date": dv["date"], "page": dv["page"] if dv["page"].startswith("https://") else "", "auto": bool(dv["url"])} if dv else None, "status": r["status"], "version": r["version"] if r["status"] == "update" else "", "source": r["source"], "source_name": GM_SRC_NAMES.get(r["source"], ""),
                       "auto": bool(r.get("auto", True)) and bool(r.get("url")), "page": r.get("page") if str(r.get("page", "")).startswith("https://") else ""})
     return {"items": items}
 
@@ -11610,7 +11858,12 @@ def api_games_plugin_update(req):
         raise ApiError("Diese Datei gibt es nicht.")
     cur = gm_file_hash(full)
     r = gm_resolve_plugin(rec, folder, name, gm_mr_latest(rec, folder, [cur]))
-    if r["status"] == "ok":
+    if b.get("dev") is True:                                          # Entwickler-Build: nur einzeln und nur auf ausdrücklichen Wunsch
+        dv = gm_dev_build(r.get("gh")) if r.get("gh") else None
+        if not dv:
+            raise ApiError("Für dieses Plugin wurde kein Entwickler-Build gefunden.")
+        r = dict(dv, status="update", source="github")
+    elif r["status"] == "ok":
         raise ApiError("Das ist schon die neueste Version.")
     if r["status"] != "update":
         raise ApiError("Dafür wurde keine passende neuere Version gefunden.")
@@ -11657,7 +11910,7 @@ def api_games_plugin_update(req):
     os.replace(dest + ".sp-tmp", dest)
     if dest != full:
         os.remove(full)
-    audit(req.user, f"Spiele: {folder}/{name} von „{rec['name']}“ auf {str(r.get('version') or '')[:30]} aktualisiert ({GM_SRC_NAMES.get(r['source'], '')})")
+    audit(req.user, f"Spiele: {folder}/{name} von „{rec['name']}“ auf {str(r.get('version') or '')[:30]} aktualisiert ({GM_SRC_NAMES.get(r['source'], '')}{', Entwickler-Build' if b.get('dev') is True else ''})")
     return {"ok": True, "file": dest_name}
 
 
@@ -14396,12 +14649,12 @@ def cloud_remember():
         pass
 
 
-def cloud_cmd(args, extra_env=None):
-    """rclone mit niedriger Priorität (CPU und Festplatte) und festem Konfigurationsort starten."""
+def cloud_cmd(args, fast=False):
+    """rclone mit niedriger Priorität (CPU und Festplatte) und festem Konfigurationsort starten. fast=True: volle Leistung (nur Notfall-Wiederherstellung)."""
     cmd = []
-    if shutil.which("nice"):
+    if not fast and shutil.which("nice"):
         cmd += ["nice", "-n", "19"]
-    if shutil.which("ionice"):
+    if not fast and shutil.which("ionice"):
         cmd += ["ionice", "-c", "3"]
     return cmd + [rclone_bin(), "--config", CLOUD_CONF] + args
 
@@ -14412,11 +14665,11 @@ def cloud_env():
     return env
 
 
-def rc_run(args, timeout=60, inp=None, conf=None):
+def rc_run(args, timeout=60, inp=None, conf=None, fast=False):
     """rclone kurz ausführen (Auflisten, Test, Löschen). -> (rc, out, err)"""
     if not rclone_bin():
         return 127, "", "rclone ist nicht installiert."
-    cmd = cloud_cmd(args)
+    cmd = cloud_cmd(args, fast=fast)
     if conf:
         cmd[cmd.index(CLOUD_CONF)] = conf
     try:
@@ -14542,14 +14795,20 @@ def write_conf(path, text):
 SAFE_ARGS = ["--timeout", "40s", "--contimeout", "20s", "--retries", "1", "--low-level-retries", "1"]
 
 
-def cloud_test(conf, encrypted):
-    """Verbindung prüfen: Ordner anlegen, Schlüssel-Kennung prüfen oder anlegen. -> Text mit Problem oder ''"""
-    rc, out, err = rc_run(["mkdir", "cloud:"] + SAFE_ARGS, timeout=70, conf=conf)
-    if rc != 0:
-        return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
+def cloud_test(conf, encrypted, must_exist=False):
+    """Verbindung prüfen: Ordner anlegen, Schlüssel-Kennung prüfen oder anlegen. -> Text mit Problem oder ''
+    must_exist=True (Notfall): es wird nichts angelegt, in der Cloud muss schon ein ServerPanel-Backup liegen."""
+    if not must_exist:
+        rc, out, err = rc_run(["mkdir", "cloud:"] + SAFE_ARGS, timeout=70, conf=conf)
+        if rc != 0:
+            return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
     rc, out, err = rc_run(["cat", f"cloud:{CLOUD_MARK}"] + SAFE_ARGS, timeout=70, conf=conf)
     if rc == 0 and "serverpanel" in out:
         return ""
+    if must_exist:
+        if "not found" in (err or "").lower():
+            return "In der Cloud wurde kein ServerPanel-Backup gefunden. Stimmen Dienst, Ordner und Schlüssel?"
+        return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
     if encrypted:                                                     # liegen im Zielordner schon (fremd verschlüsselte) Dateien?
         m = re.search(r"remote = raw:(.*)", open(conf).read())
         rcr, rawl, _ = rc_run(["lsf", "--max-depth", "1", "raw:" + (m.group(1) if m else "")] + SAFE_ARGS, timeout=70, conf=conf)
@@ -14575,9 +14834,10 @@ def api_cloud_connect(req):
         enc = bool(b.get("encrypt", True))
         if not enc and not b.get("confirm_plain"):
             raise ApiError("Bitte bestätige, dass die Dateien unverschlüsselt in die Cloud gehen.")
+        only = bool(b.get("restore_only"))                                    # Notfall: nur mit einem schon vorhandenen Backup verbinden
         key, shown = "", ""
         if enc:
-            key = clean_val(b.get("passphrase"), "Schlüssel", 200, req=False)
+            key = clean_val(b.get("passphrase"), "Schlüssel", 200, req=only)
             if not key:
                 key = shown = secrets.token_urlsafe(24)
             elif len(key) < 10:
@@ -14586,7 +14846,7 @@ def api_cloud_connect(req):
         new = CLOUD_CONF + ".new"
         try:
             write_conf(new, conf_text(b, key, path))
-            problem = cloud_test(new, enc)
+            problem = cloud_test(new, enc, must_exist=only)
             if problem:
                 raise ApiError(problem)
             os.replace(new, CLOUD_CONF)
@@ -14599,8 +14859,10 @@ def api_cloud_connect(req):
             CLOUD.update(type=t, label=label, path=path, encrypt=enc)
             n = datetime.now()                                       # gerade erst verbunden: nicht sofort losladen, erst zur eingestellten Uhrzeit (oder auf Knopfdruck)
             CLOUD["last_auto_date"] = n.strftime("%Y-%m-%d") if n.strftime("%H:%M") >= CLOUD["schedule_time"] else ""
+            if only:                                                 # nach einem Notfall nicht sofort das (noch leere) neue System über das Backup laden: erst später von Hand einschalten
+                CLOUD["schedule_enabled"] = False
             cloud_save()
-        audit(req.user, f"Cloud-Backup verbunden: {label}")
+        audit(req.user, f"Cloud-Backup verbunden: {label}" + (" (für die Wiederherstellung)" if only else ""))
         return {"ok": True, "key": shown}
     finally:
         cloud_lock.release()
@@ -14720,9 +14982,9 @@ def cloud_excludes(cfg, full):
     return ex
 
 
-def rc_stream(args, on_stats, errors):
+def rc_stream(args, on_stats, errors, fast=False):
     """rclone mit Fortschrittsanzeige starten und warten. -> Rückgabecode"""
-    cmd = cloud_cmd(args + ["-v", "--use-json-log", "--stats", "2s", "--stats-log-level", "NOTICE"])
+    cmd = cloud_cmd(args + ["-v", "--use-json-log", "--stats", "2s", "--stats-log-level", "NOTICE"], fast=fast)
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=cloud_env())
     cloud_proc["p"] = p
     try:
@@ -14739,6 +15001,120 @@ def rc_stream(args, on_stats, errors):
     finally:
         cloud_proc["p"] = None
     return p.returncode
+
+
+META_NAME = "meta/current.jsonl.gz"
+
+
+def cloud_manifest(srcs, ex, out):
+    """Liste aller Dateien und Ordner mit Besitzer und Rechten (rclone speichert beides nicht). Pro Zeile: [Pfad, Rechte, uid, gid]."""
+    import gzip
+    exc = Excluder(ex)
+    n = 0
+    with gzip.open(out, "wt", compresslevel=3) as f:
+        f.write(json.dumps({"v": 1, "created": int(time.time()), "sources": srcs}) + "\n")
+        for s in srcs:
+            try:
+                st0 = os.lstat(s)
+            except OSError:
+                continue
+            f.write(json.dumps([s, stat.S_IMODE(st0.st_mode), st0.st_uid, st0.st_gid]) + "\n")
+            stack = [s]
+            while stack:
+                d = stack.pop()
+                try:
+                    it = os.scandir(d)
+                except OSError:
+                    continue
+                with it:
+                    for e in it:
+                        if exc.match(e.path, e.name):
+                            continue
+                        try:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        isl, isd = stat.S_ISLNK(st.st_mode), stat.S_ISDIR(st.st_mode)
+                        if st.st_dev != st0.st_dev or not (isl or isd or stat.S_ISREG(st.st_mode)):
+                            continue
+                        f.write(json.dumps([e.path, None if isl else stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid]) + "\n")
+                        n += 1
+                        if isd:
+                            stack.append(e.path)
+    return n
+
+
+def cloud_upload_manifest(srcs, ex):
+    fd, tmp = tempfile.mkstemp(prefix="sp-cloud-meta-", suffix=".gz", dir=CLOUD_DIR)
+    os.close(fd)
+    try:
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+        except (OSError, AttributeError):
+            pass
+        n = cloud_manifest(srcs, ex, tmp)
+        rc, out, err = rc_run(["copyto", tmp, "cloud:" + META_NAME, "--bwlimit", bwlimit_arg(), "--timeout", "120s", "--retries", "2"], timeout=3600)
+        if rc != 0:
+            raise RuntimeError(rc_msg(err))
+        return n
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def cloud_fetch_meta(fast=False):
+    """Liste mit Besitzern und Rechten aus der Cloud in eine Temp-Datei holen. -> Pfad oder None."""
+    fd, tmp = tempfile.mkstemp(prefix="sp-cloud-meta-", suffix=".gz", dir=CLOUD_DIR if os.path.isdir(CLOUD_DIR) else None)
+    os.close(fd)
+    rc, out, err = rc_run(["copyto", "cloud:" + META_NAME, tmp, "--timeout", "120s", "--retries", "2"], timeout=1800, fast=fast)
+    if rc != 0 or not os.path.getsize(tmp):
+        os.unlink(tmp)
+        return None
+    return tmp
+
+
+def cloud_apply_meta(dest_root, prefix="", fast=False, manifest=None):
+    """Besitzer und Rechte aus der Liste in der Cloud auf zurückgeholte Dateien anwenden. -> Anzahl, oder None wenn es keine Liste gibt.
+    manifest = schon geholte Liste (wird nicht gelöscht)."""
+    import gzip
+    tmp = manifest or cloud_fetch_meta(fast)
+    if not tmp:
+        return None
+    try:
+        n = 0
+        pre = prefix.rstrip("/")
+        with gzip.open(tmp, "rt") as f:
+            next(f, None)
+            for line in f:
+                try:
+                    p, mode, uid, gid = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if pre and not (p == pre or p.startswith(pre + "/")):
+                    continue
+                t = p if dest_root == "/" else os.path.join(dest_root, p.lstrip("/"))
+                try:
+                    os.lchown(t, uid, gid)
+                    if mode is not None and not os.path.islink(t):
+                        os.chmod(t, mode)
+                    n += 1
+                except OSError:
+                    pass
+        return n
+    finally:
+        if not manifest:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def gentle_args(t):
+    """Wenige gleichzeitige Übertragungen und eine Obergrenze für Anfragen pro Sekunde: schont die Leitung und die Anfragegrenzen des Anbieters.
+    Google Drive und Dropbox bekommen eine strengere Grenze (deren Programmierschnittstellen sind knapp bemessen)."""
+    return ["--transfers", "4", "--checkers", "6", "--tpslimit", "8" if t in ("drive", "dropbox") else "30"]
 
 
 def cloud_prune(keep_days):
@@ -14813,7 +15189,7 @@ def do_cloud_upload(trigger, locked=False):
             cloud_job["src"] = s
             cur.update(b=0, tb=0, f=0, tf=0)
             args = ["sync", s, "cloud:current/" + rel if rel else "cloud:current", "--filter-from", ff, "--links", "--one-file-system", "--create-empty-src-dirs",
-                    "--backup-dir", "cloud:archiv/" + stamp + ("/" + rel if rel else ""), "--bwlimit", bwlimit_arg(), "--transfers", "2", "--checkers", "2", "--tpslimit", "6",
+                    "--backup-dir", "cloud:archiv/" + stamp + ("/" + rel if rel else ""), "--bwlimit", bwlimit_arg(), *gentle_args(cc.get("type")),
                     "--buffer-size", "4M", "--timeout", "120s", "--contimeout", "30s", "--retries", "2", "--low-level-retries", "5", "--ignore-errors"]
             errs = []
             rc = rc_stream(args, on_stats, errs)
@@ -14825,6 +15201,13 @@ def do_cloud_upload(trigger, locked=False):
                 errors.append(f"{s}: " + (errs[-1] if errs else f"Fehler {rc}"))
         if errors and len(errors) >= len(srcs) - len(skipped):
             raise RuntimeError(errors[0])
+        if not cloud_proc["cancel"]:
+            try:
+                cloud_job["src"] = "Besitzer und Rechte"
+                n_meta = cloud_upload_manifest(srcs, ex)
+                blog(f"  Cloud: Besitzer und Rechte von {n_meta} Einträgen gesichert")
+            except Exception as e:
+                skipped.append(f"Besitzer/Rechte nicht gesichert: {e}")
         pruned = 0
         try:
             pruned = cloud_prune(int(cc.get("keep_days", 30)))
@@ -14974,7 +15357,8 @@ def _do_cloud_restore(user, snap, sub, dest, is_dir):
             raise RuntimeError("Abgebrochen.")
         if rc != 0:
             raise RuntimeError(errs[-1] if errs else f"Fehler {rc}")
-        msg = f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)"
+        nm = cloud_apply_meta(dest, "/" + sub if sub else "")
+        msg = f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)" + (f", Besitzer und Rechte bei {nm} Einträgen gesetzt" if nm else "")
         blog(msg)
         audit(user, f"Cloud-Backup wiederhergestellt ({snap} /{sub} -> {dest}): {msg}")
         cloud_last["restore"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "dest": dest}
@@ -15047,6 +15431,185 @@ def api_cloud_status(req):
         nxt = (f"heute um {sched['schedule_time']} Uhr" if sched["last_auto_date"] != n.strftime("%Y-%m-%d") and n.strftime("%H:%M") < sched["schedule_time"] else f"morgen um {sched['schedule_time']} Uhr")
     return {"rclone": {"installed": ok, "version": rclone_version() if ok else "", "install": dict(cloud_install)}, "connected": cloud_connected(), "config": cc,
             "job": dict(cloud_job), "last": cloud_last, "next": nxt, "bw_now": bwlimit_arg()}
+
+
+# ---------------------------------------------------------------- Notfall: ganzen Server aus der Cloud wiederherstellen
+def api_restore_cloud_info(req):
+    """Was liegt in der verbundenen Cloud? (für den Notfall-Assistenten)"""
+    if not rclone_bin():
+        return {"rclone": False, "connected": False}
+    if not cloud_connected():
+        return {"rclone": True, "connected": False}
+    rc, out, err = rc_run(["lsjson", "cloud:current"] + SAFE_ARGS, timeout=120)
+    if rc != 0:
+        if "not found" in (err or "").lower():
+            return {"rclone": True, "connected": True, "has_data": False, "label": CLOUD.get("label", "")}
+        raise ApiError("Die Cloud ist nicht erreichbar: " + rc_msg(err))
+    try:
+        top = [e["Name"] for e in json.loads(out)]
+    except (ValueError, KeyError):
+        top = []
+    res = {"rclone": True, "connected": True, "has_data": bool(top), "top": sorted(top)[:30], "label": CLOUD.get("label", ""), "os": "", "time": 0, "meta": False}
+    rc, out, _ = rc_run(["lsjson", "cloud:meta"] + SAFE_ARGS, timeout=60)
+    if rc == 0:
+        try:
+            m = [e for e in json.loads(out) if e.get("Name") == "current.jsonl.gz"]
+            if m:
+                res["meta"] = True
+                res["time"] = int(datetime.strptime(m[0]["ModTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=_tz.utc).timestamp())
+        except (ValueError, KeyError):
+            pass
+    d = cloud_os_release()
+    res["os"] = d.get("PRETTY_NAME", "")
+    return res
+
+
+def cloud_os_release():
+    rc, out, _ = rc_run(["cat", "cloud:current/etc/os-release"] + SAFE_ARGS, timeout=90)
+    d = {}
+    for line in (out or "").splitlines():
+        if "=" in line:
+            k, v = line.strip().split("=", 1)
+            d[k] = v.strip('"')
+    return d
+
+
+def cloud_install_staged(stage, dest_root, on_file=None):
+    """Staging-Ordner sicher ins laufende System kopieren: jede Datei unter Temp-Namen
+    im Zielordner schreiben und dann atomar ersetzen (laufende Programme behalten ihre alte Datei)."""
+    n = 0
+    for base, dirs, files in os.walk(stage):
+        rel = os.path.relpath(base, stage)
+        tdir = dest_root if rel == "." else os.path.join(dest_root, rel)
+        if os.path.islink(tdir) or (os.path.exists(tdir) and not os.path.isdir(tdir)):
+            continue
+        os.makedirs(tdir, exist_ok=True)
+        for d in list(dirs):
+            if os.path.islink(os.path.join(base, d)):
+                dirs.remove(d)
+                files.append(d)
+        for fn in files:
+            sp, tp = os.path.join(base, fn), os.path.join(tdir, fn)
+            tmp = os.path.join(tdir, f".sp-new-{os.getpid()}-{n}")
+            try:
+                if os.path.islink(sp):
+                    os.symlink(os.readlink(sp), tmp)
+                else:
+                    shutil.copy2(sp, tmp)
+                    st = os.stat(sp)
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                    os.chmod(tmp, stat.S_IMODE(st.st_mode))      # chown löscht setuid, darum Rechte danach setzen
+                if os.path.isdir(tp) and not os.path.islink(tp):
+                    os.unlink(tmp)
+                    continue
+                os.replace(tmp, tp)
+                n += 1
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        if on_file:
+            on_file(n)
+    return n
+
+
+def _do_restore_cloud_system(user, dest_root):
+    t0 = time.time()
+    job.update(kind="restore", running=True, msg="Server wird aus der Cloud wiederhergestellt …", files=0, total=0, started=t0)
+    cloud_job.update(running=True, kind="restore", msg="", bytes=0, total=0, files=0, total_files=0, speed=0, eta=0, started=t0, src="")
+    cloud_proc["cancel"] = False
+    errs, skipf, stage, meta = [], "", "", None
+
+    def on_stats(s):
+        cloud_job.update(bytes=s.get("bytes", 0), total=s.get("totalBytes", 0), files=s.get("transfers", 0), total_files=s.get("totalTransfers", 0), speed=s.get("speed", 0), eta=s.get("eta") or 0)
+        job.update(files=s.get("transfers", 0), total=s.get("totalTransfers", 0))
+    try:
+        blog(f"=== Ganzer Server aus der Cloud wiederherstellen -> {dest_root} (volle Geschwindigkeit) ===")
+        fd, skipf = tempfile.mkstemp(prefix="sp-cloud-skip-")
+        with os.fdopen(fd, "w") as f:
+            f.write("".join(f"- {p}\n" for p in SYSTEM_SKIP))
+        target, extra = dest_root, []
+        if os.path.realpath(dest_root) == "/":      # laufendes System: nie Dateien an Ort und Stelle überschreiben
+            meta = cloud_fetch_meta(fast=True)      # VOR dem Einspielen holen: danach könnte rclone selbst ersetzt sein
+            os.makedirs("/var/tmp", exist_ok=True)
+            stage = tempfile.mkdtemp(prefix="sp-cloud-stage-", dir="/var/tmp")
+            target, extra = stage, ["--compare-dest", "/"]
+        args = ["copy", "cloud:current", target] + extra + ["--filter-from", skipf, "--links", "--transfers", "8", "--checkers", "16", "--timeout", "120s", "--contimeout", "30s",
+                "--retries", "3", "--low-level-retries", "10", "--bwlimit", "off"]                  # Notfall: volle Geschwindigkeit, keine Begrenzung
+        rc = rc_stream(args, on_stats, errs, fast=True)
+        if cloud_proc["cancel"]:
+            raise RuntimeError("Abgebrochen.")
+        if rc != 0:
+            raise RuntimeError("Das Zurückholen aus der Cloud ist nicht vollständig gelungen: " + (errs[-1] if errs else f"Fehler {rc}"))
+        if stage:
+            cloud_job["src"] = "Dateien einspielen"
+            if meta:
+                cloud_apply_meta(stage, "", fast=True, manifest=meta)
+            cloud_install_staged(stage, "/")
+        cloud_job["src"] = "Besitzer und Rechte"
+        nm = cloud_apply_meta(dest_root, "", fast=True, manifest=meta)
+        msg = (f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)"
+               + (f", Besitzer und Rechte bei {nm} Einträgen gesetzt" if nm else ". Achtung: In der Cloud gab es keine Liste mit Besitzern und Rechten, die Dateien gehören jetzt root"))
+        blog(msg)
+        post = _post_steps() if dest_root == "/" else []
+        audit(user, f"Ganzer Server aus der Cloud wiederhergestellt: {msg}")
+        last["restore"] = {"ok": nm is not None, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "errors": [], "dest": dest_root, "system": True, "post": post, "needs_reboot": dest_root == "/"}
+    except Exception as e:
+        blog(f"FEHLER beim Wiederherstellen aus der Cloud: {e}")
+        last["restore"] = {"ok": False, "msg": str(e), "time": f"{datetime.now():%d.%m.%Y %H:%M}", "errors": []}
+    finally:
+        if skipf:
+            try:
+                os.unlink(skipf)
+            except OSError:
+                pass
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+        if meta:
+            try:
+                os.unlink(meta)
+            except OSError:
+                pass
+        cloud_job["running"] = False
+        job["running"] = False
+        run_lock.release()
+        cloud_lock.release()
+        notify_restore()
+
+
+def api_restore_cloud_system(req):
+    b = req.body
+    if not b.get("confirm"):
+        raise ApiError("Bitte bestätige, dass das System überschrieben werden darf.")
+    if not rclone_bin() or not cloud_connected():
+        raise ApiError("Die Cloud ist noch nicht verbunden.")
+    if not run_lock.acquire(blocking=False):
+        raise ApiError("Es läuft gerade ein Backup oder eine Wiederherstellung. Bitte warten.")
+    if not cloud_lock.acquire(blocking=False):
+        run_lock.release()
+        raise ApiError("Es läuft gerade etwas mit der Cloud. Bitte warten.")
+    started = False
+    try:
+        old, cur = cloud_os_release(), _os_release("/")
+        if old and cur and not b.get("ignore_version") and (old.get("ID"), old.get("VERSION_ID")) != (cur.get("ID"), cur.get("VERSION_ID")):
+            raise ApiError(f"Das Backup stammt von {old.get('PRETTY_NAME', 'einem anderen System')}, dieser Server hat aber "
+                           f"{cur.get('PRETTY_NAME', 'ein anderes System')}. Installiere zuerst dieselbe Version, "
+                           "sonst kann das System nach der Wiederherstellung kaputt sein.", 409)
+        rc, out, err = rc_run(["lsjson", "cloud:current"] + SAFE_ARGS, timeout=120)
+        if rc != 0 or out.strip() in ("", "[]"):
+            raise ApiError("In der Cloud liegt kein Backup, das zurückgespielt werden kann.")
+        os.makedirs(RESTORE_ROOT, exist_ok=True)
+        job.update(kind="restore", running=True, msg="Server wird aus der Cloud wiederhergestellt …", files=0, total=0, started=time.time())
+        cloud_job.update(running=True, kind="restore")
+        threading.Thread(target=_do_restore_cloud_system, args=(req.user, RESTORE_ROOT), daemon=True).start()
+        started = True
+        return {"ok": True}
+    finally:
+        if not started:
+            run_lock.release()
+            cloud_lock.release()
 # Datei: py/backup/status.py
 # Backup, Status und Einstellungen: Laufwerke finden, nächster Lauf, Zeitplan, Schnappschuss-Liste.
 
@@ -22648,6 +23211,8 @@ ROUTES = {
     ("GET", "/api/cloud/versions"): (api_cloud_versions, "admin"),
     ("GET", "/api/cloud/browse"): (api_cloud_browse, "admin"),
     ("POST", "/api/cloud/restore"): (api_cloud_restore, "admin"),
+    ("GET", "/api/restore/cloud/info"): (api_restore_cloud_info, "admin"),
+    ("POST", "/api/restore/cloud/system"): (api_restore_cloud_system, "admin"),
 }
 
 COOKIE = "sp_session"
@@ -25119,14 +25684,17 @@ function ViewBackup(root) {
         h('button', { class: 'btn stop', disabled: s.job.running, onclick: openEmergency }, icon('back'), 'Notfall-Assistent starten'));
     }
     async function openEmergency() {
-      let sel = null, ack = false, ignoreV = false;
-      const body = h('div', { class: 'stack' }, h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …'));
+      let sel = null, ack = false, ignoreV = false, src = 'disk';
+      const pane = h('div', { class: 'stack' }, h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …'));
+      const choice = h('div', { class: 'row wrap' });
+      const body = h('div', { class: 'stack' }, choice, pane);
       const go = h('button', { class: 'btn stop', disabled: true, onclick: run }, 'Server jetzt wiederherstellen');
       const d = dialog('Ganzen Server wiederherstellen', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), go]);
       const warn = h('div', { class: 'notice bad', hidden: true });
       function upd() { go.disabled = !(sel && ack); }
+      function drawChoice() { choice.replaceChildren(...[['disk', 'Von der Backup-Festplatte'], ['cloud', 'Aus der Cloud']].map(([k, t]) => h('button', { class: 'btn ' + (src === k ? 'blue' : 'grey'), onclick: () => { if (src !== k) { src = k; drawChoice(); if (k === 'cloud') { go.hidden = true; cloudEmergencyPane(pane, () => { d.close(); toast('Die Wiederherstellung aus der Cloud hat begonnen.', 'ok'); poll(); }); } else { go.hidden = false; scan(); } } } }, t))); }
       function draw(disks) {
-        if (!disks.length) { body.replaceChildren(h('div', { class: 'notice warn' }, h('b', null, 'Keine Backup-Festplatte gefunden. '), 'Schließe die Festplatte mit den Backups an und suche noch einmal.'), h('button', { class: 'btn grey sm', onclick: scan }, 'Erneut suchen')); return; }
+        if (!disks.length) { pane.replaceChildren(h('div', { class: 'notice warn' }, h('b', null, 'Keine Backup-Festplatte gefunden. '), 'Schließe die Festplatte mit den Backups an und suche noch einmal.'), h('button', { class: 'btn grey sm', onclick: scan }, 'Erneut suchen')); return; }
         const rows = [];
         disks.forEach(k => {
           rows.push(h('div', { class: 'pt', style: 'margin:8px 0 0' }, (k.label || k.path), h('span', { class: 'r' }, fmtB(k.size) + ', ' + k.fs)));
@@ -25134,11 +25702,11 @@ function ViewBackup(root) {
             h('input', { type: 'radio', name: 'es', checked: !!sel && sel.name === b.name && sel.path === k.path, 'aria-label': 'Backup vom ' + fmtDate(snapTs(b)) }),
             h('div', null, h('b', null, fmtDate(snapTs(b)), b.full ? h('span', { class: 'chip info', style: 'margin-left:10px' }, 'Ganzes System') : null), h('span', { class: 'hint' }, (b.files != null ? nf(b.files) + ' Dateien, ' + fmtB(b.bytes) : ''))))));
         });
-        body.replaceChildren(h('p', { class: 'hint' }, 'Diese Backups habe ich gefunden. Wähle den Stand, mit dem der Server wieder laufen soll.'), ...rows, warn,
+        pane.replaceChildren(h('p', { class: 'hint' }, 'Diese Backups habe ich gefunden. Wähle den Stand, mit dem der Server wieder laufen soll.'), ...rows, warn,
           h('div', { class: 'notice warn' }, h('b', null, 'Das passiert: '), 'Alle Dateien aus dem Backup werden auf diesen Server zurückgespielt und überschreiben gleichnamige Dateien. Die Datei /etc/fstab bleibt unverändert, weil sie zu den Festplatten dieses Servers gehört. Danach werden die Startdateien erneuert und du startest den Server neu.'),
           h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: ack, onchange: e => { ack = e.target.checked; upd(); } }), h('span', null, 'Ich weiß, dass dieser Server dabei überschrieben wird.')));
       }
-      async function scan() { body.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …')); try { const r = await api('/api/restore/scan'); draw(r.disks); } catch (e) { d.close(); fail(e); } }
+      async function scan() { pane.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …')); try { const r = await api('/api/restore/scan'); if (src === 'disk') draw(r.disks); } catch (e) { d.close(); fail(e); } }
       async function run() {
         go.disabled = true;
         try {
@@ -25149,7 +25717,7 @@ function ViewBackup(root) {
           else { fail(e); go.disabled = false; }
         }
       }
-      scan();
+      drawChoice(); scan();
     }
     async function delSnap(b) {
       if (!await confirmBox('Dieses Backup löschen?', 'Das Backup vom ' + fmtShort(snapTs(b)) + ' wird unwiderruflich gelöscht. Spätere Backups bleiben vollständig erhalten.', 'Löschen')) return;
@@ -25335,21 +25903,35 @@ const CLOUD_SVC = [
   ['dropbox', 'Dropbox', 'Braucht einmalig einen Zugangs-Token von deinem Computer (Anleitung mit „!“).'],
 ];
 
-function cloudTab() {
-  const el = h('div', { class: 'stack' });
-  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
-  const progBox = h('div');
+function cloudForm(F, draw, restore) {
+    const t = F.type;
+    const inp = (k, label, ph, type, hint) => h('label', { class: 'field s6' }, h('span', null, label),
+      h('input', { type: type || 'text', value: F[k] || '', placeholder: ph || '', autocomplete: 'off', spellcheck: 'false', oninput: e => { F[k] = e.target.value; } }), hint ? h('span', { class: 'hint', style: 'font-weight:400' }, hint) : null);
+    const fields = t === 'webdav' ? [
+      h('label', { class: 'field s12' }, h('span', null, 'WebDAV-Adresse'), h('input', { type: 'text', value: F.url || '', placeholder: 'https://cloud.beispiel.de/remote.php/dav/files/NAME/', autocomplete: 'off', spellcheck: 'false', oninput: e => { F.url = e.target.value; } })),
+      inp('user', 'Benutzername', ''), inp('pass', 'Passwort (am besten ein App-Passwort)', '', 'password'),
+      h('label', { class: 'field s6' }, h('span', null, 'Art des Servers'), h('select', { onchange: e => { F.vendor = e.target.value; } }, ...[['nextcloud', 'Nextcloud'], ['owncloud', 'ownCloud'], ['other', 'Anderer / weiß ich nicht']].map(([v, n]) => h('option', { value: v, selected: F.vendor === v }, n))))]
+      : t === 's3' ? [
+        h('label', { class: 'field s6' }, h('span', null, 'Anbieter'), h('select', { onchange: e => { F.provider = e.target.value; } }, ...[['Other', 'Backblaze B2 / anderer'], ['Wasabi', 'Wasabi'], ['Cloudflare', 'Cloudflare R2'], ['AWS', 'Amazon S3']].map(([v, n]) => h('option', { value: v, selected: F.provider === v }, n)))),
+        inp('bucket', 'Bucket (Name des Speicherbereichs)', ''), inp('endpoint', 'Server-Adresse (Endpoint)', 'https://s3.beispiel.com'), inp('region', 'Region (falls verlangt)', 'eu-central-1'),
+        inp('access_key', 'Zugangs-ID', ''), inp('secret_key', 'Geheimer Schlüssel', '', 'password')]
+        : [h('label', { class: 'field s12' }, h('span', null, 'Token (von „rclone authorize“)'), h('textarea', { rows: 4, placeholder: '{"access_token":"…","token_type":"Bearer","refresh_token":"…","expiry":"…"}', spellcheck: 'false', autocomplete: 'off', oninput: e => { F.token = e.target.value; } }, F.token || ''))];
+    const plain = !F.encrypt ? h('div', { class: 'notice bad' }, h('b', null, 'Nicht empfohlen: '), 'Ohne Verschlüsselung kann der Anbieter alle deine Dateien lesen, auch Passwörter und private Daten. ', h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', checked: F.confirm_plain, onchange: e => { F.confirm_plain = e.target.checked; } }), h('span', null, 'Ich weiß das und will trotzdem unverschlüsselt hochladen.'))) : null;
+    return [
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), (restore ? 'Wo liegt dein Cloud-Backup?' : 'Welchen Cloud-Dienst nutzt du?'), h('span', { class: 'r' }, cloudHelpBtn(F.type))),
+        h('div', { class: 'stack' }, ...CLOUD_SVC.map(([v, n, d]) => h('div', { class: 'opt' + (F.type === v ? ' sel' : ''), onclick: () => { F.type = v; draw(); } }, h('input', { type: 'radio', name: 'cs', checked: F.type === v, 'aria-label': n }), h('div', null, h('b', null, n), h('span', { class: 'hint' }, d)))))),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '2'), 'Zugangsdaten'), h('div', { class: 'grid' }, ...fields)),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '3'), 'Ordner und Verschlüsselung'),
+        h('div', { class: 'grid' }, inp('path', 'Ordner in der Cloud', 'serverpanel-backup', 'text', (restore ? 'Der Ordner, den du beim Einrichten des Cloud-Backups benutzt hast.' : 'Wird angelegt, falls es ihn nicht gibt.'))),
+        h('div', { class: 'sp' }),
+        h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: F.encrypt, onchange: e => { F.encrypt = e.target.checked; draw(); } }), h('span', null, h('b', null, 'Alles verschlüsseln (empfohlen)'), h('span', { class: 'hint', style: 'display:block' }, 'Dateien und Namen werden auf deinem Server verschlüsselt. In der Cloud sieht man nur Zeichensalat.'))),
+        F.encrypt ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'grid' }, h('label', { class: 'field s6' }, h('span', null, (restore ? 'Dein Schlüssel (den du aufgeschrieben hast)' : 'Eigener Schlüssel (leer lassen = automatisch erzeugen)')), h('input', { type: 'password', value: F.passphrase || '', autocomplete: 'new-password', placeholder: (restore ? '' : 'mindestens 10 Zeichen'), oninput: e => { F.passphrase = e.target.value; } }))),
+          restore ? null : h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Wichtig: '), 'Ohne diesen Schlüssel sind die Backups in der Cloud für immer unlesbar, auch für uns. Du bekommst ihn nach dem Verbinden einmal angezeigt. Schreib ihn auf oder speichere ihn im Passwortmanager, nicht nur auf diesem Server.')) : null,
+        restore ? null : plain),
+    ];
+}
 
-  async function refresh() {
-    let r; try { r = await api('/api/cloud/status'); } catch (e) { return; }
-    cs = r;
-    const k = JSON.stringify([r.rclone, r.connected, r.config, r.last, r.next, r.job.running, r.job.kind]);
-    if (k !== key && !busy) { key = k; if (!edit || JSON.stringify(edit) === JSON.stringify(r.config)) edit = null; draw(); }
-    drawProg();
-  }
-  function update() { refresh(); }
-
-  function help(type) {
+function cloudHelp(type) {
     const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
     const ol = (...k) => h('ol', { style: 'padding-left:20px;margin:0' }, ...k);
     const parts = {
@@ -25383,39 +25965,104 @@ function cloudTab() {
       h('div', null, h('a', { href: 'https://rclone.org/docs/', target: '_blank', rel: 'noopener noreferrer' }, 'Dokumentation von rclone (englisch)'), ' mit allen Einzelheiten.')),
       [h('button', { class: 'btn blue', onclick: () => d.close() }, 'Verstanden')]);
   }
-  const helpBtn = type => h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => help(type) }, '!');
+const cloudHelpBtn = type => h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => cloudHelp(type) }, '!');
+
+
+
+/* ----- Notfall-Assistent: ganzen Server aus der Cloud wiederherstellen ----- */
+function cloudEmergencyPane(pane, onStarted) {
+  const E = { st: null, info: null, F: { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup' }, ack: false, ignoreV: false, busy: false, warn: '' };
+  let timer = null;
+  async function load() {
+    clearTimeout(timer);
+    pane.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Prüfe die Cloud …'));
+    try {
+      E.st = await api('/api/cloud/status'); E.info = null;
+      if (E.st.rclone.installed && E.st.connected) E.info = await api('/api/restore/cloud/info');
+      else if (E.st.rclone.install && E.st.rclone.install.state === 'running') timer = setTimeout(() => { if (pane.isConnected) load(); }, 3000);
+    } catch (e) { fail(e); }
+    draw();
+  }
+  async function install() { try { await api('/api/cloud/install', {}); load(); } catch (e) { fail(e); } }
+  async function connect() {
+    if (E.busy) return; E.busy = true; toast('Suche dein Backup in der Cloud … das dauert bis zu einer Minute.');
+    try { await api('/api/cloud/connect', Object.assign({}, E.F, { restore_only: true, passphrase: E.F.encrypt ? (E.F.passphrase || '') : '' })); E.F.pass = E.F.secret_key = E.F.token = ''; E.busy = false; load(); }
+    catch (e) { E.busy = false; fail(e); }
+  }
+  async function other() {
+    if (!await confirmBox('Andere Cloud verbinden?', 'Die gespeicherte Cloud-Verbindung dieses Servers wird entfernt. Die Dateien in der Cloud bleiben.', 'Entfernen')) return;
+    try { await api('/api/cloud/disconnect', { confirm: true }); load(); } catch (e) { fail(e); }
+  }
+  async function start(btn) {
+    btn.disabled = true;
+    try { await api('/api/restore/cloud/system', { confirm: true, ignore_version: E.ignoreV }); onStarted(); }
+    catch (e) { if (e.status === 409) { E.warn = e.message; draw(); } else { fail(e); btn.disabled = false; } }
+  }
+  function guide() {
+    const li = (...k) => h('li', { style: 'margin-bottom:6px' }, ...k);
+    return h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, h('span', { class: 'chip info', style: 'margin-right:8px;font-weight:800' }, '!'), 'Anleitung: Wenn beide Festplatten kaputt sind'),
+      h('div', { class: 'sp' }), h('ol', { style: 'padding-left:20px;margin:0' },
+        li('Debian neu installieren, am besten dieselbe Version wie vorher, und mit Netzwerk.'),
+        li('ServerPanel installieren und hier anmelden.'),
+        li('Hier „Aus der Cloud“ wählen. Falls nötig, rclone installieren lassen.'),
+        li('Cloud-Dienst, Zugangsdaten, Ordner und deinen aufgeschriebenen Schlüssel eintragen. Das Panel sucht dein Backup.'),
+        li('Haken setzen und „Server jetzt wiederherstellen“. Hier gilt kein Tempolimit, das Panel lädt so schnell wie deine Leitung hergibt. Danach den Server neu starten.')),
+      h('div', { class: 'hint', style: 'margin-top:8px' }, 'Besitzer und Rechte kommen aus der Liste, die das Cloud-Backup mitsichert. Die automatische Cloud-Sicherung ist danach aus. Schalte sie im Reiter „Cloud“ wieder an, wenn der Server läuft.'));
+  }
+  function draw() {
+    const st = E.st;
+    if (!st) { pane.replaceChildren(); return; }
+    if (!st.rclone.installed) {
+      const ins = st.rclone.install || {};
+      pane.replaceChildren(guide(), h('div', { class: 'notice warn' }, h('b', null, 'Ein Hilfsprogramm fehlt: '), 'Für die Cloud braucht das Panel das freie Programm rclone. Es wird aus den Paketquellen installiert (etwa eine Minute).'),
+        ins.state === 'running' ? h('div', { class: 'row' }, h('span', { class: 'spin' }), 'rclone wird installiert …') : h('div', null, h('button', { class: 'btn go', onclick: install }, icon('plus'), 'rclone jetzt installieren')),
+        ins.state === 'failed' ? h('div', { class: 'notice bad' }, h('b', null, 'Das hat nicht geklappt: '), ins.error) : null);
+      return;
+    }
+    if (!st.connected) {
+      pane.replaceChildren(guide(), ...cloudForm(E.F, draw, true), h('div', { class: 'row' }, h('button', { class: 'btn go', onclick: connect }, 'Verbinden und Backup suchen')));
+      return;
+    }
+    const i = E.info || {};
+    if (!i.has_data) {
+      pane.replaceChildren(guide(), h('div', { class: 'notice bad' }, h('b', null, 'In dieser Cloud liegt kein Backup. '), 'Prüfe Ordner und Schlüssel oder verbinde eine andere Cloud.'), h('div', null, h('button', { class: 'btn grey sm', onclick: other }, 'Andere Cloud verbinden')));
+      return;
+    }
+    const go = h('button', { class: 'btn stop', disabled: !E.ack, onclick: () => start(go) }, 'Server jetzt wiederherstellen');
+    pane.replaceChildren(guide(),
+      h('div', { class: 'notice ok' }, h('b', null, 'Backup gefunden: '), i.label || 'Cloud', ...(i.time ? [', zuletzt hochgeladen am ', fmtDate(i.time)] : []), ...(i.os ? [', System: ', i.os] : []), '. Wiederhergestellt wird der aktuelle Stand.',
+        i.meta ? null : h('div', { class: 'hint', style: 'margin-top:6px' }, 'Achtung: Es gibt keine Liste mit Besitzern und Rechten. Die Dateien gehören nach dem Zurückspielen root.')),
+      E.warn ? h('div', { class: 'notice bad' }, h('b', null, 'Achtung: '), E.warn, h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', onchange: ev => { E.ignoreV = ev.target.checked; } }), h('span', null, 'Ich möchte trotzdem fortfahren.'))) : null,
+      h('div', { class: 'notice warn' }, h('b', null, 'Das passiert: '), 'Alle Dateien aus der Cloud werden mit voller Geschwindigkeit auf diesen Server geladen und überschreiben gleichnamige Dateien. Die Datei /etc/fstab bleibt unverändert. Danach werden Besitzer und Rechte gesetzt und die Startdateien erneuert. Dann startest du den Server neu.'),
+      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: E.ack, onchange: e => { E.ack = e.target.checked; go.disabled = !E.ack; } }), h('span', null, 'Ich weiß, dass dieser Server dabei überschrieben wird.')),
+      h('div', { class: 'row wrap' }, go, h('button', { class: 'btn grey sm', onclick: other }, 'Andere Cloud verbinden')));
+  }
+  load();
+}
+
+function cloudTab() {
+  const el = h('div', { class: 'stack' });
+  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
+  const progBox = h('div');
+
+  async function refresh() {
+    let r; try { r = await api('/api/cloud/status'); } catch (e) { return; }
+    cs = r;
+    const k = JSON.stringify([r.rclone, r.connected, r.config, r.last, r.next, r.job.running, r.job.kind]);
+    if (k !== key && !busy) { key = k; if (!edit || JSON.stringify(edit) === JSON.stringify(r.config)) edit = null; draw(); }
+    drawProg();
+  }
+  function update() { refresh(); }
+
+  const helpBtn = cloudHelpBtn;
 
   async function install() {
     try { await api('/api/cloud/install', {}); toast('Installation gestartet. Das dauert etwa eine Minute.'); refresh(); } catch (e) { fail(e); }
   }
 
   function connectForm() {
-    const t = F.type;
-    const inp = (k, label, ph, type, hint) => h('label', { class: 'field s6' }, h('span', null, label),
-      h('input', { type: type || 'text', value: F[k] || '', placeholder: ph || '', autocomplete: 'off', spellcheck: 'false', oninput: e => { F[k] = e.target.value; } }), hint ? h('span', { class: 'hint', style: 'font-weight:400' }, hint) : null);
-    const fields = t === 'webdav' ? [
-      h('label', { class: 'field s12' }, h('span', null, 'WebDAV-Adresse'), h('input', { type: 'text', value: F.url || '', placeholder: 'https://cloud.beispiel.de/remote.php/dav/files/NAME/', autocomplete: 'off', spellcheck: 'false', oninput: e => { F.url = e.target.value; } })),
-      inp('user', 'Benutzername', ''), inp('pass', 'Passwort (am besten ein App-Passwort)', '', 'password'),
-      h('label', { class: 'field s6' }, h('span', null, 'Art des Servers'), h('select', { onchange: e => { F.vendor = e.target.value; } }, ...[['nextcloud', 'Nextcloud'], ['owncloud', 'ownCloud'], ['other', 'Anderer / weiß ich nicht']].map(([v, n]) => h('option', { value: v, selected: F.vendor === v }, n))))]
-      : t === 's3' ? [
-        h('label', { class: 'field s6' }, h('span', null, 'Anbieter'), h('select', { onchange: e => { F.provider = e.target.value; } }, ...[['Other', 'Backblaze B2 / anderer'], ['Wasabi', 'Wasabi'], ['Cloudflare', 'Cloudflare R2'], ['AWS', 'Amazon S3']].map(([v, n]) => h('option', { value: v, selected: F.provider === v }, n)))),
-        inp('bucket', 'Bucket (Name des Speicherbereichs)', ''), inp('endpoint', 'Server-Adresse (Endpoint)', 'https://s3.beispiel.com'), inp('region', 'Region (falls verlangt)', 'eu-central-1'),
-        inp('access_key', 'Zugangs-ID', ''), inp('secret_key', 'Geheimer Schlüssel', '', 'password')]
-        : [h('label', { class: 'field s12' }, h('span', null, 'Token (von „rclone authorize“)'), h('textarea', { rows: 4, placeholder: '{"access_token":"…","token_type":"Bearer","refresh_token":"…","expiry":"…"}', spellcheck: 'false', autocomplete: 'off', oninput: e => { F.token = e.target.value; } }, F.token || ''))];
-    const plain = !F.encrypt ? h('div', { class: 'notice bad' }, h('b', null, 'Nicht empfohlen: '), 'Ohne Verschlüsselung kann der Anbieter alle deine Dateien lesen, auch Passwörter und private Daten. ', h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', checked: F.confirm_plain, onchange: e => { F.confirm_plain = e.target.checked; } }), h('span', null, 'Ich weiß das und will trotzdem unverschlüsselt hochladen.'))) : null;
     const go = h('button', { class: 'btn go', onclick: connect }, icon('plus'), 'Verbinden und testen');
-    return h('div', { class: 'stack' },
-      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), 'Welchen Cloud-Dienst nutzt du?', h('span', { class: 'r' }, helpBtn(F.type))),
-        h('div', { class: 'stack' }, ...CLOUD_SVC.map(([v, n, d]) => h('div', { class: 'opt' + (F.type === v ? ' sel' : ''), onclick: () => { F.type = v; draw(); } }, h('input', { type: 'radio', name: 'cs', checked: F.type === v, 'aria-label': n }), h('div', null, h('b', null, n), h('span', { class: 'hint' }, d)))))),
-      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '2'), 'Zugangsdaten'), h('div', { class: 'grid' }, ...fields)),
-      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '3'), 'Ordner und Verschlüsselung'),
-        h('div', { class: 'grid' }, inp('path', 'Ordner in der Cloud', 'serverpanel-backup', 'text', 'Wird angelegt, falls es ihn nicht gibt.')),
-        h('div', { class: 'sp' }),
-        h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: F.encrypt, onchange: e => { F.encrypt = e.target.checked; draw(); } }), h('span', null, h('b', null, 'Alles verschlüsseln (empfohlen)'), h('span', { class: 'hint', style: 'display:block' }, 'Dateien und Namen werden auf deinem Server verschlüsselt. In der Cloud sieht man nur Zeichensalat.'))),
-        F.encrypt ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'grid' }, h('label', { class: 'field s6' }, h('span', null, 'Eigener Schlüssel (leer lassen = automatisch erzeugen)'), h('input', { type: 'password', value: F.passphrase || '', autocomplete: 'new-password', placeholder: 'mindestens 10 Zeichen', oninput: e => { F.passphrase = e.target.value; } }))),
-          h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Wichtig: '), 'Ohne diesen Schlüssel sind die Backups in der Cloud für immer unlesbar, auch für uns. Du bekommst ihn nach dem Verbinden einmal angezeigt. Schreib ihn auf oder speichere ihn im Passwortmanager, nicht nur auf diesem Server.')) : null,
-        plain),
-      h('div', { class: 'row' }, go));
+    return h('div', { class: 'stack' }, ...cloudForm(F, draw, false), h('div', { class: 'row' }, go));
   }
   async function connect() {
     if (busy) return;
@@ -27205,11 +27852,23 @@ function gmButtons(s, act, kill) {                          // Knöpfe passend z
   ];
 }
 function gmProg(pct) { return h('div', { class: 'gmprog' + (pct == null ? ' ind' : '') }, h('i', { style: pct == null ? '' : 'width:' + clamp(pct, 4, 100) + '%' })); }
+function gmProblems(s) {                                    // Plugins, die laut Protokoll nicht zur Server-Version passen (nur Belege aus dem Protokoll)
+  return (s.problems || []).map(p => {
+    const name = p.plugin ? '„' + p.plugin + '“' : '';
+    const [head, body] = p.kind === 'java'
+      ? [p.plugin ? 'Das Plugin ' + name + ' braucht eine neuere Java-Version.' : 'Ein Plugin braucht eine neuere Java-Version.', 'Installiere die passende Java-Version bei den Server-Einstellungen oder nimm ein älteres Plugin.']
+      : p.kind === 'apiver'
+        ? ['Das Plugin ' + name + ' ist für eine andere Minecraft-Version gebaut.', 'Hol dir beim Entwickler die Version, die zu deinem Server passt, und ersetze die Datei unter „Plugins / Mods“.']
+        : [p.plugin ? 'Das Plugin ' + name + ' passt wahrscheinlich nicht zur Server-Version.' : 'Ein Plugin passt wahrscheinlich nicht zur Server-Version. Welches, ist aus dem Protokoll nicht sicher zu sehen.',
+          'Das Protokoll enthält einen Fehler, der meist heißt: Das Plugin ist zu alt für diese Minecraft-Version. Das kann dazu führen, dass Spieler beim Verbinden rausfliegen. Hol dir die neueste Version des Plugins und ersetze die Datei unter „Plugins / Mods“. Danach den Server ganz neu starten.'];
+    return h('div', { class: 'notice warn', style: 'margin-top:10px' }, h('b', null, head), h('details', { style: 'margin-top:4px' }, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600;font-size:13px' }, 'Details anzeigen'), h('div', { style: 'margin-top:4px' }, body), h('div', { class: 'hint', style: 'margin-top:4px;word-break:break-word' }, 'Protokoll: ' + p.text)));
+  });
+}
 function gmNotes(s) {                                       // Schritt, Fehler, Hinweis, Küken
   const busy = gmBusy(s.state), chick = ['starting', 'restarting', 'stopping'].includes(s.state), bar = busy && !chick ? gmProg(s.pct) : null;
   return [s.stage ? h('div', { class: 'hint', style: 'margin-top:10px;color:var(--info);font-weight:600' }, s.stage + (s.stage_pct != null ? ' – ' + s.stage_pct + ' %' : ' …')) : null,
     s.err && !busy ? h('div', { class: 'hint', style: 'color:var(--bad);margin-top:8px' }, s.err) : null, s.notice && !busy ? h('div', { class: 'hint', style: 'color:var(--warn);margin-top:8px' }, s.notice) : null,
-    s.err && !busy ? h('div', { style: 'margin-top:8px' }, gmJavaBtn(s.err, () => { })) : null, s.standby_info ? h('div', { class: 'hint', style: 'margin-top:8px' }, '💤 ' + s.standby_info) : null, bar, chick ? gmChick() : null];
+    s.err && !busy ? h('div', { style: 'margin-top:8px' }, gmJavaBtn(s.err, () => { })) : null, ...gmProblems(s), s.standby_info ? h('div', { class: 'hint', style: 'margin-top:8px' }, '💤 ' + s.standby_info) : null, bar, chick ? gmChick() : null];
 }
 
 const gmBusy = s => !['running', 'starting', 'stopped', 'crashed', 'failed', 'standby'].includes(s);
@@ -27297,7 +27956,7 @@ function ViewGames(root) {
     const sv = D.servers, run = sv.filter(x => x.state === 'running').length, pl = sv.reduce((a, x) => a + (x.players || []).length, 0), sz = sv.reduce((a, x) => a + (x.size_mb || 0), 0);
     sum.replaceChildren(...(sv.length ? [gmStat('Server', String(sv.length), null, null, run + ' laufen'), gmStat('Spieler online', String(pl)), gmStat('Gesamtgröße', fmtB(sz * 1048576)), gmStat('Freier Platz', nf(D.free_gb, 0) + ' GB', null, null, 'im Spiele-Ordner')] : []));
   }
-  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
+  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.problems, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
   function build(s, i) {
     const act = (a, label) => () => gmAct(s.id, a, label, load), stats = gmStats(s);
     const el = h('div', { class: 'plate gmcard', 'data-st': s.state, style: '--i:' + i },
@@ -27439,7 +28098,7 @@ function ViewGameDetail(root, id) {
     content.replaceChildren(); content.classList.remove('gmtabc'); void content.offsetWidth; content.classList.add('gmtabc');
     tabView = ({ console: tConsole, settings: tSettings, players: tPlayers, plugins: tPlugins, files: tFiles, backups: tBackups, server: tServer })[tab](content, () => S0, poll, k => { tab = k; drawTabs(); drawTab(); });
   }
-  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
+  const keyOf = s => JSON.stringify([s.state, s.name, s.icon, s.err, s.notice, s.problems, s.stage, s.stage_pct, s.kind_name, s.version, s.port, s.pct, s.standby_info]);
   async function poll() {
     try {
       const d = await api('/api/games');
@@ -27868,6 +28527,10 @@ function tPlugins(root, get, refresh, goTab) {
   async function updOne(u) {
     try { await api('/api/games/plugin_update', { id: get().id, folder: u.folder, file: u.file }); toast('Aktualisiert. Gilt nach dem Start. Die alte Datei liegt in .sp-old.', 'ok'); await check(); } catch (e) { fail(e); }
   }
+  async function updDev(u) {
+    if (!await confirmBox('Entwickler-Build holen?', 'Das ist eine Vorabversion (' + u.dev.version + ', ' + u.dev.date + ') vom Entwickler. Sie ist weniger geprüft und kann Fehler haben. Mach vorher ein Backup. Die alte Datei bleibt in .sp-old liegen.', 'Entwickler-Build holen', 'stop')) return;
+    try { await api('/api/games/plugin_update', { id: get().id, folder: u.folder, file: u.file, dev: true }); toast('Entwickler-Build geladen. Gilt nach dem Start. Die alte Datei liegt in .sp-old.', 'ok'); await check(); } catch (e) { fail(e); }
+  }
   async function replaceFile(p, f, force) {
     if (!f) return;
     if (!/\.jar$/i.test(f.name)) return toast('Es muss eine .jar-Datei sein.', 'bad');
@@ -27904,8 +28567,19 @@ function tPlugins(root, get, refresh, goTab) {
         return h('div', { class: 'gmplug' + (p.enabled ? '' : ' off'), style: '--i:' + i },
           h('div', { class: 'row' }, h('div', { class: 'gmav', style: 'background:hsl(' + hue(p.name) + ' 50% 42%)' }, p.name.charAt(0).toUpperCase()), h('div', { class: 'grow', style: 'min-width:0' }, h('b', { style: 'word-break:break-word' }, p.name), h('div', { class: 'hint' }, (p.version ? 'Version ' + p.version + ' · ' : '') + fmtB(p.size))),
             rocker(p.enabled, async () => { await load({ op: 'toggle', folder: p.folder, name: p.file }); }, p.name)),
-          p.state && p.state !== 'unknown' ? h('div', { class: 'row wrap', style: 'gap:6px' }, p.state === 'loaded' ? h('span', { class: 'chip ok' }, '● geladen') : p.state === 'off' ? h('span', { class: 'chip' }, '○ ausgeschaltet') : h('span', { class: 'chip bad', title: p.why || '' }, '● nicht geladen'), p.why && p.state !== 'loaded' && p.state !== 'off' ? h('span', { class: 'hint', style: 'color:var(--bad);font-size:12.5px' }, p.why) : null) : null,
-          u ? h('div', { class: 'row wrap', style: 'gap:6px' }, u.status === 'update' ? h('span', { class: 'chip warn' }, 'Update ' + u.version) : u.status === 'ok' ? h('span', { class: 'chip ok' }, 'aktuell') : h('span', { class: 'chip', title: 'Auf Modrinth, Hangar, GitHub und SpigotMC nicht gefunden' }, 'Quelle unbekannt'),
+          p.state && p.state !== 'unknown' ? h('div', { class: 'row wrap', style: 'gap:6px' }, p.state === 'loaded' ? h('span', { class: 'chip ok' }, '● geladen') : p.state === 'incompat' ? h('span', { class: 'chip warn', title: p.why || '' }, '⚠ passt wahrscheinlich nicht zur Version') : p.state === 'untested' ? h('span', { class: 'chip warn', title: p.why || '' }, '⚠ Version laut Plugin nicht getestet') : p.state === 'off' ? h('span', { class: 'chip' }, '○ ausgeschaltet') : h('span', { class: 'chip bad', title: p.why || '' }, '● nicht geladen'), p.why && !['loaded', 'off', 'incompat', 'untested', 'failed'].includes(p.state) ? h('span', { class: 'hint', style: 'color:var(--bad);font-size:12.5px;overflow-wrap:anywhere;min-width:0' }, p.why) : null) : null,
+          p.selfupd ? h('div', { class: 'row wrap', style: 'gap:6px' }, h('span', { class: 'chip warn', title: p.selfupd }, '⚠ Plugin meldet: Update da')) : null,
+          (() => { const t = [['incompat', 'untested', 'failed'].includes(p.state) && p.why ? h('div', { class: 'hint', style: 'color:var(--bad);font-size:12.5px;overflow-wrap:anywhere' }, p.why) : null,
+          p.state === 'incompat' || p.state === 'failed' ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px' }, p.state === 'incompat' ? 'Das Protokoll zeigt einen Fehler, der zu diesem Plugin gehört. Es ist wahrscheinlich zu alt für diese Minecraft-Version. Hol die neueste Version, auch wenn „aktuell“ dasteht: Manche Entwickler bieten die passende nur als Entwickler-Build an.' : 'Das Plugin ließ sich nicht starten. Meist ist es zu alt oder zu neu für diese Minecraft-Version. Hol die passende Version und starte den Server neu.') : null,
+          p.state === 'untested' ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px' }, 'Das Plugin schreibt selbst ins Protokoll, dass es deine Minecraft-Version noch nicht kennt. Es kann trotzdem laufen. Schau, ob es ein Update gibt.') : null,
+          p.selfupd ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px;overflow-wrap:anywhere' }, h('span', null, 'Das Plugin meldet selbst im Protokoll, dass es ein Update gibt:'), ' ', p.selfupd) : null,
+          u && u.status !== 'unknown' && u.compat === 'untested' ? h('div', { class: 'hint', style: 'color:var(--warn);font-size:12.5px' }, h('span', null, 'Der Entwickler nennt deine Minecraft-Version nicht als getestet.'), u.tested && u.tested.length ? h('span', null, ' Genannt:') : null, u.tested && u.tested.length ? ' ' + u.tested.join(', ') : null) : null,
+          u && u.status !== 'unknown' && u.compat === 'unknown' ? h('div', { class: 'hint', style: 'font-size:12.5px' }, 'Diese Quelle sagt nichts dazu, ob es zu deiner Minecraft-Version passt.') : null,
+          ].filter(Boolean); return t.length ? h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600;font-size:13px' }, 'Details anzeigen'), h('div', { class: 'stack', style: 'gap:6px;margin-top:6px' }, ...t)) : null; })(),
+          u && u.dev ? h('div', { class: 'row wrap', style: 'gap:6px' }, h('span', { class: 'chip warn', title: 'Vorabversion des Entwicklers, weniger geprüft' }, h('span', null, 'Entwickler-Build'), ' ' + u.dev.version + ' · ' + u.dev.date),
+            u.dev.auto ? h('button', { class: 'btn grey sm', onclick: () => updDev(u) }, 'Entwickler-Build holen …') : null,
+            u.dev.page ? h('a', { class: 'btn grey sm', href: u.dev.page, target: '_blank', rel: 'noopener noreferrer' }, 'Seite öffnen') : null) : null,
+          u ? h('div', { class: 'row wrap', style: 'gap:6px' }, u.status === 'update' ? h('span', { class: 'chip warn' }, 'Update ' + u.version) : u.status === 'ok' ? (p.state === 'incompat' || p.state === 'failed' ? h('span', { class: 'chip', title: 'Laut Quelle die neueste Version, aber der Server meldet ein Problem' }, 'aktuell laut Quelle') : h('span', { class: 'chip ok', title: 'Das ist die neueste Version bei dieser Quelle. Es sagt nicht, ob sie zu deiner Minecraft-Version passt.' }, 'aktuell')) : h('span', { class: 'chip', title: 'Auf Modrinth, Hangar, GitHub und SpigotMC nicht gefunden' }, 'Quelle unbekannt'),
             u.source_name ? h('span', { class: 'chip info' }, u.source_name) : null) : null,
           h('div', { class: 'row wrap', style: 'gap:6px' },
             u && u.status === 'update' && u.auto ? h('button', { class: 'btn go sm', onclick: () => updOne(u) }, 'Aktualisieren') : null,

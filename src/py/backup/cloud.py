@@ -86,12 +86,12 @@ def cloud_remember():
         pass
 
 
-def cloud_cmd(args, extra_env=None):
-    """rclone mit niedriger Priorität (CPU und Festplatte) und festem Konfigurationsort starten."""
+def cloud_cmd(args, fast=False):
+    """rclone mit niedriger Priorität (CPU und Festplatte) und festem Konfigurationsort starten. fast=True: volle Leistung (nur Notfall-Wiederherstellung)."""
     cmd = []
-    if shutil.which("nice"):
+    if not fast and shutil.which("nice"):
         cmd += ["nice", "-n", "19"]
-    if shutil.which("ionice"):
+    if not fast and shutil.which("ionice"):
         cmd += ["ionice", "-c", "3"]
     return cmd + [rclone_bin(), "--config", CLOUD_CONF] + args
 
@@ -102,11 +102,11 @@ def cloud_env():
     return env
 
 
-def rc_run(args, timeout=60, inp=None, conf=None):
+def rc_run(args, timeout=60, inp=None, conf=None, fast=False):
     """rclone kurz ausführen (Auflisten, Test, Löschen). -> (rc, out, err)"""
     if not rclone_bin():
         return 127, "", "rclone ist nicht installiert."
-    cmd = cloud_cmd(args)
+    cmd = cloud_cmd(args, fast=fast)
     if conf:
         cmd[cmd.index(CLOUD_CONF)] = conf
     try:
@@ -232,14 +232,20 @@ def write_conf(path, text):
 SAFE_ARGS = ["--timeout", "40s", "--contimeout", "20s", "--retries", "1", "--low-level-retries", "1"]
 
 
-def cloud_test(conf, encrypted):
-    """Verbindung prüfen: Ordner anlegen, Schlüssel-Kennung prüfen oder anlegen. -> Text mit Problem oder ''"""
-    rc, out, err = rc_run(["mkdir", "cloud:"] + SAFE_ARGS, timeout=70, conf=conf)
-    if rc != 0:
-        return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
+def cloud_test(conf, encrypted, must_exist=False):
+    """Verbindung prüfen: Ordner anlegen, Schlüssel-Kennung prüfen oder anlegen. -> Text mit Problem oder ''
+    must_exist=True (Notfall): es wird nichts angelegt, in der Cloud muss schon ein ServerPanel-Backup liegen."""
+    if not must_exist:
+        rc, out, err = rc_run(["mkdir", "cloud:"] + SAFE_ARGS, timeout=70, conf=conf)
+        if rc != 0:
+            return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
     rc, out, err = rc_run(["cat", f"cloud:{CLOUD_MARK}"] + SAFE_ARGS, timeout=70, conf=conf)
     if rc == 0 and "serverpanel" in out:
         return ""
+    if must_exist:
+        if "not found" in (err or "").lower():
+            return "In der Cloud wurde kein ServerPanel-Backup gefunden. Stimmen Dienst, Ordner und Schlüssel?"
+        return "Die Verbindung zur Cloud klappt nicht: " + rc_msg(err)
     if encrypted:                                                     # liegen im Zielordner schon (fremd verschlüsselte) Dateien?
         m = re.search(r"remote = raw:(.*)", open(conf).read())
         rcr, rawl, _ = rc_run(["lsf", "--max-depth", "1", "raw:" + (m.group(1) if m else "")] + SAFE_ARGS, timeout=70, conf=conf)
@@ -265,9 +271,10 @@ def api_cloud_connect(req):
         enc = bool(b.get("encrypt", True))
         if not enc and not b.get("confirm_plain"):
             raise ApiError("Bitte bestätige, dass die Dateien unverschlüsselt in die Cloud gehen.")
+        only = bool(b.get("restore_only"))                                    # Notfall: nur mit einem schon vorhandenen Backup verbinden
         key, shown = "", ""
         if enc:
-            key = clean_val(b.get("passphrase"), "Schlüssel", 200, req=False)
+            key = clean_val(b.get("passphrase"), "Schlüssel", 200, req=only)
             if not key:
                 key = shown = secrets.token_urlsafe(24)
             elif len(key) < 10:
@@ -276,7 +283,7 @@ def api_cloud_connect(req):
         new = CLOUD_CONF + ".new"
         try:
             write_conf(new, conf_text(b, key, path))
-            problem = cloud_test(new, enc)
+            problem = cloud_test(new, enc, must_exist=only)
             if problem:
                 raise ApiError(problem)
             os.replace(new, CLOUD_CONF)
@@ -289,8 +296,10 @@ def api_cloud_connect(req):
             CLOUD.update(type=t, label=label, path=path, encrypt=enc)
             n = datetime.now()                                       # gerade erst verbunden: nicht sofort losladen, erst zur eingestellten Uhrzeit (oder auf Knopfdruck)
             CLOUD["last_auto_date"] = n.strftime("%Y-%m-%d") if n.strftime("%H:%M") >= CLOUD["schedule_time"] else ""
+            if only:                                                 # nach einem Notfall nicht sofort das (noch leere) neue System über das Backup laden: erst später von Hand einschalten
+                CLOUD["schedule_enabled"] = False
             cloud_save()
-        audit(req.user, f"Cloud-Backup verbunden: {label}")
+        audit(req.user, f"Cloud-Backup verbunden: {label}" + (" (für die Wiederherstellung)" if only else ""))
         return {"ok": True, "key": shown}
     finally:
         cloud_lock.release()
@@ -410,9 +419,9 @@ def cloud_excludes(cfg, full):
     return ex
 
 
-def rc_stream(args, on_stats, errors):
+def rc_stream(args, on_stats, errors, fast=False):
     """rclone mit Fortschrittsanzeige starten und warten. -> Rückgabecode"""
-    cmd = cloud_cmd(args + ["-v", "--use-json-log", "--stats", "2s", "--stats-log-level", "NOTICE"])
+    cmd = cloud_cmd(args + ["-v", "--use-json-log", "--stats", "2s", "--stats-log-level", "NOTICE"], fast=fast)
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=cloud_env())
     cloud_proc["p"] = p
     try:
@@ -429,6 +438,120 @@ def rc_stream(args, on_stats, errors):
     finally:
         cloud_proc["p"] = None
     return p.returncode
+
+
+META_NAME = "meta/current.jsonl.gz"
+
+
+def cloud_manifest(srcs, ex, out):
+    """Liste aller Dateien und Ordner mit Besitzer und Rechten (rclone speichert beides nicht). Pro Zeile: [Pfad, Rechte, uid, gid]."""
+    import gzip
+    exc = Excluder(ex)
+    n = 0
+    with gzip.open(out, "wt", compresslevel=3) as f:
+        f.write(json.dumps({"v": 1, "created": int(time.time()), "sources": srcs}) + "\n")
+        for s in srcs:
+            try:
+                st0 = os.lstat(s)
+            except OSError:
+                continue
+            f.write(json.dumps([s, stat.S_IMODE(st0.st_mode), st0.st_uid, st0.st_gid]) + "\n")
+            stack = [s]
+            while stack:
+                d = stack.pop()
+                try:
+                    it = os.scandir(d)
+                except OSError:
+                    continue
+                with it:
+                    for e in it:
+                        if exc.match(e.path, e.name):
+                            continue
+                        try:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        isl, isd = stat.S_ISLNK(st.st_mode), stat.S_ISDIR(st.st_mode)
+                        if st.st_dev != st0.st_dev or not (isl or isd or stat.S_ISREG(st.st_mode)):
+                            continue
+                        f.write(json.dumps([e.path, None if isl else stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid]) + "\n")
+                        n += 1
+                        if isd:
+                            stack.append(e.path)
+    return n
+
+
+def cloud_upload_manifest(srcs, ex):
+    fd, tmp = tempfile.mkstemp(prefix="sp-cloud-meta-", suffix=".gz", dir=CLOUD_DIR)
+    os.close(fd)
+    try:
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+        except (OSError, AttributeError):
+            pass
+        n = cloud_manifest(srcs, ex, tmp)
+        rc, out, err = rc_run(["copyto", tmp, "cloud:" + META_NAME, "--bwlimit", bwlimit_arg(), "--timeout", "120s", "--retries", "2"], timeout=3600)
+        if rc != 0:
+            raise RuntimeError(rc_msg(err))
+        return n
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def cloud_fetch_meta(fast=False):
+    """Liste mit Besitzern und Rechten aus der Cloud in eine Temp-Datei holen. -> Pfad oder None."""
+    fd, tmp = tempfile.mkstemp(prefix="sp-cloud-meta-", suffix=".gz", dir=CLOUD_DIR if os.path.isdir(CLOUD_DIR) else None)
+    os.close(fd)
+    rc, out, err = rc_run(["copyto", "cloud:" + META_NAME, tmp, "--timeout", "120s", "--retries", "2"], timeout=1800, fast=fast)
+    if rc != 0 or not os.path.getsize(tmp):
+        os.unlink(tmp)
+        return None
+    return tmp
+
+
+def cloud_apply_meta(dest_root, prefix="", fast=False, manifest=None):
+    """Besitzer und Rechte aus der Liste in der Cloud auf zurückgeholte Dateien anwenden. -> Anzahl, oder None wenn es keine Liste gibt.
+    manifest = schon geholte Liste (wird nicht gelöscht)."""
+    import gzip
+    tmp = manifest or cloud_fetch_meta(fast)
+    if not tmp:
+        return None
+    try:
+        n = 0
+        pre = prefix.rstrip("/")
+        with gzip.open(tmp, "rt") as f:
+            next(f, None)
+            for line in f:
+                try:
+                    p, mode, uid, gid = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if pre and not (p == pre or p.startswith(pre + "/")):
+                    continue
+                t = p if dest_root == "/" else os.path.join(dest_root, p.lstrip("/"))
+                try:
+                    os.lchown(t, uid, gid)
+                    if mode is not None and not os.path.islink(t):
+                        os.chmod(t, mode)
+                    n += 1
+                except OSError:
+                    pass
+        return n
+    finally:
+        if not manifest:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def gentle_args(t):
+    """Wenige gleichzeitige Übertragungen und eine Obergrenze für Anfragen pro Sekunde: schont die Leitung und die Anfragegrenzen des Anbieters.
+    Google Drive und Dropbox bekommen eine strengere Grenze (deren Programmierschnittstellen sind knapp bemessen)."""
+    return ["--transfers", "4", "--checkers", "6", "--tpslimit", "8" if t in ("drive", "dropbox") else "30"]
 
 
 def cloud_prune(keep_days):
@@ -503,7 +626,7 @@ def do_cloud_upload(trigger, locked=False):
             cloud_job["src"] = s
             cur.update(b=0, tb=0, f=0, tf=0)
             args = ["sync", s, "cloud:current/" + rel if rel else "cloud:current", "--filter-from", ff, "--links", "--one-file-system", "--create-empty-src-dirs",
-                    "--backup-dir", "cloud:archiv/" + stamp + ("/" + rel if rel else ""), "--bwlimit", bwlimit_arg(), "--transfers", "2", "--checkers", "2", "--tpslimit", "6",
+                    "--backup-dir", "cloud:archiv/" + stamp + ("/" + rel if rel else ""), "--bwlimit", bwlimit_arg(), *gentle_args(cc.get("type")),
                     "--buffer-size", "4M", "--timeout", "120s", "--contimeout", "30s", "--retries", "2", "--low-level-retries", "5", "--ignore-errors"]
             errs = []
             rc = rc_stream(args, on_stats, errs)
@@ -515,6 +638,13 @@ def do_cloud_upload(trigger, locked=False):
                 errors.append(f"{s}: " + (errs[-1] if errs else f"Fehler {rc}"))
         if errors and len(errors) >= len(srcs) - len(skipped):
             raise RuntimeError(errors[0])
+        if not cloud_proc["cancel"]:
+            try:
+                cloud_job["src"] = "Besitzer und Rechte"
+                n_meta = cloud_upload_manifest(srcs, ex)
+                blog(f"  Cloud: Besitzer und Rechte von {n_meta} Einträgen gesichert")
+            except Exception as e:
+                skipped.append(f"Besitzer/Rechte nicht gesichert: {e}")
         pruned = 0
         try:
             pruned = cloud_prune(int(cc.get("keep_days", 30)))
@@ -664,7 +794,8 @@ def _do_cloud_restore(user, snap, sub, dest, is_dir):
             raise RuntimeError("Abgebrochen.")
         if rc != 0:
             raise RuntimeError(errs[-1] if errs else f"Fehler {rc}")
-        msg = f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)"
+        nm = cloud_apply_meta(dest, "/" + sub if sub else "")
+        msg = f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)" + (f", Besitzer und Rechte bei {nm} Einträgen gesetzt" if nm else "")
         blog(msg)
         audit(user, f"Cloud-Backup wiederhergestellt ({snap} /{sub} -> {dest}): {msg}")
         cloud_last["restore"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "dest": dest}
@@ -737,3 +868,182 @@ def api_cloud_status(req):
         nxt = (f"heute um {sched['schedule_time']} Uhr" if sched["last_auto_date"] != n.strftime("%Y-%m-%d") and n.strftime("%H:%M") < sched["schedule_time"] else f"morgen um {sched['schedule_time']} Uhr")
     return {"rclone": {"installed": ok, "version": rclone_version() if ok else "", "install": dict(cloud_install)}, "connected": cloud_connected(), "config": cc,
             "job": dict(cloud_job), "last": cloud_last, "next": nxt, "bw_now": bwlimit_arg()}
+
+
+# ---------------------------------------------------------------- Notfall: ganzen Server aus der Cloud wiederherstellen
+def api_restore_cloud_info(req):
+    """Was liegt in der verbundenen Cloud? (für den Notfall-Assistenten)"""
+    if not rclone_bin():
+        return {"rclone": False, "connected": False}
+    if not cloud_connected():
+        return {"rclone": True, "connected": False}
+    rc, out, err = rc_run(["lsjson", "cloud:current"] + SAFE_ARGS, timeout=120)
+    if rc != 0:
+        if "not found" in (err or "").lower():
+            return {"rclone": True, "connected": True, "has_data": False, "label": CLOUD.get("label", "")}
+        raise ApiError("Die Cloud ist nicht erreichbar: " + rc_msg(err))
+    try:
+        top = [e["Name"] for e in json.loads(out)]
+    except (ValueError, KeyError):
+        top = []
+    res = {"rclone": True, "connected": True, "has_data": bool(top), "top": sorted(top)[:30], "label": CLOUD.get("label", ""), "os": "", "time": 0, "meta": False}
+    rc, out, _ = rc_run(["lsjson", "cloud:meta"] + SAFE_ARGS, timeout=60)
+    if rc == 0:
+        try:
+            m = [e for e in json.loads(out) if e.get("Name") == "current.jsonl.gz"]
+            if m:
+                res["meta"] = True
+                res["time"] = int(datetime.strptime(m[0]["ModTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=_tz.utc).timestamp())
+        except (ValueError, KeyError):
+            pass
+    d = cloud_os_release()
+    res["os"] = d.get("PRETTY_NAME", "")
+    return res
+
+
+def cloud_os_release():
+    rc, out, _ = rc_run(["cat", "cloud:current/etc/os-release"] + SAFE_ARGS, timeout=90)
+    d = {}
+    for line in (out or "").splitlines():
+        if "=" in line:
+            k, v = line.strip().split("=", 1)
+            d[k] = v.strip('"')
+    return d
+
+
+def cloud_install_staged(stage, dest_root, on_file=None):
+    """Staging-Ordner sicher ins laufende System kopieren: jede Datei unter Temp-Namen
+    im Zielordner schreiben und dann atomar ersetzen (laufende Programme behalten ihre alte Datei)."""
+    n = 0
+    for base, dirs, files in os.walk(stage):
+        rel = os.path.relpath(base, stage)
+        tdir = dest_root if rel == "." else os.path.join(dest_root, rel)
+        if os.path.islink(tdir) or (os.path.exists(tdir) and not os.path.isdir(tdir)):
+            continue
+        os.makedirs(tdir, exist_ok=True)
+        for d in list(dirs):
+            if os.path.islink(os.path.join(base, d)):
+                dirs.remove(d)
+                files.append(d)
+        for fn in files:
+            sp, tp = os.path.join(base, fn), os.path.join(tdir, fn)
+            tmp = os.path.join(tdir, f".sp-new-{os.getpid()}-{n}")
+            try:
+                if os.path.islink(sp):
+                    os.symlink(os.readlink(sp), tmp)
+                else:
+                    shutil.copy2(sp, tmp)
+                    st = os.stat(sp)
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                    os.chmod(tmp, stat.S_IMODE(st.st_mode))      # chown löscht setuid, darum Rechte danach setzen
+                if os.path.isdir(tp) and not os.path.islink(tp):
+                    os.unlink(tmp)
+                    continue
+                os.replace(tmp, tp)
+                n += 1
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        if on_file:
+            on_file(n)
+    return n
+
+
+def _do_restore_cloud_system(user, dest_root):
+    t0 = time.time()
+    job.update(kind="restore", running=True, msg="Server wird aus der Cloud wiederhergestellt …", files=0, total=0, started=t0)
+    cloud_job.update(running=True, kind="restore", msg="", bytes=0, total=0, files=0, total_files=0, speed=0, eta=0, started=t0, src="")
+    cloud_proc["cancel"] = False
+    errs, skipf, stage, meta = [], "", "", None
+
+    def on_stats(s):
+        cloud_job.update(bytes=s.get("bytes", 0), total=s.get("totalBytes", 0), files=s.get("transfers", 0), total_files=s.get("totalTransfers", 0), speed=s.get("speed", 0), eta=s.get("eta") or 0)
+        job.update(files=s.get("transfers", 0), total=s.get("totalTransfers", 0))
+    try:
+        blog(f"=== Ganzer Server aus der Cloud wiederherstellen -> {dest_root} (volle Geschwindigkeit) ===")
+        fd, skipf = tempfile.mkstemp(prefix="sp-cloud-skip-")
+        with os.fdopen(fd, "w") as f:
+            f.write("".join(f"- {p}\n" for p in SYSTEM_SKIP))
+        target, extra = dest_root, []
+        if os.path.realpath(dest_root) == "/":      # laufendes System: nie Dateien an Ort und Stelle überschreiben
+            meta = cloud_fetch_meta(fast=True)      # VOR dem Einspielen holen: danach könnte rclone selbst ersetzt sein
+            os.makedirs("/var/tmp", exist_ok=True)
+            stage = tempfile.mkdtemp(prefix="sp-cloud-stage-", dir="/var/tmp")
+            target, extra = stage, ["--compare-dest", "/"]
+        args = ["copy", "cloud:current", target] + extra + ["--filter-from", skipf, "--links", "--transfers", "8", "--checkers", "16", "--timeout", "120s", "--contimeout", "30s",
+                "--retries", "3", "--low-level-retries", "10", "--bwlimit", "off"]                  # Notfall: volle Geschwindigkeit, keine Begrenzung
+        rc = rc_stream(args, on_stats, errs, fast=True)
+        if cloud_proc["cancel"]:
+            raise RuntimeError("Abgebrochen.")
+        if rc != 0:
+            raise RuntimeError("Das Zurückholen aus der Cloud ist nicht vollständig gelungen: " + (errs[-1] if errs else f"Fehler {rc}"))
+        if stage:
+            cloud_job["src"] = "Dateien einspielen"
+            if meta:
+                cloud_apply_meta(stage, "", fast=True, manifest=meta)
+            cloud_install_staged(stage, "/")
+        cloud_job["src"] = "Besitzer und Rechte"
+        nm = cloud_apply_meta(dest_root, "", fast=True, manifest=meta)
+        msg = (f"{cloud_job['files']} Datei(en) aus der Cloud geholt ({cloud_fmt(cloud_job['bytes'])}, {time.time() - t0:.0f} s)"
+               + (f", Besitzer und Rechte bei {nm} Einträgen gesetzt" if nm else ". Achtung: In der Cloud gab es keine Liste mit Besitzern und Rechten, die Dateien gehören jetzt root"))
+        blog(msg)
+        post = _post_steps() if dest_root == "/" else []
+        audit(user, f"Ganzer Server aus der Cloud wiederhergestellt: {msg}")
+        last["restore"] = {"ok": nm is not None, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "errors": [], "dest": dest_root, "system": True, "post": post, "needs_reboot": dest_root == "/"}
+    except Exception as e:
+        blog(f"FEHLER beim Wiederherstellen aus der Cloud: {e}")
+        last["restore"] = {"ok": False, "msg": str(e), "time": f"{datetime.now():%d.%m.%Y %H:%M}", "errors": []}
+    finally:
+        if skipf:
+            try:
+                os.unlink(skipf)
+            except OSError:
+                pass
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+        if meta:
+            try:
+                os.unlink(meta)
+            except OSError:
+                pass
+        cloud_job["running"] = False
+        job["running"] = False
+        run_lock.release()
+        cloud_lock.release()
+        notify_restore()
+
+
+def api_restore_cloud_system(req):
+    b = req.body
+    if not b.get("confirm"):
+        raise ApiError("Bitte bestätige, dass das System überschrieben werden darf.")
+    if not rclone_bin() or not cloud_connected():
+        raise ApiError("Die Cloud ist noch nicht verbunden.")
+    if not run_lock.acquire(blocking=False):
+        raise ApiError("Es läuft gerade ein Backup oder eine Wiederherstellung. Bitte warten.")
+    if not cloud_lock.acquire(blocking=False):
+        run_lock.release()
+        raise ApiError("Es läuft gerade etwas mit der Cloud. Bitte warten.")
+    started = False
+    try:
+        old, cur = cloud_os_release(), _os_release("/")
+        if old and cur and not b.get("ignore_version") and (old.get("ID"), old.get("VERSION_ID")) != (cur.get("ID"), cur.get("VERSION_ID")):
+            raise ApiError(f"Das Backup stammt von {old.get('PRETTY_NAME', 'einem anderen System')}, dieser Server hat aber "
+                           f"{cur.get('PRETTY_NAME', 'ein anderes System')}. Installiere zuerst dieselbe Version, "
+                           "sonst kann das System nach der Wiederherstellung kaputt sein.", 409)
+        rc, out, err = rc_run(["lsjson", "cloud:current"] + SAFE_ARGS, timeout=120)
+        if rc != 0 or out.strip() in ("", "[]"):
+            raise ApiError("In der Cloud liegt kein Backup, das zurückgespielt werden kann.")
+        os.makedirs(RESTORE_ROOT, exist_ok=True)
+        job.update(kind="restore", running=True, msg="Server wird aus der Cloud wiederhergestellt …", files=0, total=0, started=time.time())
+        cloud_job.update(running=True, kind="restore")
+        threading.Thread(target=_do_restore_cloud_system, args=(req.user, RESTORE_ROOT), daemon=True).start()
+        started = True
+        return {"ok": True}
+    finally:
+        if not started:
+            run_lock.release()
+            cloud_lock.release()

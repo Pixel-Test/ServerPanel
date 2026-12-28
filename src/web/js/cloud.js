@@ -6,21 +6,35 @@ const CLOUD_SVC = [
   ['dropbox', 'Dropbox', 'Braucht einmalig einen Zugangs-Token von deinem Computer (Anleitung mit „!“).'],
 ];
 
-function cloudTab() {
-  const el = h('div', { class: 'stack' });
-  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
-  const progBox = h('div');
+function cloudForm(F, draw, restore) {
+    const t = F.type;
+    const inp = (k, label, ph, type, hint) => h('label', { class: 'field s6' }, h('span', null, label),
+      h('input', { type: type || 'text', value: F[k] || '', placeholder: ph || '', autocomplete: 'off', spellcheck: 'false', oninput: e => { F[k] = e.target.value; } }), hint ? h('span', { class: 'hint', style: 'font-weight:400' }, hint) : null);
+    const fields = t === 'webdav' ? [
+      h('label', { class: 'field s12' }, h('span', null, 'WebDAV-Adresse'), h('input', { type: 'text', value: F.url || '', placeholder: 'https://cloud.beispiel.de/remote.php/dav/files/NAME/', autocomplete: 'off', spellcheck: 'false', oninput: e => { F.url = e.target.value; } })),
+      inp('user', 'Benutzername', ''), inp('pass', 'Passwort (am besten ein App-Passwort)', '', 'password'),
+      h('label', { class: 'field s6' }, h('span', null, 'Art des Servers'), h('select', { onchange: e => { F.vendor = e.target.value; } }, ...[['nextcloud', 'Nextcloud'], ['owncloud', 'ownCloud'], ['other', 'Anderer / weiß ich nicht']].map(([v, n]) => h('option', { value: v, selected: F.vendor === v }, n))))]
+      : t === 's3' ? [
+        h('label', { class: 'field s6' }, h('span', null, 'Anbieter'), h('select', { onchange: e => { F.provider = e.target.value; } }, ...[['Other', 'Backblaze B2 / anderer'], ['Wasabi', 'Wasabi'], ['Cloudflare', 'Cloudflare R2'], ['AWS', 'Amazon S3']].map(([v, n]) => h('option', { value: v, selected: F.provider === v }, n)))),
+        inp('bucket', 'Bucket (Name des Speicherbereichs)', ''), inp('endpoint', 'Server-Adresse (Endpoint)', 'https://s3.beispiel.com'), inp('region', 'Region (falls verlangt)', 'eu-central-1'),
+        inp('access_key', 'Zugangs-ID', ''), inp('secret_key', 'Geheimer Schlüssel', '', 'password')]
+        : [h('label', { class: 'field s12' }, h('span', null, 'Token (von „rclone authorize“)'), h('textarea', { rows: 4, placeholder: '{"access_token":"…","token_type":"Bearer","refresh_token":"…","expiry":"…"}', spellcheck: 'false', autocomplete: 'off', oninput: e => { F.token = e.target.value; } }, F.token || ''))];
+    const plain = !F.encrypt ? h('div', { class: 'notice bad' }, h('b', null, 'Nicht empfohlen: '), 'Ohne Verschlüsselung kann der Anbieter alle deine Dateien lesen, auch Passwörter und private Daten. ', h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', checked: F.confirm_plain, onchange: e => { F.confirm_plain = e.target.checked; } }), h('span', null, 'Ich weiß das und will trotzdem unverschlüsselt hochladen.'))) : null;
+    return [
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), (restore ? 'Wo liegt dein Cloud-Backup?' : 'Welchen Cloud-Dienst nutzt du?'), h('span', { class: 'r' }, cloudHelpBtn(F.type))),
+        h('div', { class: 'stack' }, ...CLOUD_SVC.map(([v, n, d]) => h('div', { class: 'opt' + (F.type === v ? ' sel' : ''), onclick: () => { F.type = v; draw(); } }, h('input', { type: 'radio', name: 'cs', checked: F.type === v, 'aria-label': n }), h('div', null, h('b', null, n), h('span', { class: 'hint' }, d)))))),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '2'), 'Zugangsdaten'), h('div', { class: 'grid' }, ...fields)),
+      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '3'), 'Ordner und Verschlüsselung'),
+        h('div', { class: 'grid' }, inp('path', 'Ordner in der Cloud', 'serverpanel-backup', 'text', (restore ? 'Der Ordner, den du beim Einrichten des Cloud-Backups benutzt hast.' : 'Wird angelegt, falls es ihn nicht gibt.'))),
+        h('div', { class: 'sp' }),
+        h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: F.encrypt, onchange: e => { F.encrypt = e.target.checked; draw(); } }), h('span', null, h('b', null, 'Alles verschlüsseln (empfohlen)'), h('span', { class: 'hint', style: 'display:block' }, 'Dateien und Namen werden auf deinem Server verschlüsselt. In der Cloud sieht man nur Zeichensalat.'))),
+        F.encrypt ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'grid' }, h('label', { class: 'field s6' }, h('span', null, (restore ? 'Dein Schlüssel (den du aufgeschrieben hast)' : 'Eigener Schlüssel (leer lassen = automatisch erzeugen)')), h('input', { type: 'password', value: F.passphrase || '', autocomplete: 'new-password', placeholder: (restore ? '' : 'mindestens 10 Zeichen'), oninput: e => { F.passphrase = e.target.value; } }))),
+          restore ? null : h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Wichtig: '), 'Ohne diesen Schlüssel sind die Backups in der Cloud für immer unlesbar, auch für uns. Du bekommst ihn nach dem Verbinden einmal angezeigt. Schreib ihn auf oder speichere ihn im Passwortmanager, nicht nur auf diesem Server.')) : null,
+        restore ? null : plain),
+    ];
+}
 
-  async function refresh() {
-    let r; try { r = await api('/api/cloud/status'); } catch (e) { return; }
-    cs = r;
-    const k = JSON.stringify([r.rclone, r.connected, r.config, r.last, r.next, r.job.running, r.job.kind]);
-    if (k !== key && !busy) { key = k; if (!edit || JSON.stringify(edit) === JSON.stringify(r.config)) edit = null; draw(); }
-    drawProg();
-  }
-  function update() { refresh(); }
-
-  function help(type) {
+function cloudHelp(type) {
     const li = (...k) => h('li', { style: 'margin-bottom:8px' }, ...k);
     const ol = (...k) => h('ol', { style: 'padding-left:20px;margin:0' }, ...k);
     const parts = {
@@ -54,39 +68,104 @@ function cloudTab() {
       h('div', null, h('a', { href: 'https://rclone.org/docs/', target: '_blank', rel: 'noopener noreferrer' }, 'Dokumentation von rclone (englisch)'), ' mit allen Einzelheiten.')),
       [h('button', { class: 'btn blue', onclick: () => d.close() }, 'Verstanden')]);
   }
-  const helpBtn = type => h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => help(type) }, '!');
+const cloudHelpBtn = type => h('button', { class: 'btn grey', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', style: 'font-weight:800;min-width:42px', onclick: () => cloudHelp(type) }, '!');
+
+
+
+/* ----- Notfall-Assistent: ganzen Server aus der Cloud wiederherstellen ----- */
+function cloudEmergencyPane(pane, onStarted) {
+  const E = { st: null, info: null, F: { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup' }, ack: false, ignoreV: false, busy: false, warn: '' };
+  let timer = null;
+  async function load() {
+    clearTimeout(timer);
+    pane.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Prüfe die Cloud …'));
+    try {
+      E.st = await api('/api/cloud/status'); E.info = null;
+      if (E.st.rclone.installed && E.st.connected) E.info = await api('/api/restore/cloud/info');
+      else if (E.st.rclone.install && E.st.rclone.install.state === 'running') timer = setTimeout(() => { if (pane.isConnected) load(); }, 3000);
+    } catch (e) { fail(e); }
+    draw();
+  }
+  async function install() { try { await api('/api/cloud/install', {}); load(); } catch (e) { fail(e); } }
+  async function connect() {
+    if (E.busy) return; E.busy = true; toast('Suche dein Backup in der Cloud … das dauert bis zu einer Minute.');
+    try { await api('/api/cloud/connect', Object.assign({}, E.F, { restore_only: true, passphrase: E.F.encrypt ? (E.F.passphrase || '') : '' })); E.F.pass = E.F.secret_key = E.F.token = ''; E.busy = false; load(); }
+    catch (e) { E.busy = false; fail(e); }
+  }
+  async function other() {
+    if (!await confirmBox('Andere Cloud verbinden?', 'Die gespeicherte Cloud-Verbindung dieses Servers wird entfernt. Die Dateien in der Cloud bleiben.', 'Entfernen')) return;
+    try { await api('/api/cloud/disconnect', { confirm: true }); load(); } catch (e) { fail(e); }
+  }
+  async function start(btn) {
+    btn.disabled = true;
+    try { await api('/api/restore/cloud/system', { confirm: true, ignore_version: E.ignoreV }); onStarted(); }
+    catch (e) { if (e.status === 409) { E.warn = e.message; draw(); } else { fail(e); btn.disabled = false; } }
+  }
+  function guide() {
+    const li = (...k) => h('li', { style: 'margin-bottom:6px' }, ...k);
+    return h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, h('span', { class: 'chip info', style: 'margin-right:8px;font-weight:800' }, '!'), 'Anleitung: Wenn beide Festplatten kaputt sind'),
+      h('div', { class: 'sp' }), h('ol', { style: 'padding-left:20px;margin:0' },
+        li('Debian neu installieren, am besten dieselbe Version wie vorher, und mit Netzwerk.'),
+        li('ServerPanel installieren und hier anmelden.'),
+        li('Hier „Aus der Cloud“ wählen. Falls nötig, rclone installieren lassen.'),
+        li('Cloud-Dienst, Zugangsdaten, Ordner und deinen aufgeschriebenen Schlüssel eintragen. Das Panel sucht dein Backup.'),
+        li('Haken setzen und „Server jetzt wiederherstellen“. Hier gilt kein Tempolimit, das Panel lädt so schnell wie deine Leitung hergibt. Danach den Server neu starten.')),
+      h('div', { class: 'hint', style: 'margin-top:8px' }, 'Besitzer und Rechte kommen aus der Liste, die das Cloud-Backup mitsichert. Die automatische Cloud-Sicherung ist danach aus. Schalte sie im Reiter „Cloud“ wieder an, wenn der Server läuft.'));
+  }
+  function draw() {
+    const st = E.st;
+    if (!st) { pane.replaceChildren(); return; }
+    if (!st.rclone.installed) {
+      const ins = st.rclone.install || {};
+      pane.replaceChildren(guide(), h('div', { class: 'notice warn' }, h('b', null, 'Ein Hilfsprogramm fehlt: '), 'Für die Cloud braucht das Panel das freie Programm rclone. Es wird aus den Paketquellen installiert (etwa eine Minute).'),
+        ins.state === 'running' ? h('div', { class: 'row' }, h('span', { class: 'spin' }), 'rclone wird installiert …') : h('div', null, h('button', { class: 'btn go', onclick: install }, icon('plus'), 'rclone jetzt installieren')),
+        ins.state === 'failed' ? h('div', { class: 'notice bad' }, h('b', null, 'Das hat nicht geklappt: '), ins.error) : null);
+      return;
+    }
+    if (!st.connected) {
+      pane.replaceChildren(guide(), ...cloudForm(E.F, draw, true), h('div', { class: 'row' }, h('button', { class: 'btn go', onclick: connect }, 'Verbinden und Backup suchen')));
+      return;
+    }
+    const i = E.info || {};
+    if (!i.has_data) {
+      pane.replaceChildren(guide(), h('div', { class: 'notice bad' }, h('b', null, 'In dieser Cloud liegt kein Backup. '), 'Prüfe Ordner und Schlüssel oder verbinde eine andere Cloud.'), h('div', null, h('button', { class: 'btn grey sm', onclick: other }, 'Andere Cloud verbinden')));
+      return;
+    }
+    const go = h('button', { class: 'btn stop', disabled: !E.ack, onclick: () => start(go) }, 'Server jetzt wiederherstellen');
+    pane.replaceChildren(guide(),
+      h('div', { class: 'notice ok' }, h('b', null, 'Backup gefunden: '), i.label || 'Cloud', ...(i.time ? [', zuletzt hochgeladen am ', fmtDate(i.time)] : []), ...(i.os ? [', System: ', i.os] : []), '. Wiederhergestellt wird der aktuelle Stand.',
+        i.meta ? null : h('div', { class: 'hint', style: 'margin-top:6px' }, 'Achtung: Es gibt keine Liste mit Besitzern und Rechten. Die Dateien gehören nach dem Zurückspielen root.')),
+      E.warn ? h('div', { class: 'notice bad' }, h('b', null, 'Achtung: '), E.warn, h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', onchange: ev => { E.ignoreV = ev.target.checked; } }), h('span', null, 'Ich möchte trotzdem fortfahren.'))) : null,
+      h('div', { class: 'notice warn' }, h('b', null, 'Das passiert: '), 'Alle Dateien aus der Cloud werden mit voller Geschwindigkeit auf diesen Server geladen und überschreiben gleichnamige Dateien. Die Datei /etc/fstab bleibt unverändert. Danach werden Besitzer und Rechte gesetzt und die Startdateien erneuert. Dann startest du den Server neu.'),
+      h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: E.ack, onchange: e => { E.ack = e.target.checked; go.disabled = !E.ack; } }), h('span', null, 'Ich weiß, dass dieser Server dabei überschrieben wird.')),
+      h('div', { class: 'row wrap' }, go, h('button', { class: 'btn grey sm', onclick: other }, 'Andere Cloud verbinden')));
+  }
+  load();
+}
+
+function cloudTab() {
+  const el = h('div', { class: 'stack' });
+  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
+  const progBox = h('div');
+
+  async function refresh() {
+    let r; try { r = await api('/api/cloud/status'); } catch (e) { return; }
+    cs = r;
+    const k = JSON.stringify([r.rclone, r.connected, r.config, r.last, r.next, r.job.running, r.job.kind]);
+    if (k !== key && !busy) { key = k; if (!edit || JSON.stringify(edit) === JSON.stringify(r.config)) edit = null; draw(); }
+    drawProg();
+  }
+  function update() { refresh(); }
+
+  const helpBtn = cloudHelpBtn;
 
   async function install() {
     try { await api('/api/cloud/install', {}); toast('Installation gestartet. Das dauert etwa eine Minute.'); refresh(); } catch (e) { fail(e); }
   }
 
   function connectForm() {
-    const t = F.type;
-    const inp = (k, label, ph, type, hint) => h('label', { class: 'field s6' }, h('span', null, label),
-      h('input', { type: type || 'text', value: F[k] || '', placeholder: ph || '', autocomplete: 'off', spellcheck: 'false', oninput: e => { F[k] = e.target.value; } }), hint ? h('span', { class: 'hint', style: 'font-weight:400' }, hint) : null);
-    const fields = t === 'webdav' ? [
-      h('label', { class: 'field s12' }, h('span', null, 'WebDAV-Adresse'), h('input', { type: 'text', value: F.url || '', placeholder: 'https://cloud.beispiel.de/remote.php/dav/files/NAME/', autocomplete: 'off', spellcheck: 'false', oninput: e => { F.url = e.target.value; } })),
-      inp('user', 'Benutzername', ''), inp('pass', 'Passwort (am besten ein App-Passwort)', '', 'password'),
-      h('label', { class: 'field s6' }, h('span', null, 'Art des Servers'), h('select', { onchange: e => { F.vendor = e.target.value; } }, ...[['nextcloud', 'Nextcloud'], ['owncloud', 'ownCloud'], ['other', 'Anderer / weiß ich nicht']].map(([v, n]) => h('option', { value: v, selected: F.vendor === v }, n))))]
-      : t === 's3' ? [
-        h('label', { class: 'field s6' }, h('span', null, 'Anbieter'), h('select', { onchange: e => { F.provider = e.target.value; } }, ...[['Other', 'Backblaze B2 / anderer'], ['Wasabi', 'Wasabi'], ['Cloudflare', 'Cloudflare R2'], ['AWS', 'Amazon S3']].map(([v, n]) => h('option', { value: v, selected: F.provider === v }, n)))),
-        inp('bucket', 'Bucket (Name des Speicherbereichs)', ''), inp('endpoint', 'Server-Adresse (Endpoint)', 'https://s3.beispiel.com'), inp('region', 'Region (falls verlangt)', 'eu-central-1'),
-        inp('access_key', 'Zugangs-ID', ''), inp('secret_key', 'Geheimer Schlüssel', '', 'password')]
-        : [h('label', { class: 'field s12' }, h('span', null, 'Token (von „rclone authorize“)'), h('textarea', { rows: 4, placeholder: '{"access_token":"…","token_type":"Bearer","refresh_token":"…","expiry":"…"}', spellcheck: 'false', autocomplete: 'off', oninput: e => { F.token = e.target.value; } }, F.token || ''))];
-    const plain = !F.encrypt ? h('div', { class: 'notice bad' }, h('b', null, 'Nicht empfohlen: '), 'Ohne Verschlüsselung kann der Anbieter alle deine Dateien lesen, auch Passwörter und private Daten. ', h('label', { class: 'ck', style: 'margin-top:8px' }, h('input', { type: 'checkbox', checked: F.confirm_plain, onchange: e => { F.confirm_plain = e.target.checked; } }), h('span', null, 'Ich weiß das und will trotzdem unverschlüsselt hochladen.'))) : null;
     const go = h('button', { class: 'btn go', onclick: connect }, icon('plus'), 'Verbinden und testen');
-    return h('div', { class: 'stack' },
-      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), 'Welchen Cloud-Dienst nutzt du?', h('span', { class: 'r' }, helpBtn(F.type))),
-        h('div', { class: 'stack' }, ...CLOUD_SVC.map(([v, n, d]) => h('div', { class: 'opt' + (F.type === v ? ' sel' : ''), onclick: () => { F.type = v; draw(); } }, h('input', { type: 'radio', name: 'cs', checked: F.type === v, 'aria-label': n }), h('div', null, h('b', null, n), h('span', { class: 'hint' }, d)))))),
-      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '2'), 'Zugangsdaten'), h('div', { class: 'grid' }, ...fields)),
-      h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '3'), 'Ordner und Verschlüsselung'),
-        h('div', { class: 'grid' }, inp('path', 'Ordner in der Cloud', 'serverpanel-backup', 'text', 'Wird angelegt, falls es ihn nicht gibt.')),
-        h('div', { class: 'sp' }),
-        h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: F.encrypt, onchange: e => { F.encrypt = e.target.checked; draw(); } }), h('span', null, h('b', null, 'Alles verschlüsseln (empfohlen)'), h('span', { class: 'hint', style: 'display:block' }, 'Dateien und Namen werden auf deinem Server verschlüsselt. In der Cloud sieht man nur Zeichensalat.'))),
-        F.encrypt ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'grid' }, h('label', { class: 'field s6' }, h('span', null, 'Eigener Schlüssel (leer lassen = automatisch erzeugen)'), h('input', { type: 'password', value: F.passphrase || '', autocomplete: 'new-password', placeholder: 'mindestens 10 Zeichen', oninput: e => { F.passphrase = e.target.value; } }))),
-          h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Wichtig: '), 'Ohne diesen Schlüssel sind die Backups in der Cloud für immer unlesbar, auch für uns. Du bekommst ihn nach dem Verbinden einmal angezeigt. Schreib ihn auf oder speichere ihn im Passwortmanager, nicht nur auf diesem Server.')) : null,
-        plain),
-      h('div', { class: 'row' }, go));
+    return h('div', { class: 'stack' }, ...cloudForm(F, draw, false), h('div', { class: 'row' }, go));
   }
   async function connect() {
     if (busy) return;

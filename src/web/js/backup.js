@@ -103,14 +103,17 @@ function ViewBackup(root) {
         h('button', { class: 'btn stop', disabled: s.job.running, onclick: openEmergency }, icon('back'), 'Notfall-Assistent starten'));
     }
     async function openEmergency() {
-      let sel = null, ack = false, ignoreV = false;
-      const body = h('div', { class: 'stack' }, h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …'));
+      let sel = null, ack = false, ignoreV = false, src = 'disk';
+      const pane = h('div', { class: 'stack' }, h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …'));
+      const choice = h('div', { class: 'row wrap' });
+      const body = h('div', { class: 'stack' }, choice, pane);
       const go = h('button', { class: 'btn stop', disabled: true, onclick: run }, 'Server jetzt wiederherstellen');
       const d = dialog('Ganzen Server wiederherstellen', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), go]);
       const warn = h('div', { class: 'notice bad', hidden: true });
       function upd() { go.disabled = !(sel && ack); }
+      function drawChoice() { choice.replaceChildren(...[['disk', 'Von der Backup-Festplatte'], ['cloud', 'Aus der Cloud']].map(([k, t]) => h('button', { class: 'btn ' + (src === k ? 'blue' : 'grey'), onclick: () => { if (src !== k) { src = k; drawChoice(); if (k === 'cloud') { go.hidden = true; cloudEmergencyPane(pane, () => { d.close(); toast('Die Wiederherstellung aus der Cloud hat begonnen.', 'ok'); poll(); }); } else { go.hidden = false; scan(); } } } }, t))); }
       function draw(disks) {
-        if (!disks.length) { body.replaceChildren(h('div', { class: 'notice warn' }, h('b', null, 'Keine Backup-Festplatte gefunden. '), 'Schließe die Festplatte mit den Backups an und suche noch einmal.'), h('button', { class: 'btn grey sm', onclick: scan }, 'Erneut suchen')); return; }
+        if (!disks.length) { pane.replaceChildren(h('div', { class: 'notice warn' }, h('b', null, 'Keine Backup-Festplatte gefunden. '), 'Schließe die Festplatte mit den Backups an und suche noch einmal.'), h('button', { class: 'btn grey sm', onclick: scan }, 'Erneut suchen')); return; }
         const rows = [];
         disks.forEach(k => {
           rows.push(h('div', { class: 'pt', style: 'margin:8px 0 0' }, (k.label || k.path), h('span', { class: 'r' }, fmtB(k.size) + ', ' + k.fs)));
@@ -118,11 +121,11 @@ function ViewBackup(root) {
             h('input', { type: 'radio', name: 'es', checked: !!sel && sel.name === b.name && sel.path === k.path, 'aria-label': 'Backup vom ' + fmtDate(snapTs(b)) }),
             h('div', null, h('b', null, fmtDate(snapTs(b)), b.full ? h('span', { class: 'chip info', style: 'margin-left:10px' }, 'Ganzes System') : null), h('span', { class: 'hint' }, (b.files != null ? nf(b.files) + ' Dateien, ' + fmtB(b.bytes) : ''))))));
         });
-        body.replaceChildren(h('p', { class: 'hint' }, 'Diese Backups habe ich gefunden. Wähle den Stand, mit dem der Server wieder laufen soll.'), ...rows, warn,
+        pane.replaceChildren(h('p', { class: 'hint' }, 'Diese Backups habe ich gefunden. Wähle den Stand, mit dem der Server wieder laufen soll.'), ...rows, warn,
           h('div', { class: 'notice warn' }, h('b', null, 'Das passiert: '), 'Alle Dateien aus dem Backup werden auf diesen Server zurückgespielt und überschreiben gleichnamige Dateien. Die Datei /etc/fstab bleibt unverändert, weil sie zu den Festplatten dieses Servers gehört. Danach werden die Startdateien erneuert und du startest den Server neu.'),
           h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: ack, onchange: e => { ack = e.target.checked; upd(); } }), h('span', null, 'Ich weiß, dass dieser Server dabei überschrieben wird.')));
       }
-      async function scan() { body.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …')); try { const r = await api('/api/restore/scan'); draw(r.disks); } catch (e) { d.close(); fail(e); } }
+      async function scan() { pane.replaceChildren(h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Suche Backup-Festplatten …')); try { const r = await api('/api/restore/scan'); if (src === 'disk') draw(r.disks); } catch (e) { d.close(); fail(e); } }
       async function run() {
         go.disabled = true;
         try {
@@ -133,7 +136,7 @@ function ViewBackup(root) {
           else { fail(e); go.disabled = false; }
         }
       }
-      scan();
+      drawChoice(); scan();
     }
     async function delSnap(b) {
       if (!await confirmBox('Dieses Backup löschen?', 'Das Backup vom ' + fmtShort(snapTs(b)) + ' wird unwiderruflich gelöscht. Spätere Backups bleiben vollständig erhalten.', 'Löschen')) return;
