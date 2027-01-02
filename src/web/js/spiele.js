@@ -1041,7 +1041,7 @@ function ViewWeb(root) {
     try { await api('/api/web/install', { what }); toast(what + ' ist installiert.', 'ok'); sig = ''; load(); } catch (e) { fail(e); }
   }
   function newSite() {
-    const v = { name: '', domains: S.me.host ? S.me.host : '', kind: 'static', proxy_port: '' };
+    const v = { name: '', domains: S.me.host && !(D.sites || []).some(x => x.domains.includes(S.me.host.toLowerCase())) ? S.me.host : '', kind: 'static', proxy_port: '' };
     const port = h('label', { class: 'field' }, h('span', null, 'Port des Programms auf diesem Server'), h('input', { type: 'text', inputmode: 'numeric', placeholder: 'z. B. 8123', oninput: e => { v.proxy_port = e.target.value; } }));
     const kind = h('select', { 'aria-label': 'Art', onchange: e => { v.kind = e.target.value; port.style.display = v.kind === 'proxy' ? '' : 'none'; } }, h('option', { value: 'static' }, 'Eigene Webseite (du lädst die Dateien hoch)'), h('option', { value: 'proxy' }, 'Weiterleitung zu einem Programm auf diesem Server'));
     port.style.display = 'none';
@@ -1053,6 +1053,7 @@ function ViewWeb(root) {
     }) }, 'Anlegen')]);
   }
   const tok = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'eyJhIjoi…', 'aria-label': 'Tunnel-Schlüssel' });
+  let advOpen = false;                                          // „Erweitert“ bleibt beim Neuzeichnen offen
   function tunnelCard() {
     const T = D.tunnel, rows = [], adv = [];
     const reload = () => { sig = ''; load(); };
@@ -1070,7 +1071,7 @@ function ViewWeb(root) {
         h('li', null, 'Trage beim Tunnel unter „Public Hostname“ deine Adresse ein (zum Beispiel www.meine-seite.de) und als Dienst „HTTP“ mit der Adresse 127.0.0.1:' + T.port + '.'), h('li', null, 'Füge dieselbe Adresse bei deiner Webseite hier unter „Adresse(n)“ hinzu.'), h('li', null, 'Füge den Schlüssel unten ein. Es entsteht ein neues Konto.'))),
       h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:240px' }, tok), h('button', { class: 'btn blue', onclick: guardClick(async () => { try { await api('/api/web/tunnel_token', { token: tok.value.trim() }); tok.value = ''; toast('Der Tunnel läuft.', 'ok'); reload(); } catch (e) { fail(e); } }) }, 'Konto anlegen')),
       h('div', { class: 'hint' }, 'Zum schnellen Ausprobieren ohne Konto gibt es bei jeder Webseite einen „Schnelltunnel“ mit zufälliger Adresse.')));
-    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand'), ...adv)));
+    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', { open: advOpen, ontoggle: e => { advOpen = e.target.open; } }, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand'), ...adv)));
     return h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindungen ins Internet', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, T.konten.length ? T.konten.length + (T.konten.length === 1 ? ' Konto' : ' Konten') : 'keine')), ...rows);
   }
 
@@ -1155,26 +1156,33 @@ function cfSteps() {                                          // Anleitung: Clou
     h('li', null, 'Klicke „Weiter zur Übersicht“, dann „Token erstellen“, und kopiere den Token (er wird nur einmal angezeigt, ist etwa 40 Zeichen lang und ist nicht die Konto-ID).'),
     h('li', null, 'Meldet das ServerPanel später „keine Berechtigung“, füge in der ersten Richtlinie zusätzlich „Cloudflare One Connectors“ → Edit hinzu.'));
 }
-function webUpdateSite(sid, cb) {                               // Knopf „Webseite aktualisieren“: neue ZIP- oder Einzeldatei einspielen
-  const fin = h('input', { type: 'file', style: 'display:none' });
-  document.body.append(fin);
-  fin.addEventListener('change', async () => {
-    const f = fin.files[0]; fin.remove(); if (!f) return;
-    let mode = 'merge';
-    if (/\.zip$/i.test(f.name)) {
-      mode = await new Promise(res => {
-        let v = null;
-        const d = dialog('Neue Version einspielen', h('div', { class: 'stack' }, h('p', null, '„' + f.name + '“ wird hochgeladen und ausgepackt.'),
-          h('div', { class: 'hint' }, 'Ersetzen: Der Inhalt des ZIPs wird die neue Webseite. Was nicht im ZIP steht, verschwindet. Die bisherige Version bleibt als Sicherung und lässt sich zurückholen.'), h('div', { class: 'hint' }, 'Hinzufügen: Die Dateien kommen zu den vorhandenen dazu, gleiche Namen werden überschrieben.')),
-          [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn grey', onclick: () => { v = 'merge'; d.close(); } }, 'Hinzufügen'), h('button', { class: 'btn go', onclick: () => { v = 'replace'; d.close(); } }, 'Ersetzen (empfohlen)')]);
-        d.addEventListener('close', () => res(v));
-      });
-      if (!mode) return;
-    }
-    toast('Lade „' + f.name + '“ hoch …', 'info');
-    try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: '', mode }); toast('Fertig: ' + r.msg + '.', 'ok'); if (cb) cb(); } catch (e) { fail(e); }
-  });
-  fin.click();
+function webUpdateSite(sid, cb) {                               // Knopf „Webseite aktualisieren“: ganzer Ordner, ZIP oder einzelne Datei
+  const pick = (dir, fn) => {                                   // Auswahlfenster des Browsers öffnen
+    const el = h('input', { type: 'file', style: 'display:none', multiple: dir });
+    if (dir) el.setAttribute('webkitdirectory', '');
+    document.body.append(el);
+    el.addEventListener('change', () => { const list = [...el.files]; el.remove(); if (list.length) fn(list); });
+    el.click();
+  };
+  const d = dialog('Webseite aktualisieren', h('div', { class: 'stack' }, h('p', null, 'Was möchtest du hochladen?'), h('div', { class: 'hint' }, 'Ein Ordner behält seine Unterordner. Am Handy lassen sich meist keine Ordner wählen, nimm dort ein ZIP.')),
+    [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'),
+      h('button', { class: 'btn grey', onclick: () => { d.close(); pick(false, l => webUpdateFile(sid, l[0], cb)); } }, 'ZIP oder Datei'),
+      h('button', { class: 'btn go', onclick: () => { d.close(); pick(true, async l => { if (await webUploadFolder(sid, '', l.map(f => ({ path: f.webkitRelativePath || f.name, file: f }))) && cb) cb(); }); } }, 'Ganzer Ordner')]);
+}
+async function webUpdateFile(sid, f, cb) {
+  let mode = 'merge';
+  if (/\.zip$/i.test(f.name)) {
+    mode = await new Promise(res => {
+      let v = null;
+      const d = dialog('Neue Version einspielen', h('div', { class: 'stack' }, h('p', null, '„' + f.name + '“ wird hochgeladen und ausgepackt.'),
+        h('div', { class: 'hint' }, 'Ersetzen: Der Inhalt des ZIPs wird die neue Webseite. Was nicht im ZIP steht, verschwindet. Die bisherige Version bleibt als Sicherung und lässt sich zurückholen.'), h('div', { class: 'hint' }, 'Hinzufügen: Die Dateien kommen zu den vorhandenen dazu, gleiche Namen werden überschrieben.')),
+        [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn grey', onclick: () => { v = 'merge'; d.close(); } }, 'Hinzufügen'), h('button', { class: 'btn go', onclick: () => { v = 'replace'; d.close(); } }, 'Ersetzen (empfohlen)')]);
+      d.addEventListener('close', () => res(v));
+    });
+    if (!mode) return;
+  }
+  toast('Lade „' + f.name + '“ hoch …', 'info');
+  try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: '', mode }); toast('Fertig: ' + r.msg + '.', 'ok'); if (cb) cb(); } catch (e) { fail(e); }
 }
 
 function ViewWebSite(root, sid) {
@@ -1184,18 +1192,19 @@ function ViewWebSite(root, sid) {
   const key = () => JSON.stringify(edit), dirty = () => S1 && key() !== base;
   const date = t => new Date(t * 1000).toLocaleDateString(LOC());
   const sumTxt = t => h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, t);
-  async function load(force) {
+  async function load() {
     try { D = await api('/api/web'); } catch (e) { if (!D) fail(e); return; }
     if (!D.enabled) { S.me.web = false; refreshNav(); location.hash = '#/overview'; return; }
     S1 = D.sites.find(x => x.id === sid);
     if (!S1) { location.hash = '#/web'; return; }
     if (S1.kind !== 'static' && tab === 'files') tab = 'over';
-    if (!edit || (!dirty() && force !== false)) { edit = { name: S1.name, domains: S1.domains.join(', '), kind: S1.kind, proxy_port: S1.proxy_port || '', listing: S1.listing, auth_user: S1.auth_user, auth_pass: '', auth_off: false }; base = key(); }
+    // ohne eigene Änderungen immer den Stand des Servers übernehmen (sonst überschreibt „Speichern“ neue Adressen)
+    if (!edit || !dirty()) { edit = { name: S1.name, domains: S1.domains.join(', '), kind: S1.kind, proxy_port: S1.proxy_port || '', listing: S1.listing, auth_user: S1.auth_user, auth_pass: '', auth_off: false }; base = key(); }
     if (S1.kind === 'static' && !files) await loadFiles(cwd, true);
     const sg = JSON.stringify([D, edit, files, stats, range, tab]); if (sg === sig) return; sig = sg; draw();
   }
   async function loadFiles(p, quiet) {
-    try { files = await api('/api/web/files', { id: sid, path: p }); cwd = p; sig = ''; if (!quiet) draw(); } catch (e) { fail(e); }
+    try { files = await api('/api/web/files', { id: sid, path: p }); cwd = p; sig = ''; if (!quiet) draw(); } catch (e) { if (p) return loadFiles('', quiet); fail(e); }
   }
   async function save() {
     try { await api('/api/web/site_save', Object.assign({ id: sid }, edit)); toast('Gespeichert.', 'ok'); edit = null; sig = ''; await load(true); } catch (e) { fail(e); }
@@ -1215,21 +1224,30 @@ function ViewWebSite(root, sid) {
         if (!mode) continue;
       }
       toast('Lade „' + f.name + '“ hoch …', 'info');
-      try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: cwd, mode }); toast(f.name + ': ' + r.msg + '.', 'ok'); }
+      try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: mode === 'replace' ? '' : cwd, mode }); toast(f.name + ': ' + r.msg + '.', 'ok'); if (mode === 'replace') cwd = ''; }
       catch (e) { fail(e); }
     }
     sig = ''; await loadFiles(cwd, true); await load(false);
   }
-  async function editFile(name) {
+  let open = null;                                              // offener Editor: { ta, orig }
+  const edChanged = () => !!(open && open.ta.value !== open.orig);
+  async function editFile(name, draft) {
     const path = (cwd ? cwd + '/' : '') + name;
     let text = ''; try { text = (await api('/api/web/file_get', { id: sid, path })).text; } catch (e) { return fail(e); }
-    const ta = h('textarea', { rows: 18, spellcheck: 'false', style: 'font-family:var(--mono,monospace);width:100%;min-height:320px', 'aria-label': 'Inhalt' }, text);
-    const d = dialog(name + ' bearbeiten', ta, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => { try { await api('/api/web/file_put', { id: sid, path, text: ta.value }); d.close(); toast('Gespeichert.', 'ok'); await loadFiles(cwd, true); load(false); } catch (e) { fail(e); } }) }, 'Speichern')]);
+    const ta = h('textarea', { rows: 18, spellcheck: 'false', style: 'font-family:var(--mono,monospace);width:100%;min-height:320px', 'aria-label': 'Inhalt' }, draft === undefined ? text : draft);
+    const d = dialog(name + ' bearbeiten', ta, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => { try { await api('/api/web/file_put', { id: sid, path, text: ta.value }); open = null; d.close(); toast('Gespeichert.', 'ok'); await loadFiles(cwd, true); load(false); } catch (e) { fail(e); } }) }, 'Speichern')]);
+    const me = open = { ta, orig: ta.value };
+    if (draft !== undefined) me.orig = text.replace(/\r\n?/g, '\n');
+    d.addEventListener('close', async () => {                   // X, Esc oder Abbrechen: Getipptes nicht stillschweigend verlieren
+      if (open !== me) return;
+      const value = ta.value, changed = value !== me.orig; open = null;
+      if (changed && box.isConnected && !await confirmBox('Änderungen verwerfen?', 'Du hast die Datei „' + name + '“ geändert und noch nicht gespeichert.', 'Verwerfen')) editFile(name, value);
+    });
   }
   function newFile() {
     const nm = h('input', { type: 'text', placeholder: 'ueber-uns.html', 'aria-label': 'Dateiname' });
     const d = dialog('Neue Textdatei', h('label', { class: 'field' }, h('span', null, 'Dateiname (.html, .css, .js, .txt …)'), nm), [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
-      try { const path = (cwd ? cwd + '/' : '') + nm.value.trim(); await api('/api/web/file_put', { id: sid, path, text: /\.html?$/i.test(path) ? '<!doctype html>\n<html lang="de">\n<head><meta charset="utf-8"><title>Neue Seite</title></head>\n<body>\n<h1>Neue Seite</h1>\n</body>\n</html>\n' : '' }); d.close(); await loadFiles(cwd, true); editFile(nm.value.trim()); } catch (e) { fail(e); }
+      try { const path = (cwd ? cwd + '/' : '') + nm.value.trim(); await api('/api/web/file_put', { id: sid, path, new: true, text: /\.html?$/i.test(path) ? '<!doctype html>\n<html lang="de">\n<head><meta charset="utf-8"><title>Neue Seite</title></head>\n<body>\n<h1>Neue Seite</h1>\n</body>\n</html>\n' : '' }); d.close(); await loadFiles(cwd, true); editFile(nm.value.trim()); } catch (e) { fail(e); }
     }) }, 'Anlegen')]);
     nm.focus();
   }
@@ -1248,7 +1266,7 @@ function ViewWebSite(root, sid) {
   async function remove() {
     const ck = h('input', { type: 'checkbox' });
     if (!await new Promise(res => { const d = dialog('Webseite „' + S1.name + '“ entfernen?', h('div', { class: 'stack' }, h('p', null, 'Die Seite ist danach nicht mehr erreichbar.'), S1.kind === 'static' ? h('label', { class: 'ck' }, ck, h('span', null, 'Auch die Dateien löschen (nicht rückgängig zu machen)')) : null), [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn stop', onclick: () => { d.dataset.ok = '1'; d.close(); } }, 'Entfernen')]); d.addEventListener('close', () => res(d.dataset.ok === '1')); })) return;
-    try { await api('/api/web/site_delete', { id: sid, files: ck.checked }); toast('Entfernt.', 'ok'); location.hash = '#/web'; } catch (e) { fail(e); }
+    try { await api('/api/web/site_delete', { id: sid, files: ck.checked }); toast('Entfernt.', 'ok'); edit = JSON.parse(base); location.hash = '#/web'; } catch (e) { fail(e); }
   }
   async function loadStats() { try { const n = await api('/api/web/stats', { id: sid }); const same = stats && JSON.stringify(n) === JSON.stringify(stats); stats = n; if (tab === 'log' && !same) { calm = true; sig = ''; await load(false); calm = false; } } catch (e) { calm = false; if (!stats) fail(e); } }
   const inp = (label, k, attrs, hint) => h('label', { class: 'field' }, h('span', null, label), h('input', Object.assign({ type: 'text', value: edit[k], 'aria-label': label, oninput: e => { edit[k] = e.target.value; markDirty(); } }, attrs || {})), hint ? h('span', { class: 'hint' }, hint) : null);
@@ -1262,13 +1280,13 @@ function ViewWebSite(root, sid) {
     const chk = (kind, title, text, act) => h('div', { class: 'gmrow' }, h('div', { class: 'row', style: 'gap:12px;align-items:flex-start;flex:1;min-width:0' }, lamp(kind), h('div', { class: 'lb' }, h('b', null, title), h('div', { class: 'hint' }, text))), act || null);
     const lnk = (t, to) => h('button', { class: 'btn grey sm', onclick: () => go(to) }, t);
     return [
-      h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, S1.name, sumTxt(S1.kind === 'proxy' ? 'Weiterleitung → Port ' + S1.proxy_port : S1.files + ' Dateien · ' + fmtB(S1.size))),
+      h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, S1.name, sumTxt(S1.kind === 'proxy' ? 'Weiterleitung → Port ' + S1.proxy_port : S1.files + (S1.files === 1 ? ' Datei · ' : ' Dateien · ') + fmtB(S1.size))),
         h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('div', { class: 'row wrap', style: 'gap:6px' }, ...S1.urls.map(u => h('a', { class: 'chip info', href: u, target: '_blank', rel: 'noopener noreferrer' }, u.replace(/^https?:\/\//, ''))), S1.quick.url ? h('a', { class: 'chip ok', href: S1.quick.url, target: '_blank', rel: 'noopener noreferrer' }, S1.quick.url.replace('https://', '')) : null))),
         h('div', { class: 'row wrap', style: 'padding:14px 16px;gap:10px' },
           S1.kind === 'static' ? h('button', { class: 'btn go', onclick: () => webUpdateSite(sid, () => { sig = ''; files = null; load(false); }) }, icon('up'), 'Webseite aktualisieren') : null,
           h('a', { class: 'btn grey', href: S1.quick.url || S1.urls[0], target: '_blank', rel: 'noopener noreferrer' }, 'Seite öffnen'),
           S1.has_prev ? h('button', { class: 'btn grey', onclick: guardClick(async () => { if (!await confirmBox('Frühere Version zurückholen?', 'Die jetzige Version wird zur Sicherung, die frühere ist wieder online.', 'Zurückholen', 'blue')) return; try { await api('/api/web/rollback', { id: sid }); toast('Die frühere Version ist wieder online.', 'ok'); sig = ''; files = null; load(false); } catch (e) { fail(e); } }) }, 'Frühere Version zurückholen') : null),
-        S1.kind === 'static' ? h('div', { style: 'padding:0 16px 14px' }, h('div', { class: 'hint' }, 'Aktualisieren: eine ZIP-Datei mit der ganzen neuen Webseite (oder eine einzelne Datei) auswählen. Die bisherige Version bleibt als Sicherung.')) : null),
+        S1.kind === 'static' ? h('div', { style: 'padding:0 16px 14px' }, h('div', { class: 'hint' }, 'Aktualisieren: den ganzen Ordner deiner Webseite oder eine ZIP-Datei wählen, oder beides einfach hier hineinziehen. Unterordner bleiben erhalten, die bisherige Version bleibt als Sicherung.')) : null),
       h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Zustand'),
         S1.kind === 'static' ? chk(S1.has_index ? 'ok' : 'bad', S1.has_index ? 'Startseite vorhanden' : 'Startseite fehlt', S1.has_index ? 'index.html liegt im Hauptordner.' : 'Lege eine Datei „index.html“ an oder aktualisiere mit einem ZIP, in dem sie liegt.', S1.has_index ? null : lnk('Dateien', 'files')) : null,
         chk(D.nginx.active ? 'ok' : 'bad', D.nginx.active ? 'Webserver läuft' : 'Webserver läuft nicht', D.nginx.active ? 'nginx liefert die Seite aus.' : 'Oft belegt ein anderes Programm Port 80 oder 443.'),
@@ -1294,10 +1312,11 @@ function ViewWebSite(root, sid) {
       !S1.has_index ? h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'notice warn' }, 'Es fehlt eine Startseite. Lege eine Datei „index.html“ an oder lade ein ZIP hoch, in dem sie liegt.')) : null,
       h('div', { class: 'row wrap', style: 'padding:12px 16px 0;gap:4px' }, ...crumbs),
       h('div', { class: 'row wrap', style: 'padding:10px 16px 12px;gap:8px' }, fin, fdir, h('button', { class: 'btn blue sm', onclick: () => fin.click() }, icon('plus'), 'Dateien hochladen'), h('button', { class: 'btn blue sm', onclick: () => fdir.click() }, icon('plus'), 'Ordner hochladen'), h('button', { class: 'btn grey sm', onclick: newFile }, 'Neue Textdatei'), h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, cwd) }, cwd ? 'Diesen Ordner als ZIP laden' : 'Ganze Webseite als ZIP laden')),
+      files && files.more ? h('div', { style: 'padding:0 16px 10px' }, h('div', { class: 'hint' }, 'Es werden nur 500 Einträge angezeigt, ' + files.more + ' weitere sind nicht aufgelistet.')) : null,
       ...(files && files.entries.length ? files.entries.map(e => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, e.dir ? h('button', { class: 'btn lnk', style: 'font-weight:700', onclick: () => loadFiles((cwd ? cwd + '/' : '') + e.name) }, '📁 ' + e.name) : h('b', null, e.name), h('div', { class: 'hint' }, e.dir ? 'Ordner' : fmtB(e.size) + ' · ' + date(e.mtime))),
         h('div', { class: 'row', style: 'gap:6px' }, h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, (cwd ? cwd + '/' : '') + e.name) }, e.dir ? 'Als ZIP' : 'Herunterladen'), e.text ? h('button', { class: 'btn grey sm', onclick: () => editFile(e.name) }, 'Bearbeiten') : null,
           h('button', { class: 'btn lnk', onclick: async () => { if (!await confirmBox('„' + e.name + '“ löschen?', e.dir ? 'Der Ordner mit allem darin wird gelöscht.' : 'Die Datei wird gelöscht.', 'Löschen')) return; try { await api('/api/web/file_delete', { id: sid, path: (cwd ? cwd + '/' : '') + e.name }); await loadFiles(cwd, true); load(false); } catch (er) { fail(er); } } }, 'Löschen')))) : [h('div', { class: 'gmrow' }, h('div', { class: 'hint' }, 'Dieser Ordner ist leer.'))]),
-      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ hinzufügen und jede Datei oder jeden Ordner (als ZIP) herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
+      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ wählen oder hier hineinziehen, Unterordner bleiben erhalten (am Handy geht das meist nicht, nimm dort ein ZIP). Jede Datei oder jeden Ordner (als ZIP) kannst du herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
   }
   function tabSet() {
     return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Einstellungen'),
@@ -1371,8 +1390,22 @@ function ViewWebSite(root, sid) {
     }
   }
   let n_after = null, calm = false, logOpen = false;
+  const dragOk = e => S1 && S1.kind === 'static' && [...(e.dataTransfer.types || [])].includes('Files');
+  const mark = on => { box.style.outline = on ? '3px dashed var(--brand)' : ''; };
+  box.addEventListener('dragover', e => { if (dragOk(e)) { e.preventDefault(); mark(true); } });     // Ordner oder Dateien hineinziehen
+  box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) mark(false); });
+  box.addEventListener('drop', async e => {
+    if (!dragOk(e)) return;
+    e.preventDefault(); mark(false);
+    try {
+      const got = await webDropRead(e.dataTransfer);
+      if (tab !== 'files') cwd = '';
+      if (got.files) { if (got.files.length) await upload(got.files); }
+      else if (await webUploadFolder(sid, cwd, got.entries)) { sig = ''; await loadFiles(cwd, true); await load(); }
+    } catch (er) { fail(er); }
+  });
   load(true).then(() => { if (tab === 'log' && S1) loadStats(); });
-  return { poll: () => { if (!anyDialogOpen() && !dirty()) { if (tab === 'log') loadStats(); else load(false); } }, interval: 8000, dirty: () => !!dirty() };
+  return { poll: () => { if (!anyDialogOpen() && !dirty()) { if (tab === 'log') loadStats(); else load(false); } }, interval: 8000, dirty: () => !!dirty() || edChanged() };
 }
 
 const PAGES = [

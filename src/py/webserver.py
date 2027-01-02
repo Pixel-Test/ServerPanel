@@ -7,7 +7,7 @@ def real_ip(handler):
     """Adresse des Besuchers. Hinter nginx oder dem Cloudflare-Tunnel (Verbindung kommt von 127.0.0.1) wird die vom Proxy gesetzte
     Adresse genommen, sonst immer die echte Gegenstelle: von außen lässt sich die Adresse so nicht fälschen."""
     peer = handler.client_address[0]
-    if peer.removeprefix("::ffff:") not in ("127.0.0.1", "::1"):
+    if (peer[7:] if peer.startswith("::ffff:") else peer) not in ("127.0.0.1", "::1"):
         return peer
     cand = handler.headers.get("CF-Connecting-IP") or (handler.headers.get("X-Forwarded-For") or "").split(",")[-1]
     try:
@@ -67,6 +67,9 @@ ROUTES = {
     ("POST", "/api/layout/save"): (api_layout_save, "admin"),
     ("POST", "/api/layout/add"): (api_layout_add, "admin"),
     ("GET", "/api/disks"): (api_disks, "admin"),
+    ("GET", "/api/space"): (api_space, "admin"),
+    ("GET", "/api/space/tree"): (api_space_tree, "admin"),
+    ("POST", "/api/space/scan"): (api_space_scan, "admin"),
     ("GET", "/api/clone/targets"): (api_clone_targets, "admin"),
     ("POST", "/api/clone/plan"): (api_clone_plan, "admin"),
     ("GET", "/api/clone/help"): (api_clone_help, "admin"),
@@ -208,6 +211,7 @@ ROUTES = {
     ("POST", "/api/updates/install"): (api_updates_install, "admin"),
     ("POST", "/api/updates/set"): (api_updates_set, "admin"),
     ("GET", "/api/server"): (api_server_info, "admin"),
+    ("GET", "/api/server/verlauf"): (api_verlauf, "admin"),
     ("GET", "/api/disks/new"): (api_disks_new, "admin"),
     ("POST", "/api/disks/setup"): (api_disk_setup, "admin"),
     ("GET", "/api/disks/power"): (api_disks_power, "admin"),
@@ -415,6 +419,7 @@ def serve():
         ctx.load_cert_chain(crt, key)
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)   # die Begrüßung läuft im eigenen Faden: ein stummer Besucher hält sonst alle auf
         TLS_ON = True
+    load_log()
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(tr(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}"), flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()

@@ -1,0 +1,35 @@
+/* Datei: web/css/start.css – Startseite: Status-Pillen, Ringe und Karten. */
+.ov-head{align-items:center;margin-bottom:16px}
+.ov-pills{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.ov-pills:empty{display:none}
+.ov-pill{display:flex;align-items:center;gap:10px;min-height:44px;padding:5px 16px 5px 14px;border-radius:99px;border:1px solid var(--edge);background:var(--surf)}
+.ov-pill:has(.btn){padding-right:6px}
+.ov-pill.warn{border-color:color-mix(in srgb,var(--warn) 55%,transparent);background:color-mix(in srgb,var(--warn) 10%,var(--panel))}
+.ov-pill.bad{border-color:color-mix(in srgb,var(--bad) 55%,transparent);background:color-mix(in srgb,var(--bad) 10%,var(--panel))}
+.ov>.stack:empty{display:none}
+.ov>.stack{margin-bottom:14px}
+.ov-rings{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;margin-bottom:18px}
+.ov-tile{display:flex;align-items:center;gap:14px;text-align:left;color:inherit;font:inherit;cursor:pointer;min-width:0}
+.ov-ring{--c:var(--ok);width:80px;height:80px;flex:none;border-radius:50%;display:grid;place-items:center;background:radial-gradient(closest-side,var(--panel) 80%,transparent 81%),conic-gradient(var(--c) calc(var(--p,0)*1%),var(--line2) 0);box-shadow:0 0 22px -4px color-mix(in srgb,var(--c) 45%,transparent)}
+.ov-ring.warn{--c:var(--warn)}.ov-ring.bad{--c:var(--bad)}.ov-ring.off{--c:var(--line)}
+.ov-ring>span{font:700 20px/1 var(--num);white-space:nowrap}
+.ov-txt b{hyphens:auto;font-size:15px}
+.ov-grid .pcpu{white-space:nowrap}
+.ov-txt{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.ov-grid>.plate{min-width:0}
+.ov-grid .big{font-size:40px}
+.ov-grid .big.md{font-size:24px}
+.ov-grid .cores{margin-top:4px}
+.ov-grid .wgrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:8px}
+.ov-grid .wcard{flex-wrap:wrap;padding:10px 12px;box-shadow:none}
+.ov-grid .wcard>.grow{flex:1 1 120px}
+.ov-grid .wtools{flex:0 0 auto;margin-left:auto;padding:0;border:0;align-self:center}
+.ov-grid .wtools{gap:3px}
+.ov-grid .wtools .btn{padding:5px;min-width:30px;min-height:30px}
+.ov-health{margin-top:6px;padding-top:12px;border-top:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}
+.ov-nas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px;align-items:start}
+@media (min-width:981px) and (max-width:1360px){.ov-tile{gap:10px;padding:14px 12px}.ov-ring{width:68px;height:68px}.ov-ring>span{font-size:17px}}
+@media (max-width:1180px){.ov-rings{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.ov-rings{gap:12px}.ov-tile{flex-direction:column;text-align:center}.ov-txt b{hyphens:auto;font-size:15px}
+.ov-grid .pcpu{white-space:nowrap}
+.ov-txt{align-items:center}}

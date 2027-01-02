@@ -12,7 +12,7 @@ Deinstallieren:                   sudo python3 serverpanel.py uninstall
 Anmelden kannst du dich mit deinem normalen Linux-Benutzer.
 Nur Python 3 nötig. Kleine Hilfsprogramme (zum Beispiel für die Festplatten-Gesundheit) richtet das Panel bei Bedarf selbst ein.
 """
-import atexit, base64, collections, ctypes, ctypes.util, errno, fnmatch, glob, grp, hashlib, hmac, json
+import atexit, base64, collections, ctypes, ctypes.util, errno, fnmatch, glob, grp, hashlib, heapq, hmac, json
 import ipaddress, os, pwd, re, secrets, shlex, shutil, signal, socket, stat, statistics, subprocess, sys, tempfile, threading, time, types, zipfile, zlib
 from datetime import datetime, timezone as _tz
 from http.cookies import SimpleCookie
@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110203                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110207                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]

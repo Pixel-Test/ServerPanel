@@ -66,15 +66,15 @@ function kontoAdd(D, cb, preId) {                               // „Konto hinz
       const r = await api('/api/web/konto_add', { prov: v.prov, label: v.label.trim(), a: v.a.trim(), b: v.b.trim(), host: v.host.trim(), id: v.id });
       dlg.close();
       if (t) { toast(r.active ? 'Verbunden: ' + v.host.trim() + ' ist über ' + KP[v.prov].name + ' erreichbar.' : 'Angelegt, aber der Tunnel läuft noch nicht. Sieh ins Protokoll.', r.active ? 'ok' : 'warn'); if (cb) cb(); }
-      else { toast('Konto gespeichert. Jetzt die Adresse verbinden.', 'ok'); if (cb) cb(); dnsConnect(D, r.konto, cb, v.id); }
+      else { toast('Konto gespeichert. Jetzt die Adresse verbinden.', 'ok'); if (cb) cb(); dnsConnect(D, r.konto, cb, v.id, v.prov); }
     } catch (e) { fail(e); }
   }) }, 'Konto verbinden');
   function setBtn() { go.style.display = v.prov ? '' : 'none'; }
   area.replaceChildren(kpChoose(pick, D, cb, preId, () => dlg.close())); setBtn();
   dlg = dialog('Konto hinzufügen', area, [h('button', { class: 'btn grey', onclick: () => dlg.close() }, 'Abbrechen'), go]);
 }
-function dnsConnect(D, kid, cb, preId) {                         // Adresse über ein Domain-Konto auf den Server zeigen lassen
-  const k = D.tunnel.konten.find(x => x.id === kid) || { label: '', prov: 'ionos' };
+function dnsConnect(D, kid, cb, preId, prov) {                         // Adresse über ein Domain-Konto auf den Server zeigen lassen
+  const k = D.tunnel.konten.find(x => x.id === kid) || { label: '', prov: prov || 'ionos' };
   const v = { id: preId || (D.sites[0] && D.sites[0].id), hostname: '' };
   const sel = D.sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...D.sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)))) : null;
   const d = dialog('Adresse über ' + (KP[k.prov] || KP.ionos).name + ' verbinden', h('div', { class: 'stack' },
@@ -117,7 +117,7 @@ function cfConnect(sites, preId, cb, kontenCF, preKonto) {      // Domain mit ei
   const kn = (kontenCF || []).filter(k => k.token || !k.manual);
   const v = { id: preId || (sites[0] && sites[0].id), hostname: '', token: '', label: '', remember: true, konto: preKonto === undefined ? (kn[0] ? kn[0].id : '') : preKonto };
   const sel = h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)));
-  const ksel = h('select', { 'aria-label': 'Cloudflare-Konto', onchange: e => { v.konto = e.target.value; zones = []; drawTok(); loadZones(); } }, ...kn.map(k => h('option', { value: k.id, selected: k.id === v.konto }, k.label + (k.token ? '' : ' (Token fehlt)'))), h('option', { value: '', selected: !v.konto }, 'Neues Cloudflare-Konto'));
+  const ksel = h('select', { 'aria-label': 'Cloudflare-Konto', onchange: e => { v.konto = e.target.value; v.token = ''; v.label = ''; zones = []; drawTok(); loadZones(); } }, ...kn.map(k => h('option', { value: k.id, selected: k.id === v.konto }, k.label + (k.token ? '' : ' (Token fehlt)'))), h('option', { value: '', selected: !v.konto }, 'Neues Cloudflare-Konto'));
   const area = h('div', { class: 'stack' });
   let zones = [];
   const cur = () => kn.find(k => k.id === v.konto);

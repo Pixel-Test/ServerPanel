@@ -52,6 +52,7 @@ py/webseiten/herunterladen.py
 py/ueberwachung.py
 py/systemumzug.py
 py/smart.py
+py/platz.py
 py/startseite.py
 py/telegram/meldungen.py
 py/telegram/befehle.py
@@ -76,6 +77,9 @@ web/css/modern.css
 web/css/feinschliff.css
 web/css/design2026.css
 web/css/handy2.css
+web/css/platz.css
+web/css/verlauf.css
+web/css/start.css
 web/mitte.html
 web/js/grundbausteine.js
 web/js/sprache.js
@@ -87,9 +91,11 @@ web/js/benutzer.js
 web/js/dateien.js
 web/js/nas.js
 web/js/dienste.js
+web/js/platz.js
 web/js/festplatten.js
 web/js/netzwerk.js
 web/js/fernzugriff.js
+web/js/verlauf.js
 web/js/server.js
 web/js/anmeldung_rahmen.js
 web/js/webseiten_dateien.js

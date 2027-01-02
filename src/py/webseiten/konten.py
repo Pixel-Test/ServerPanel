@@ -117,6 +117,19 @@ def wk_site_cf(sid):
     return own or manual or (bool(cfk) and not other)
 
 
+def wk_live_hosts(rec, sites):
+    """Nur Adressen, die noch bei ihrer Webseite stehen (gelöschte oder entfernte zählen nicht)."""
+    return {h_: s_ for h_, s_ in (rec.get("hosts") or {}).items() if s_ in sites and h_ in sites[s_]["domains"]}
+
+
+def wk_forget_site(sid):
+    for kid, rec in wk_all().items():
+        hosts = rec.get("hosts") or {}
+        if sid in hosts.values():
+            rec["hosts"] = {h_: s_ for h_, s_ in hosts.items() if s_ != sid}
+            wk_put(kid, rec)
+
+
 def wk_hosts_of(sid):
     res = []
     for a, b in wk_all().items():
@@ -317,6 +330,8 @@ def api_web_cf_connect(req):
         for o in sites.values():
             if o["id"] != s["id"] and host in o["domains"]:
                 raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        if host not in s["domains"] and len(s["domains"]) >= 5:         # vorher prüfen: sonst bleiben Tunnel und DNS-Eintrag bei Cloudflare liegen
+            raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
         zones, zone = wk_cf_zone(tok, host)
         if not zone:
             raise ApiError(f"Die Domain „{host}“ wurde in diesem Cloudflare-Konto nicht gefunden. Prüfe: Liegt die Domain bei Cloudflare, und darf der Token „Zone: Lesen“ für sie (Zonen-Ressource „Alle Zonen“ oder genau diese Domain)?" + (f" Gefundene Domains: {', '.join(str(z.get('name')) for z in zones[:5])}." if zones else " Der Token sieht gar keine Domains."))
@@ -367,8 +382,6 @@ def api_web_cf_connect(req):
                     pass
             raise
         if host not in s["domains"]:
-            if len(s["domains"]) >= 5:
-                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
             s["domains"] = s["domains"] + [host]
             s["https"] = False                                           # ein vorhandenes Zertifikat deckt die neue Adresse nicht ab
         sites[s["id"]] = s
@@ -468,7 +481,7 @@ def api_web_konto_add(req):
             if o["id"] != s["id"] and host in o["domains"]:
                 raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
         for r_ in wk_all().values():
-            if host in (r_.get("hosts") or {}) and (r_.get("hosts") or {})[host] != s["id"]:
+            if wk_live_hosts(r_, sites).get(host, s["id"]) != s["id"]:
                 raise ApiError(f"„{host}“ ist schon mit einem anderen Konto verbunden.")
         old_sites = dict(sites)
         if host not in s["domains"]:
@@ -672,11 +685,11 @@ def api_web_dns_connect(req):
         for o in sites.values():
             if o["id"] != s["id"] and host in o["domains"]:
                 raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        if host not in s["domains"] and len(s["domains"]) >= 5:         # vorher prüfen: sonst ist der Eintrag beim Anbieter schon geändert
+            raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
         ip = wk_ip()
         msg = wk_dns_set(kid, rec, host, ip)
         if host not in s["domains"]:
-            if len(s["domains"]) >= 5:
-                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
             s["domains"] = s["domains"] + [host]
             s["https"] = False
         sites[s["id"]] = s
@@ -693,21 +706,22 @@ def api_web_dns_connect(req):
 def wk_dns_run(kid, force=False):
     """Alle Adressen dieses Domain-Kontos abgleichen (nur wenn sich die öffentliche Adresse geändert hat, oder mit force)."""
     rec = wk_get(kid)
-    if not rec.get("hosts"):
+    hosts = wk_live_hosts(rec, web_cfg()["sites"])
+    if not hosts:
         return "Keine Adressen verbunden."
     ip = wk_ip()
     meta = dict(rec.get("meta") or {})
     if not force and meta.get("ip") == ip and not meta.get("err"):
         return "Unverändert (" + ip + ")."
     errs = []
-    for h_ in list(rec["hosts"]):
+    for h_ in hosts:
         try:
             wk_dns_set(kid, rec, h_, ip)
         except ApiError as e:
             errs.append(h_ + ": " + e.msg[:80])
     meta.update({"ip": ip if not errs else meta.get("ip", ""), "at": int(time.time()), "err": "; ".join(errs)[:300]})
-    rec["meta"] = meta
-    wk_put(kid, rec)
+    if kid in wk_all():                                                  # inzwischen entfernte Konten nicht wieder anlegen
+        wk_put(kid, dict(wk_get(kid), meta=meta))
     if errs:
         raise ApiError("; ".join(errs))
     return "Aktualisiert auf " + ip + "."

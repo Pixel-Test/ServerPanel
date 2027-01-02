@@ -157,6 +157,9 @@ def api_web_quick(req):
             wt_write_unit(wt_qname(s["id"]), wt_unit_text("ServerPanel Schnelltunnel " + s["id"], wt_exec_quick(s)))
             rc, out, err = run(["systemctl", "enable", "--now", wt_qname(s["id"]) + ".service"], timeout=60)
             if rc != 0:
+                wt_remove_unit(wt_qname(s["id"]))
+                sites[s["id"]] = dict(s, quick=False)
+                web_commit(sites)
                 raise ApiError("Der Tunnel lässt sich nicht starten: " + (err or out).strip()[-200:])
         else:
             wt_remove_unit(wt_qname(s["id"]))

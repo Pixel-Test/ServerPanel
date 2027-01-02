@@ -1,7 +1,7 @@
 /* Datei: web/js/backup.js – Oberfläche, Seite Backup: einrichten, sichern, wiederherstellen, Notfall. */
 /* ===================== Seite: Backup ===================== */
 function ViewBackup(root) {
-  let st = null, tab = S.bkTab, edit = null, drives = null, driveCheck = null, selftest = null, R = { snap: null };
+  let st = null, tab = S.bkTab, edit = null, base = '', drives = null, driveCheck = null, selftest = null, R = { snap: null };
   const tabsEl = h('div', { class: 'tabs tabs4', role: 'tablist' });
   const content = h('div');
   const T = { status: statusTab(), restore: restoreTab(), settings: settingsTab(), cloud: cloudTab() };
@@ -26,7 +26,11 @@ function ViewBackup(root) {
     const testBtn = h('button', { class: 'btn grey', onclick: runTest }, 'Backup testen');
     const warnBox = h('div');
     const main = h('div', { class: 'plate' }, h('div', { class: 'row wrap', style: 'gap:20px;align-items:flex-start' }, lampE, h('div', { class: 'grow', style: 'min-width:240px' }, ttl, det, prog, warnBox), h('div', { class: 'row wrap' }, runBtn, testBtn)));
-    const auto = rocker(false, async on => { await api('/api/backup/auto', { on }); poll(); }, 'Automatisches Backup');
+    const auto = rocker(false, async on => {
+      await api('/api/backup/auto', { on });
+      if (edit) { edit.schedule_enabled = on; const b = JSON.parse(base); b.schedule_enabled = on; base = JSON.stringify(b); T.settings.el._force = true; }   // sonst überschreibt „Speichern“ den Schalter wieder
+      poll();
+    }, 'Automatisches Backup');
     const autoT = h('div', { class: 'nm' }), autoS = h('div', { class: 'hint' }), spaceL = led(40, 'sm'), spaceT = h('div', { class: 'hint', style: 'margin-top:8px' });
     const auto2 = h('div', { class: 'plate' }, h('div', { class: 'row', style: 'gap:18px' }, auto, h('div', null, autoT, autoS)), h('div', { class: 'sp' }), spaceL, spaceT);
     const testBox = h('div');
@@ -59,7 +63,7 @@ function ViewBackup(root) {
       else if (lb.ok === true) { lampE.className = 'lamp xl ok'; ttl.textContent = 'Das letzte Backup hat geklappt'; det.textContent = lb.msg + ' (' + lb.time + ')'; }
       else if (s.snapshots.length) { lampE.className = 'lamp xl ok'; ttl.textContent = 'Das letzte Backup war ' + ago(snapTs(s.snapshots[0])); det.textContent = fmtDate(snapTs(s.snapshots[0])); }
       else { lampE.className = 'lamp xl'; ttl.textContent = 'Noch kein Backup gemacht'; det.textContent = 'Drück „Jetzt Backup machen“, um das erste Backup anzulegen.'; }
-      if (!j.running && lb.warnings && lb.warnings.length) warnBox.append(h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Einige Dateien konnten nicht gelesen werden: '), lb.warnings.slice(0, 3).join('; ')));
+      if (!j.running && lb.warnings && lb.warnings.length) warnBox.append(h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Nicht alles wurde gesichert: '), lb.warnings.slice(0, 3).join('; ')));
       runBtn.disabled = j.running || none; testBtn.disabled = j.running || none;
       auto.setOn(cfg.schedule_enabled);
       autoT.textContent = 'Automatisches Backup: ' + (cfg.schedule_enabled ? 'AN' : 'AUS');
@@ -199,8 +203,14 @@ function ViewBackup(root) {
   /* ----- Einstellungen ----- */
   function settingsTab() {
     const el = h('div', { class: 'stack' });
+    const stTxt = h('span', { class: 'grow hint' }), undoB = h('button', { class: 'btn grey sm', onclick: () => { edit = JSON.parse(base); driveCheck = null; redraw(); } }, 'Verwerfen');
+    const saveB = h('button', { class: 'btn go sm', onclick: () => save() }, 'Speichern');
+    const bar = h('div', { class: 'gmsave' }, stTxt, undoB, saveB);
+    const changed = () => !!edit && JSON.stringify(edit) !== base;
+    function mark() { const d = changed(); saveB.disabled = undoB.disabled = !d; stTxt.textContent = d ? 'Ungespeicherte Änderungen.' : 'Alles gespeichert.'; }
+    for (const ev of ['input', 'change', 'click', 'keydown']) el.addEventListener(ev, () => setTimeout(mark, 30));
     function update(s) {
-      if (!edit) edit = JSON.parse(JSON.stringify(s.config));
+      if (!edit) { edit = JSON.parse(JSON.stringify(s.config)); base = JSON.stringify(edit); }
       if (el.dataset.drawn && el._drives === drives && !el._force) return;
       el._drives = drives; el._force = false; el.dataset.drawn = '1'; draw(s);
     }
@@ -235,7 +245,7 @@ function ViewBackup(root) {
         try {
           const r = await api('/api/disks/setup', payload);
           body.replaceChildren(h('div', { class: 'notice ok' }, h('b', null, 'Fertig. '), 'Die Festplatte ist eingerichtet und unter ' + r.mount + ' eingebunden. Sie ist jetzt dein Backup-Ziel.' + (r.fstab ? '' : ' Hinweis: Der Eintrag für den nächsten Start konnte nicht gespeichert werden.')));
-          edit.target = r.mount; driveCheck = null; await loadDrives(); check(r.mount); redraw();
+          edit.target = r.mount; base = JSON.stringify(Object.assign(JSON.parse(base), { target: r.mount })); driveCheck = null; await loadDrives(); check(r.mount); redraw();
         } catch (e) { fail(e); load(); }
       }
       load();
@@ -255,7 +265,7 @@ function ViewBackup(root) {
         }
         const cfg = Object.assign({}, st.config, { target: mount, full_system: true, compression: 'light', schedule_enabled: true, schedule_time: st.config.schedule_time || '03:00', allow_system_disk: false });
         await api('/api/backup/config', cfg);
-        toast('Fertig eingerichtet. Du kannst jetzt das erste Backup starten.', 'ok'); edit = null; driveCheck = null; await loadDrives(); poll(); el._force = true; edit = JSON.parse(JSON.stringify(cfg)); check(mount);
+        toast('Fertig eingerichtet. Du kannst jetzt das erste Backup starten.', 'ok'); edit = null; driveCheck = null; await loadDrives(); poll(); el._force = true; edit = JSON.parse(JSON.stringify(cfg)); base = JSON.stringify(edit); check(mount);
       } catch (e) { fail(e); }
     }
     function redraw() { el._drives = drives; el.dataset.drawn = '1'; draw(st); }
@@ -272,6 +282,7 @@ function ViewBackup(root) {
       const noDrive = drives && !drives.length;
       const dcOK = driveCheck && driveCheck.ok;
       el.replaceChildren(
+        bar,
         !s.config.target ? h('div', { class: 'plate', id: 'autoplate' }, h('div', { class: 'pt' }, 'Am einfachsten: alles automatisch'), h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Ein Klick genügt. Das ServerPanel sucht die Backup-Festplatte, richtet sie bei Bedarf komplett selbst ein (Aufteilung, Formatieren, Einbinden) und wählt gute Einstellungen. Danach brauchst du nur noch auf Backup starten zu drücken.'), h('button', { class: 'btn go', onclick: autoSetup }, icon('plus'), 'Alles automatisch einrichten')) : document.createComment(''),
         h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), 'Auf welche Festplatte soll gesichert werden?'),
           h('div', { class: 'stack' }, ...dl, h('div', null, h('button', { class: 'btn grey sm', onclick: openNewDisk }, icon('plus'), 'Neue Festplatte einrichten')), noDrive ? h('div', { class: 'notice warn' }, h('b', null, 'Keine Backup-Festplatte gefunden. '), 'Schließe eine Festplatte an, gib ihr ein Linux-Format (ext4) und binde sie ein, zum Beispiel unter /mnt/backup. Oder gib unten einen Ordner von Hand ein.') : null,
@@ -296,13 +307,13 @@ function ViewBackup(root) {
         h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '5'), 'Wann und wie oft?'),
           h('div', { class: 'grid' }, h('label', { class: 'field s4' }, h('span', null, 'Jeden Tag um'), h('input', { type: 'time', value: edit.schedule_time, onchange: e => { edit.schedule_time = e.target.value; } })),
             h('label', { class: 'field s8' }, h('span', null, 'Wie viele Backups aufheben?'), h('input', { type: 'number', min: 1, max: 365, value: edit.keep, onchange: e => { edit.keep = +e.target.value; } }), h('span', { class: 'hint', style: 'font-weight:400' }, 'Ältere Backups werden automatisch gelöscht. Unveränderte Dateien belegen keinen doppelten Platz.'))),
-          h('div', { class: 'sp' }), h('div', { class: 'row' }, rocker(edit.schedule_enabled, async on => { edit.schedule_enabled = on; }, 'Automatisch jeden Tag sichern'), h('span', { class: 'nm' }, 'Automatisch jeden Tag sichern'))),
-        h('div', null, h('button', { class: 'btn blue', onclick: save }, 'Einstellungen speichern')));
+          h('div', { class: 'sp' }), h('div', { class: 'row' }, rocker(edit.schedule_enabled, async on => { edit.schedule_enabled = on; }, 'Automatisch jeden Tag sichern'), h('span', { class: 'nm' }, 'Automatisch jeden Tag sichern'))));
+      mark();
     }
     async function save() {
       try { await api('/api/backup/config', edit); toast('Gespeichert.', 'ok'); edit = null; driveCheck = null; poll(); el._force = true; } catch (e) { fail(e); }
     }
-    return { el, update };
+    return { el, update, dirty: changed };
   }
 
   let firstPoll = true;
@@ -311,6 +322,6 @@ function ViewBackup(root) {
     T.status.update(st); T[tab].update(st);
   }
   drawTabs(); content.append(T[tab].el); poll();
-  return { poll, interval: 2000 };
+  return { poll, interval: 2000, dirty: () => T.settings.dirty() || T.cloud.dirty() };
 }
 

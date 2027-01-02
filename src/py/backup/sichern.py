@@ -423,7 +423,7 @@ def do_backup(trigger, locked=False):
     job.update(kind="backup", running=True, msg="Backup läuft …", files=0, total=0, started=time.time())
     t0 = time.time()
     try:
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)   # Backup soll den Server nicht ausbremsen
+        os.setpriority(os.PRIO_PROCESS, 0, 10)   # Backup soll den Server nicht ausbremsen
     except (OSError, AttributeError):
         pass
     try:
@@ -458,7 +458,7 @@ def do_backup(trigger, locked=False):
         warn = f" – {len(ctx.errors)} Datei(en) nicht lesbar" if ctx.errors else ""
         msg = f"Backup {name} fertig{warn}"
         blog(msg)
-        last["backup"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "warnings": ctx.errors[:10]}
+        last["backup"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "warnings": ([f"{s}: Ordner gibt es nicht (übersprungen)" for s in wanted if s not in sources and not full] + ctx.errors)[:10]}
         notify("backup_ok", f"✅ {msg}. {ctx.files} Dateien, {ctx.copied} neu.")
     except Exception as e:
         blog(f"FEHLER: {e}")

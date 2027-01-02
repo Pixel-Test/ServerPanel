@@ -8,7 +8,7 @@ def web_rel(rel):
     if not rel:
         return ""
     parts = rel.split("/")
-    if len(parts) > 12 or any(p in ("", ".", "..") or not WEB_NAME_RE.match(p) for p in parts):
+    if len(parts) > 32 or any(not WEB_SEG_RE.match(p) for p in parts):
         raise ApiError("Dieser Pfad ist nicht erlaubt.")
     return "/".join(parts)
 
@@ -35,7 +35,7 @@ def web_scan(root):
     for d, dirs, files in os.walk(root, topdown=True):
         for x in list(dirs):
             full = os.path.join(d, x)
-            if x.startswith(".") or os.path.islink(full):
+            if x.startswith(".") or x == "__MACOSX" or os.path.islink(full):
                 shutil.rmtree(full, ignore_errors=True) if not os.path.islink(full) else os.remove(full)
                 dirs.remove(x)
         for f in files:
@@ -44,6 +44,17 @@ def web_scan(root):
                 os.remove(full)
                 continue
             web_ext_ok(f)
+
+
+def web_merge(src, dst):
+    """Inhalt von src in dst kopieren, gleiche Namen überschreiben (copytree mit dirs_exist_ok gibt es erst ab Python 3.8)."""
+    os.makedirs(dst, exist_ok=True)
+    for n in os.listdir(src):
+        a, b = os.path.join(src, n), os.path.join(dst, n)
+        if os.path.isdir(a):
+            web_merge(a, b)
+        else:
+            shutil.copy2(a, b)
 
 
 def web_find_root(tmp):
@@ -73,7 +84,7 @@ def api_web_files(req):
             continue
         ents.append({"name": n, "dir": stat.S_ISDIR(st.st_mode), "size": st.st_size, "mtime": int(st.st_mtime), "text": n.lower().endswith(WEB_TEXT_EXT)})
     ents.sort(key=lambda e: (not e["dir"], e["name"].lower()))
-    return {"path": "" if p == base else os.path.relpath(p, base), "entries": ents}
+    return {"path": "" if p == base else os.path.relpath(p, base), "entries": ents, "more": max(0, len(os.listdir(p)) - 500)}
 
 
 def api_web_file_get(req):
@@ -84,7 +95,11 @@ def api_web_file_get(req):
         raise ApiError("Diese Datei lässt sich hier nicht bearbeiten.")
     if os.path.getsize(p) > 512 * 1024:
         raise ApiError("Die Datei ist zu groß zum Bearbeiten (über 512 KB).")
-    return {"text": open(p, encoding="utf-8", errors="replace").read()}
+    try:
+        with open(p, encoding="utf-8") as f:
+            return {"text": f.read()}
+    except UnicodeDecodeError:
+        raise ApiError("Diese Datei ist nicht als UTF-8 gespeichert. Beim Bearbeiten hier gingen Umlaute verloren. Lade sie herunter, ändere sie und lade sie wieder hoch.")
 
 
 def api_web_file_put(req):
@@ -96,9 +111,16 @@ def api_web_file_put(req):
         raise ApiError("Der Text ist zu groß (über 512 KB).")
     if p == base or not p.lower().endswith(WEB_TEXT_EXT) or os.path.isdir(p):
         raise ApiError("Dateiname bitte mit .html, .css, .js, .txt … angeben.")
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(text)
+    if req.body.get("new") is True and os.path.exists(p):
+        raise ApiError("Diese Datei gibt es schon. Nimm einen anderen Namen oder bearbeite die vorhandene.")
+    if not os.path.exists(p) and not WEB_NAME_RE.match(os.path.basename(p)):
+        raise ApiError("Dieser Dateiname ist nicht erlaubt (keine Schrägstriche, kein Punkt am Anfang).")
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        raise ApiError("Die Datei lässt sich nicht speichern (Name zu lang, Ordner mit gleichem Namen oder kein Platz).")
     web_fix_perms(s["id"])
     audit(req.user, f"Webseiten: „{s['name']}“ Datei {os.path.relpath(p, base)} gespeichert")
     return {"ok": True}
@@ -135,6 +157,12 @@ def api_web_upload(req):
         raise ApiError("Das Stück ist zu groß.")
     os.makedirs(WEB_UPLOADS, exist_ok=True)
     os.chmod(WEB_UPLOADS, 0o700)
+    for n in os.listdir(WEB_UPLOADS):                                  # abgebrochene Uploads nach einem Tag wegräumen
+        try:
+            if os.path.getmtime(os.path.join(WEB_UPLOADS, n)) < time.time() - 86400:
+                os.remove(os.path.join(WEB_UPLOADS, n))
+        except OSError:
+            pass
     part = os.path.join(WEB_UPLOADS, uid_ + ".part")
     cur = os.path.getsize(part) if os.path.exists(part) else 0
     if offset != cur:
@@ -183,18 +211,22 @@ def api_web_deploy(req):
                     os.rename(prev, base)
                     raise
             else:
-                shutil.copytree(root_, dest, dirs_exist_ok=True)
+                web_merge(root_, dest)
             msg = "ZIP ausgepackt"
         else:
             if not WEB_NAME_RE.match(name) or name.startswith("."):
                 raise ApiError("Dieser Dateiname ist nicht erlaubt (keine Schrägstriche, kein Punkt am Anfang).")
             web_ext_ok(name)
+            if os.path.isdir(os.path.join(dest, name)):
+                raise ApiError("Es gibt schon einen Ordner mit diesem Namen.")
             shutil.copyfile(up, os.path.join(dest, name))
             msg = "Datei gespeichert"
         size, cnt = web_dirsize(base)
         if size > WEB_SITE_MAX:
             raise ApiError("Die Webseite wäre größer als 2 GB.")
         web_fix_perms(s["id"])
+    except (OSError, shutil.Error):
+        raise ApiError("Das Einspielen hat nicht geklappt: Eine Datei und ein Ordner haben denselben Namen, ein Name ist zu lang oder der Platz reicht nicht.")
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)

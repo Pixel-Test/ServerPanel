@@ -145,7 +145,7 @@ function cloudEmergencyPane(pane, onStarted) {
 
 function cloudTab() {
   const el = h('div', { class: 'stack' });
-  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
+  let cs = null, key = '', more = false, F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
   const progBox = h('div');
 
   async function refresh() {
@@ -229,7 +229,7 @@ function cloudTab() {
       h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Geschwindigkeit und Zeitplan'),
         h('div', { class: 'grid' }, num('bw_day', 'Höchstens hochladen (Mbit/s)', 'Wähle etwa die Hälfte deiner Upload-Geschwindigkeit, damit nichts ruckelt.', 0.5)),
         h('div', { class: 'sp' }),
-        h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, 'Mehr Einstellungen'), h('div', { class: 'sp' }),
+        h('details', { open: more, ontoggle: e => { more = e.target.open; } }, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, 'Mehr Einstellungen'), h('div', { class: 'sp' }),
           h('div', { class: 'grid' }, num('bw_night', 'Nachts schneller (Mbit/s, 0 = wie tagsüber)', '', 0.5),
             h('label', { class: 'field s4' }, h('span', null, 'Nacht von'), h('input', { type: 'time', value: edit.night_from, onchange: e => { edit.night_from = e.target.value; mark(); } })),
             h('label', { class: 'field s4' }, h('span', null, 'Nacht bis'), h('input', { type: 'time', value: edit.night_to, onchange: e => { edit.night_to = e.target.value; mark(); } })),
@@ -249,8 +249,9 @@ function cloudTab() {
     const go = h('button', { class: 'btn blue', onclick: start }, 'Jetzt wiederherstellen');
     const d = dialog('Dateien aus der Cloud holen', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Schließen'), go]);
     async function load(p) {
+      const my = R.seq = (R.seq || 0) + 1;                 // nur die neueste Antwort zählt
       R.loading = true; drawD();
-      try { const r = await api('/api/cloud/browse?snapshot=' + R.snap + '&path=' + encodeURIComponent(p)); R.path = r.path; R.entries = r.entries; } catch (e) { fail(e); R.entries = []; }
+      try { const r = await api('/api/cloud/browse?snapshot=' + R.snap + '&path=' + encodeURIComponent(p)); if (my !== R.seq) return; R.path = r.path; R.entries = r.entries; } catch (e) { if (my !== R.seq) return; fail(e); R.entries = []; }
       R.loading = false; drawD();
     }
     function drawD() {
@@ -259,7 +260,7 @@ function cloudTab() {
       let acc = ''; R.path.split('/').filter(Boolean).forEach(pp => { acc += (acc ? '/' : '') + pp; const a = acc; crumbs.append(h('span', null, '/'), h('button', { onclick: () => load(a) }, pp)); });
       const list = h('div', { style: 'max-height:260px;overflow:auto' }, ...(R.loading ? [h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lade aus der Cloud …')] : R.entries.length ? R.entries.map(e => {
         const full = (R.path ? R.path + '/' : '') + e.name;
-        return h('div', { class: 'li' }, icon(e.dir ? 'folder' : 'file'), e.dir ? h('button', { class: 'btn lnk grow', style: 'text-align:left;justify-content:flex-start', onclick: () => load(full) }, e.name) : h('span', { class: 'grow nm' }, e.name),
+        return h('div', { class: 'li' }, icon(e.dir ? 'folder' : 'file'), e.dir ? h('button', { class: 'btn lnk grow', style: 'text-align:left;justify-content:flex-start', onclick: () => load(full) }, e.name) : h('span', { class: 'grow nm' }, e.name.replace(/\.rclonelink$/, ' (Verknüpfung)')),
           e.dir ? null : h('span', { class: 'hint hide-s' }, fmtB(e.size)), h('button', { class: 'btn sm ' + (R.sel === full ? 'blue' : 'grey'), onclick: () => { R.sel = full; drawD(); } }, R.sel === full ? 'Ausgewählt' : 'Auswählen'));
       }) : [h('div', { class: 'empty' }, 'Hier ist nichts.')]));
       const sel = h('select', { 'aria-label': 'Stand', onchange: e => { R.snap = e.target.value; R.sel = ''; load(''); } }, h('option', { value: 'current', selected: R.snap === 'current' }, 'Aktueller Stand (zuletzt hochgeladen)'),
@@ -299,5 +300,5 @@ function cloudTab() {
     drawProg();
   }
   draw();
-  return { el, update };
+  return { el, update, dirty: () => !!(edit && cs && cs.connected && JSON.stringify(edit) !== JSON.stringify(cs.config)) };
 }

@@ -12,7 +12,7 @@ Deinstallieren:                   sudo python3 serverpanel.py uninstall
 Anmelden kannst du dich mit deinem normalen Linux-Benutzer.
 Nur Python 3 nötig. Kleine Hilfsprogramme (zum Beispiel für die Festplatten-Gesundheit) richtet das Panel bei Bedarf selbst ein.
 """
-import atexit, base64, collections, ctypes, ctypes.util, errno, fnmatch, glob, grp, hashlib, hmac, json
+import atexit, base64, collections, ctypes, ctypes.util, errno, fnmatch, glob, grp, hashlib, heapq, hmac, json
 import ipaddress, os, pwd, re, secrets, shlex, shutil, signal, socket, stat, statistics, subprocess, sys, tempfile, threading, time, types, zipfile, zlib
 from datetime import datetime, timezone as _tz
 from http.cookies import SimpleCookie
@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 VERSION = "1.2"
-RELEASE = 2026110203                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
+RELEASE = 2026110207                                       # laufende Nummer jeder Lieferung (wird bei jeder neuen Version um 1 erhöht): so erkennt das Selbst-Update, welche Datei die neuere ist
 try:                                                      # Versionscode = Anfang der SHA-256 dieser Datei (ändert sich bei jeder Änderung von selbst, passt zu `sha256sum serverpanel.py`)
     with open(os.path.abspath(__file__), "rb") as _f:
         BUILD = hashlib.sha256(_f.read()).hexdigest()[:8]
@@ -70,13 +70,58 @@ backup_log = collections.deque(maxlen=400)     # Backup-Protokoll
 _log_lock = threading.Lock()
 
 
+LOG_MAX_BYTES = 2_000_000                      # danach wird panel.log zu panel.log.1 (genau eine alte Datei bleibt)
+LOG_LINE_RE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)  ([^:]{1,64}): (.*)$")
+
+
 def _write(line):
     try:
         os.makedirs(DATA, exist_ok=True)
-        with open(LOG_FILE, "a") as f:
+        try:
+            if os.path.getsize(LOG_FILE) >= LOG_MAX_BYTES:
+                os.replace(LOG_FILE, LOG_FILE + ".1")
+        except FileNotFoundError:
+            pass
+        with open(os.open(LOG_FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:     # nur root darf mitlesen (Namen, IP-Adressen)
             f.write(line + "\n")
     except OSError:
         pass
+
+
+def _log_file_lines():                                                          # alte und aktuelle Datei, älteste Zeile zuerst
+    for path in (LOG_FILE + ".1", LOG_FILE):
+        try:
+            with open(path, errors="replace") as f:
+                for line in f:
+                    yield line.rstrip("\n")
+        except OSError:
+            pass
+
+
+def load_log():                                                                 # beim Start: den Verlauf von vorher wieder anzeigen
+    try:
+        os.chmod(LOG_FILE, 0o600)                                               # ältere Versionen haben die Datei für alle lesbar angelegt
+    except OSError:
+        pass
+    old_panel, old_backup = collections.deque(maxlen=panel_log.maxlen), collections.deque(maxlen=backup_log.maxlen)
+    for line in _log_file_lines():
+        if line.startswith("[backup] "):
+            old_backup.append(line[9:])
+        elif LOG_LINE_RE.match(line):
+            old_panel.append(line)
+    with _log_lock:
+        for log, old in ((panel_log, old_panel), (backup_log, old_backup)):
+            new = list(log)
+            log.clear()
+            log.extend([*old, *(x for x in new if x not in old)])
+
+
+def api_verlauf(req):                                                           # Aktivitäten für die Seite Server, neueste zuerst
+    with _log_lock:
+        found = collections.deque((m.groups() for m in map(LOG_LINE_RE.match, _log_file_lines()) if m), maxlen=2000)
+        if not found:
+            found = [m.groups() for m in map(LOG_LINE_RE.match, panel_log) if m]
+    return {"entries": [list(e) for e in reversed(found)]}
 
 
 def audit(user, text):
@@ -178,6 +223,7 @@ EN = {
     "(Risiko: mittel) – {}": "(Risk: medium) – {}",
     "(Testlauf)": "(test run)",
     "(Token fehlt)": "(token missing)",
+    "(Verknüpfung)": "(link)",
     "(Version": "(version",
     "(Zähler)": "(counter)",
     "(aktuell ca.": "(currently about",
@@ -325,6 +371,8 @@ EN = {
     "ACHTUNG: Auf dieser Platte sind schon Daten (": "ATTENTION: There is already data on this disk (",
     "ACHTUNG: Auf dieser Platte sind schon Daten ({}).": "WARNING: There is already data on this disk ({}).",
     "ACHTUNG: Es gibt keinen Benutzer mit Passwort und sudo-Rechten.": "WARNING: There is no user with a password and sudo rights.",
+    "Aktualisieren: den ganzen Ordner deiner Webseite oder eine ZIP-Datei wählen, oder beides einfach hier hineinziehen. Unterordner bleiben erhalten, die bisherige Version bleibt als Sicherung.": "Update: choose the whole folder of your website or a ZIP file, or simply drag either one here. Subfolders are kept, and the previous version is kept as a backup.",
+    "Als Webseite übernehmen": "Use as website",
     "AN": "ON",
     "AN, Modus": "ON, mode",
     "AN, Modus {}": "ON, mode {}",
@@ -389,6 +437,7 @@ EN = {
     "Aktuelles Symbol": "Current icon",
     "Albanien": "Albania",
     "Algerien": "Algeria",
+    "Alle Bereiche": "All areas",
     "Alle": "All",
     "Alle 10 Sekunden ein kleines Paket an 1.1.1.1 und 8.8.8.8, damit du auf der Startseite siehst, wie gut die Verbindung ist.": "Every 10 seconds a small packet to 1.1.1.1 and 8.8.8.8, so that you see on the home page how good the connection is.",
     "Alle Befehle": "All commands",
@@ -401,6 +450,8 @@ EN = {
     "Alle Dienst-Störungen quittiert": "All service faults acknowledged",
     "Alle Einstellungen, der Telegram-Zugang, der Backup-Plan, das Gelernte und alles andere aus der Sicherung ersetzen die jetzigen. Danach startet das ServerPanel neu, und du musst dich neu anmelden.": "All settings, the Telegram access, the backup plan, the learned values and everything else from the backup replace the current ones. Afterwards the ServerPanel restarts, and you must log in again.",
     "Alle Gruppen zeigen oder verbergen": "Show or hide all groups",
+    "Alle Platten (": "All disks (",
+    "Alle Platten ({})": "All disks ({})",
     "Alle Platten in der fstab gibt es.": "All disks in the fstab exist.",
     "Alle Programme werden beendet und der Server startet neu.": "All programs are stopped and the server restarts.",
     "Alle Seiten": "All pages",
@@ -496,6 +547,7 @@ EN = {
     "Anmeldung läuft ab? Ablaufzeit einstellen": "Sign-in expires? Set the expiry time",
     "Anmeldung läuft.": "Login in progress.",
     "Anmeldung von {} ({}) beendet": "Login of {} ({}) ended",
+    "Anmeldungen": "Logins",
     "Anordnung der Startseite": "Home page layout",
     "Anschluss": "Header",
     "Anschluss {}": "Header {}",
@@ -511,6 +563,7 @@ EN = {
     "Arbeitsspeicher": "Memory",
     "Arbeitsspeicher (MB)": "Memory (MB)",
     "Arbeitsspeicher: {} %": "Memory: {} %",
+    "Arbeitsspeicher: {} von {} belegt ({} %)": "Memory: {} of {} used ({} %)",
     "Argentinien": "Argentina",
     "Armenien": "Armenia",
     "Art": "Type",
@@ -608,6 +661,8 @@ EN = {
     "Austausch läuft:": "Replacement running:",
     "Austauschen": "Replace",
     "Australien": "Australia",
+    "Auswahl hochladen": "Upload selection",
+    "Auswahl hochladen?": "Upload selection?",
     "Auswählen": "Select",
     "Auth-Key und Adresse unten einfügen. Im Router ist nichts nötig.": "Paste the auth key and address below. Nothing is needed in the router.",
     "Authtoken hier einfügen": "Paste authtoken here",
@@ -736,6 +791,7 @@ EN = {
     "Benutzername: nur Kleinbuchstaben, Ziffern, _ und -, höchstens 32 Zeichen, beginnt mit Buchstabe.": "User name: lowercase letters, digits, _ and - only, at most 32 characters, must start with a letter.",
     "Benutzt du einen Tunnel, brauchst du das nicht: Die Verschlüsselung macht dann der Tunnel.": "If you use a tunnel you do not need this: the tunnel does the encryption then.",
     "Beobachten": "Watch",
+    "Bereich": "Area",
     "Beschreibung": "Description",
     "Beschreibung (MOTD)": "Description (MOTD)",
     "Beschreibung (erscheint in /hilfe)": "Description (appears in /hilfe)",
@@ -762,6 +818,7 @@ EN = {
     "Bis jetzt hat niemand die Platte angefasst.": "So far nobody has touched the disk.",
     "Bitte 1 bis 5 Namen oder Adressen eintragen.": "Please enter 1 to 5 names or addresses.",
     "Bitte Adresse und Token eingeben.": "Please enter address and token.",
+    "Bitte auch einen Benutzernamen eingeben. Zum Ausschalten gibt es den Knopf „Passwortschutz ausschalten“.": "Please enter a user name as well. To switch protection off, use the button “Switch off password protection”.",
     "Bitte Ordner oder ZIP wählen.": "Please choose a folder or ZIP.",
     "Bitte Ports so angeben: 22 oder 80,443 oder 25565-25570 (höchstens 20 Angaben).": "Please enter ports like this: 22 or 80,443 or 25565-25570 (at most 20 entries).",
     "Bitte Ports so angeben: 22 oder 80,443 oder 25565-25570.": "Please enter ports like this: 22 or 80,443 or 25565-25570.",
@@ -843,6 +900,12 @@ EN = {
     "Cloudflare-Konto": "Cloudflare account",
     "Cloudflare-Programm (cloudflared)": "Cloudflare program (cloudflared)",
     "Cron (Zeitplan)": "Cron (schedule)",
+    "Darin liegt eine Startseite. „Als Webseite übernehmen“ ersetzt die jetzige Seite, die bisherige Version bleibt als Sicherung.": "It contains a start page. “Use as website” replaces the current site, and the previous version is kept as a backup.",
+    "Das Einspielen hat nicht geklappt: Eine Datei und ein Ordner haben denselben Namen, ein Name ist zu lang oder der Platz reicht nicht.": "Deploying failed: a file and a folder have the same name, a name is too long or there is not enough space.",
+    "Dazulegen": "Add to files",
+    "Die Datei lässt sich nicht speichern (Name zu lang, Ordner mit gleichem Namen oder kein Platz).": "The file cannot be saved (name too long, folder with the same name or no space).",
+    "Diese Datei gibt es schon. Nimm einen anderen Namen oder bearbeite die vorhandene.": "This file already exists. Use another name or edit the existing one.",
+    "Diese Datei ist nicht als UTF-8 gespeichert. Beim Bearbeiten hier gingen Umlaute verloren. Lade sie herunter, ändere sie und lade sie wieder hoch.": "This file is not saved as UTF-8. Editing it here would lose special characters. Download it, change it and upload it again.",
     "DNS-Server": "DNS servers",
     "DNS-Server (mit Komma)": "DNS servers (comma-separated)",
     "Dafür brauchst du Administrator-Rechte.": "You need administrator rights for that.",
@@ -1075,6 +1138,7 @@ EN = {
     "Das wird kopiert: alles auf deiner System-Platte.": "This is copied: everything on your system disk.",
     "Datei ersetzen": "Replace file",
     "Datei ersetzen?": "Replace file?",
+    "Datei ·": "file ·",
     "Datei gespeichert": "File saved",
     "Datei löschen?": "Delete file?",
     "Datei oder Plugin suchen …": "Search file or plugin …",
@@ -1424,9 +1488,24 @@ EN = {
     "Die Datei lässt sich nicht lesen.": "The file cannot be read.",
     "Die Datei läuft danach mit Administrator-Rechten auf deinem Server.": "The file then runs with administrator rights on your server.",
     "Du entscheidest selbst, ob du sie installierst, und trägst die Verantwortung dafür.": "You decide yourself whether to install it and you are responsible for it.",
+    "Du hast die Datei „": "You changed the file “",
+    "Du hast die Datei „{}“ geändert und noch nicht gespeichert.": "You changed the file “{}” and have not saved it yet.",
     "Du hast Änderungen, die noch nicht gespeichert sind.": "You have changes that are not saved yet.",
+    "Ein Ordner behält seine Unterordner. Am Handy lassen sich meist keine Ordner wählen, nimm dort ein ZIP.": "A folder keeps its subfolders. Phones usually cannot pick folders, use a ZIP there.",
     "Einmal neu anmelden („Mit NetBird-Konto anmelden“). Danach gilt die neue Einstellung.": "Sign in once more (“Sign in with NetBird account”). The new setting applies afterwards.",
+    "Es gibt schon einen Ordner mit diesem Namen.": "A folder with this name already exists.",
+    "Es werden nur 500 Einträge angezeigt,": "Only 500 entries are shown,",
+    "Es werden nur 500 Einträge angezeigt, {} weitere sind nicht aufgelistet.": "Only 500 entries are shown, {} more are not listed.",
+    "Es wurde nichts gesichert:": "Nothing was backed up:",
+    "Fertig: {} Dateien hochgeladen.": "Done: {} files uploaded.",
+    "Festplatten und NAS": "Drives and NAS",
+    "Festplatten: {}": "Disks: {}",
     "Für alle Geräte:": "For all devices:",
+    "Ganzer Ordner": "Whole folder",
+    "Gestern": "Yesterday",
+    "Heute": "Today",
+    "Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ wählen oder hier hineinziehen, Unterordner bleiben erhalten (am Handy geht das meist nicht, nimm dort ein ZIP). Jede Datei oder jeden Ordner (als ZIP) kannst du herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.": "Finished pages belong here: HTML, CSS, JavaScript, images. PHP and other programs are not run and are rejected. Hidden files (such as .git or .env) are removed when uploading ZIPs and folders. You can choose whole folders with “Upload folder” or drag them here, subfolders are kept (phones usually cannot do this, use a ZIP there). Every file or folder (as ZIP) can be downloaded. Use “Update website” in the overview to deploy a whole new version.",
+    "Im Verlauf suchen": "Search the log",
     "In der NetBird-Verwaltung unter „Peers“ den Server öffnen und „Session Expiration“ ausschalten. Dann läuft nur dieser Server nie ab.": "In the NetBird dashboard open the server under “Peers” and turn off “Session Expiration”. Then only this server never expires.",
     "In der NetBird-Verwaltung „Settings“ → „Authentication“ öffnen. Bei „Peer Session Expiration“ die Zeit ändern oder den Schalter ausschalten.": "In the NetBird dashboard open “Settings” → “Authentication”. Under “Peer Session Expiration” change the time or turn the switch off.",
     "Installiere nur Versionen aus einer Quelle, der du vertraust.": "Only install versions from a source you trust.",
@@ -2681,6 +2760,7 @@ EN = {
     "Marokko": "Morocco",
     "Mauretanien": "Mauritania",
     "Mega leise": "Mega quiet",
+    "Mehr anzeigen": "Show more",
     "Mehr": "More",
     "Mehr Platten gehen bei dieser Art nicht.": "More disks are not possible with this type.",
     "Mehr Seiten": "More pages",
@@ -2784,6 +2864,7 @@ EN = {
     "NAS: Platte {} wird hinzugefügt …": "NAS: disk {} is being added …",
     "NAS: Platte {} wird vorbereitet …": "NAS: disk {} is being prepared …",
     "NAS: eine Platte fehlt oder ist defekt": "NAS: a disk is missing or broken",
+    "Nur als Unterordner": "As subfolder only",
     "NVMe-SSD(s)": "NVMe SSD(s)",
     "Nach 1 Stunde": "After 1 hour",
     "Nach 10 Minuten": "After 10 minutes",
@@ -2840,13 +2921,29 @@ EN = {
     "NetBird-App aus dem Store, mit demselben Konto anmelden und einschalten.": "NetBird app from the store, log in with the same account and switch it on.",
     "NetBird-Programm": "NetBird program",
     "NetBird-Verwaltung öffnen": "Open NetBird dashboard",
+    "Nicht alles wurde gesichert:": "Not everything was backed up:",
+    "Nur Probleme": "Problems only",
     "Nur für diesen Server:": "Only for this server:",
+    "Ordner „{}“": "Folder “{}”",
+    "Ordner „{}“ hochladen": "Upload folder “{}”",
     "Statt der Adresse geht auch der Name MEINSERVER.netbird.cloud, zum Beispiel http://MEINSERVER.netbird.cloud:{}. Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.": "Instead of the address you can also use the name MEINSERVER.netbird.cloud, for example http://MEINSERVER.netbird.cloud:{}. The name only works when NetBird is connected on the device.",
     "Statt der Adresse geht auch der Name MEINSERVER.netbird.cloud, zum Beispiel http://{}:{}. Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.": "Instead of the address you can also use the name MEINSERVER.netbird.cloud, for example http://{}:{}. The name only works when NetBird is connected on the device.",
     "Statt der Adresse geht auch der Name {}, zum Beispiel http://MEINSERVER.netbird.cloud:{}. Der Name funktioniert nur, wenn NetBird auf dem Gerät verbunden ist.": "Instead of the address you can also use the name {}, for example http://MEINSERVER.netbird.cloud:{}. The name only works when NetBird is connected on the device.",
     "Steht in der NetBird-Verwaltung „Login required“, ist die Anmeldung dieses Servers abgelaufen. Das regelt dein NetBird-Konto, nicht das Panel. Standard sind 24 Stunden. Du kannst die Zeit verlängern (1 Stunde bis 180 Tage) oder das Ablaufen ganz ausschalten.": "If the NetBird dashboard shows “Login required”, this server's sign-in has expired. This is controlled by your NetBird account, not by the panel. The default is 24 hours. You can extend the time (1 hour to 180 days) or turn expiry off completely.",
+    "Was möchtest du hochladen?": "What do you want to upload?",
+    "weitere sind nicht aufgelistet.": "more are not listed.",
     "Womit das Netzwerk auf diesem Server eingerichtet wird, ist nicht erkennbar.": "It cannot be detected how the network is set up on this server.",
     "verbunden, ohne IPv4-Adresse": "connected, no IPv4 address",
+    "Ziel: „{}“. Gleiche Dateinamen werden überschrieben.{}": "Target: “{}”. Files with the same name are overwritten.{}",
+    "ZIP oder Datei": "ZIP or file",
+    "{} Datei · {}": "{} file · {}",
+    "{} Dateien ({}).": "{} files ({}).",
+    "{}: Ordner gibt es nicht (übersprungen)": "{}: folder does not exist (skipped)",
+    "Suchen, z. B. Passwort": "Search, e.g. password",
+    "Womit das Netzwerk auf diesem Server eingerichtet wird, ist nicht erkennbar.": "It cannot be detected how the network is set up on this server.",
+    "heiß": "hot",
+    "verbunden, ohne IPv4-Adresse": "connected, no IPv4 address",
+    "letzter Eintrag {}": "last entry {}",
     "Änderungen verwerfen?": "Discard changes?",
     "öffnen. Für die Konsole am Computer: ssh BENUTZER@100.x.x.x (Windows 10/11, Mac, Linux haben das eingebaut), am Handy eine SSH-App (zum Beispiel Termius) mit derselben Adresse und deinem Linux-Benutzer samt Passwort.": "open. For the console on a computer: ssh USER@100.x.x.x (built into Windows 10/11, Mac and Linux), on a phone an SSH app (for example Termius) with the same address and your Linux user with password.",
     "Geht SSH nicht?": "SSH not working?",
@@ -4815,6 +4912,7 @@ EN = {
     "– {} Datei(en) nicht lesbar": "– {} file(s) not readable",
     "“ entfernen?": "\" remove?",
     "“ ersetzen die jetzigen. Backup-Platte, NAS, Telegram-Zugang und Telegram-Befehle bleiben, wie sie sind.": "\" replace the current ones. Backup disk, NAS, Telegram access and Telegram commands stay as they are.",
+    "“ geändert und noch nicht gespeichert.": "” and have not saved it yet.",
     "“ hat noch keine Einstellungsdatei. Sie entsteht beim ersten Start des Servers.": "\" has no settings file yet. It is created when the server starts for the first time.",
     "“ hoch …": "\" up …",
     "“ hochgeladen (": "\" uploaded (",
@@ -5223,6 +5321,53 @@ EN = {
     "Der Entwickler nennt deine Minecraft-Version nicht als getestet.": "The developer does not list your Minecraft version as tested.",
     "Genannt:": "Listed:",
     "Entwickler-Build": "Developer build",
+    "Persönliche Ordner der Benutzer": "Personal folders of the users",
+    "Daten der Programme": "Program data",
+    "Ordner des Verwalters": "Administrator's folder",
+    "Vorübergehende Dateien": "Temporary files",
+    "Daten des ServerPanel": "ServerPanel data",
+    "Dieses Laufwerk kenne ich nicht.": "I don't know this drive.",
+    "Platz-Finder gestartet für {}": "Space finder started for {}",
+    "Platz-Finder gestartet für ": "Space finder started for ",
+    "Dieses Laufwerk wurde noch nicht durchsucht.": "This drive has not been scanned yet.",
+    "Es wird schon ein Laufwerk durchsucht. Bitte warte, bis das fertig ist.": "A drive is already being scanned. Please wait until it is done.",
+    "Diesen Ordner kenne ich nicht.": "I don't know this folder.",
+    "Details, Selbsttests und Schlaf": "Details, self-tests and sleep",
+    "Einstellungen und Werkzeuge: Prüfzeit, Klonen, Bewertung": "Settings and tools: check time, cloning, rating",
+    "So findest du, was Platz braucht": "How to find what takes up space",
+    "Drücke bei dem vollen Laufwerk auf „Was braucht Platz?“. Das kann bei großen Platten einige Minuten dauern. Eine schlafende Platte wacht dabei auf.": "Press \"What takes up space?\" on the full drive. This can take a few minutes on large disks. A sleeping disk wakes up for it.",
+    "Die größten Ordner stehen oben. Tippe einen Ordner an, um hineinzuschauen.": "The largest folders are at the top. Tap a folder to look inside.",
+    "Das ServerPanel löscht hier nichts. Lösche nur, was du kennst: eigene Dateien, alte Backups oder alte Spiele-Welten. Finger weg von Ordnern wie /usr, /boot, /etc oder /var/lib.": "ServerPanel deletes nothing here. Only delete what you know: your own files, old backups or old game worlds. Keep your hands off folders like /usr, /boot, /etc or /var/lib.",
+    "Was braucht Platz?": "What takes up space?",
+    "Fast voll. Räume bald auf, sonst können Programme und Backups abbrechen.": "Almost full. Clean up soon, or programs and backups may fail.",
+    "Wird langsam voll.": "Slowly filling up.",
+    "Ich durchsuche das Laufwerk: {} % ({} Dateien)": "Scanning the drive: {} % ({} files)",
+    "Ich durchsuche das Laufwerk:": "Scanning the drive:",
+    "Ergebnis ansehen": "View result",
+    "Neu durchsuchen": "Scan again",
+    "Keine Laufwerke gefunden.": "No drives found.",
+    "Das Durchsuchen hat nicht geklappt: {}": "Scanning failed: {}",
+    "Das Durchsuchen hat nicht geklappt:": "Scanning failed:",
+    "← Zurück": "← Back",
+    "Zuklappen": "Collapse",
+    "Hier liegt nichts Großes (alles unter 1 MB).": "Nothing large here (everything is under 1 MB).",
+    "Dazu viele kleine Dateien und Ordner: {}": "Plus many small files and folders: {}",
+    "Dazu viele kleine Dateien und Ordner:": "Plus many small files and folders:",
+    "{} sind belegt, aber keiner Datei zugeordnet (zum Beispiel Verwaltungsdaten des Dateisystems oder gelöschte Dateien, die ein Programm noch offen hält).": "{} are in use but belong to no file (for example file system data, or deleted files that a program still keeps open).",
+    "sind belegt, aber keiner Datei zugeordnet (zum Beispiel Verwaltungsdaten des Dateisystems oder gelöschte Dateien, die ein Programm noch offen hält).": "are in use but belong to no file (for example file system data, or deleted files that a program still keeps open).",
+    "{} Einträge konnten nicht gelesen werden.": "{} entries could not be read.",
+    "Einträge konnten nicht gelesen werden.": "entries could not be read.",
+    "Die größten Dateien": "The largest files",
+    "{} % voll": "{} % full",
+    "Stand {}": "As of {}",
+    "Speicherplatz": "Storage space",
+    "Platz-Finder gestartet für": "Space finder started for",
+    "Installierte Programme": "Installed programs",
+    "Heruntergeladene Installations-Pakete": "Downloaded installation packages",
+    "Zwischenspeicher": "Cache",
+    "Protokolle": "Logs",
+    "Docker (Programme in Containern)": "Docker (programs in containers)",
+    "Backup-Ziel": "Backup destination",
 }
 # Datei: py/sprache.py
 # Sprache des ServerPanels (Deutsch / Englisch): Deutsch ist die Quellsprache im Programm, Englisch kommt aus der Tabelle EN
@@ -8422,7 +8567,7 @@ def settings_import(d, user):
                 pass                                                         # ohne updatedb (Dateisuche) gibt es hier nichts zu tun
         step("Backup-Zeitplan und Ordner", f)
     if "layout" in d:
-        step("Anordnung der Startseite", lambda: api_layout_save(req({k: as_dict(d["layout"]).get(k) for k in ("order", "hidden", "sizes")})))
+        step("Anordnung der Startseite", lambda: api_layout_save(req(layout_upgrade({"order": as_dict(d["layout"]).get("order") or [], "hidden": as_dict(d["layout"]).get("hidden") or [], "sizes": as_dict(d["layout"]).get("sizes") or {}}))))
     if "health" in d:
         step("Zeit der Festplatten-Prüfung", lambda: api_disks_schedule(req({"time": as_dict(d["health"]).get("time", "")})))
     if "watches" in d:
@@ -14100,7 +14245,7 @@ def do_backup(trigger, locked=False):
     job.update(kind="backup", running=True, msg="Backup läuft …", files=0, total=0, started=time.time())
     t0 = time.time()
     try:
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)   # Backup soll den Server nicht ausbremsen
+        os.setpriority(os.PRIO_PROCESS, 0, 10)   # Backup soll den Server nicht ausbremsen
     except (OSError, AttributeError):
         pass
     try:
@@ -14135,7 +14280,7 @@ def do_backup(trigger, locked=False):
         warn = f" – {len(ctx.errors)} Datei(en) nicht lesbar" if ctx.errors else ""
         msg = f"Backup {name} fertig{warn}"
         blog(msg)
-        last["backup"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "warnings": ctx.errors[:10]}
+        last["backup"] = {"ok": True, "msg": msg, "time": f"{datetime.now():%d.%m.%Y %H:%M}", "warnings": ([f"{s}: Ordner gibt es nicht (übersprungen)" for s in wanted if s not in sources and not full] + ctx.errors)[:10]}
         notify("backup_ok", f"✅ {msg}. {ctx.files} Dateien, {ctx.copied} neu.")
     except Exception as e:
         blog(f"FEHLER: {e}")
@@ -14638,6 +14783,13 @@ def rclone_version():
     return m.group(1) if rc == 0 and m else ""
 
 
+def cloud_forget():
+    """Ergebnisse gehören zu einer bestimmten Cloud: nach Trennen oder neu Verbinden nicht weiter anzeigen."""
+    cloud_last["upload"] = {"ok": None, "msg": "", "time": ""}
+    cloud_last["restore"] = {"ok": None, "msg": "", "time": "", "dest": ""}
+    CLOUD["last_upload"] = {}
+
+
 def cloud_connected():
     return bool(CLOUD.get("type")) and os.path.isfile(CLOUD_CONF)
 
@@ -14852,7 +15004,7 @@ def api_cloud_connect(req):
             raise ApiError("Bitte einen Cloud-Dienst wählen.")
         path = cloud_path(b.get("path") or "serverpanel-backup")
         enc = bool(b.get("encrypt", True))
-        if not enc and not b.get("confirm_plain"):
+        if not enc and not b.get("confirm_plain") and not b.get("restore_only"):          # beim Zurückholen wird nichts hochgeladen
             raise ApiError("Bitte bestätige, dass die Dateien unverschlüsselt in die Cloud gehen.")
         only = bool(b.get("restore_only"))                                    # Notfall: nur mit einem schon vorhandenen Backup verbinden
         key, shown = "", ""
@@ -14877,6 +15029,7 @@ def api_cloud_connect(req):
                 pass
         with cloud_cfg_lock:
             CLOUD.update(type=t, label=label, path=path, encrypt=enc)
+            cloud_forget()
             n = datetime.now()                                       # gerade erst verbunden: nicht sofort losladen, erst zur eingestellten Uhrzeit (oder auf Knopfdruck)
             CLOUD["last_auto_date"] = n.strftime("%Y-%m-%d") if n.strftime("%H:%M") >= CLOUD["schedule_time"] else ""
             if only:                                                 # nach einem Notfall nicht sofort das (noch leere) neue System über das Backup laden: erst später von Hand einschalten
@@ -14899,6 +15052,7 @@ def api_cloud_disconnect(req):
         except OSError:
             pass
     cloud_load()
+    cloud_forget()
     audit(req.user, "Cloud-Backup getrennt (die Dateien in der Cloud bleiben)")
     return {"ok": True}
 
@@ -15069,7 +15223,7 @@ def cloud_upload_manifest(srcs, ex):
     os.close(fd)
     try:
         try:
-            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+            os.setpriority(os.PRIO_PROCESS, 0, 19)
         except (OSError, AttributeError):
             pass
         n = cloud_manifest(srcs, ex, tmp)
@@ -15182,6 +15336,9 @@ def do_cloud_upload(trigger, locked=False):
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         done_b = done_f = 0
         errors, skipped = [], []
+        if not full:
+            skipped += [f"{s}: Ordner gibt es nicht (übersprungen)" for s in cfg.get("sources", []) if not os.path.lexists(s)]
+        absent = len(skipped)
         cur = {"b": 0, "tb": 0, "f": 0, "tf": 0}
 
         def on_stats(s):
@@ -15219,8 +15376,10 @@ def do_cloud_upload(trigger, locked=False):
             done_f += cur["f"]
             if rc != 0:
                 errors.append(f"{s}: " + (errs[-1] if errs else f"Fehler {rc}"))
-        if errors and len(errors) >= len(srcs) - len(skipped):
+        if errors and len(errors) >= len(srcs) - (len(skipped) - absent):
             raise RuntimeError(errors[0])
+        if len(skipped) - absent >= len(srcs):
+            raise RuntimeError("Es wurde nichts gesichert: " + skipped[absent])
         if not cloud_proc["cancel"]:
             try:
                 cloud_job["src"] = "Besitzer und Rechte"
@@ -15300,10 +15459,16 @@ def cloud_scheduler():
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
             if on and cloud_connected() and lastd != today and now.strftime("%H:%M") >= at:
-                with cloud_cfg_lock:
-                    CLOUD["last_auto_date"] = today
-                    cloud_save()
-                do_cloud_upload("automatisch")
+                if not cloud_lock.acquire(blocking=False):             # gerade belegt: später noch einmal versuchen
+                    continue
+                try:
+                    with cloud_cfg_lock:
+                        CLOUD["last_auto_date"] = today
+                        cloud_save()
+                except Exception:
+                    cloud_lock.release()
+                    raise
+                do_cloud_upload("automatisch", locked=True)
         except Exception as e:
             blog(f"Cloud-Zeitplan-Fehler: {e}")
 
@@ -15388,7 +15553,7 @@ def _do_cloud_restore(user, snap, sub, dest, is_dir):
     finally:
         cloud_job["running"] = False
         cloud_lock.release()
-        notify_restore()
+        notify_restore(cloud_last["restore"])
 
 
 def api_cloud_restore(req):
@@ -17379,7 +17544,8 @@ WEB_SITE_MAX = 2 * 1024 ** 3
 WEB_FW_ID = "5e8b1c74"
 WEB_LOCK = threading.RLock()
 WEB_HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
-WEB_NAME_RE = re.compile(r"^[A-Za-z0-9_+()äöüÄÖÜß\-][A-Za-z0-9._+() äöüÄÖÜß\-]{0,99}$")
+WEB_NAME_RE = re.compile(r"^(?!\.)[^\x00-\x1f\x7f/\\<>:\"|?*]{1,200}\Z")                # Namen für neue Dateien
+WEB_SEG_RE = re.compile(r"^(?!\.)[^\x00-\x1f\x7f/]{1,255}\Z")                          # vorhandene Dateien (auch aus ZIPs) müssen erreichbar bleiben
 WEB_BLOCK_EXT = (".php", ".php3", ".php4", ".php5", ".php7", ".php8", ".phtml", ".phps", ".cgi", ".asp", ".aspx", ".jsp")
 WEB_TEXT_EXT = (".html", ".htm", ".css", ".js", ".json", ".txt", ".xml", ".svg", ".md", ".webmanifest", ".csv")
 WEB_LOCAL_TLD = (".local", ".lan", ".home", ".internal", ".localdomain", ".fritz.box", ".intranet", ".private", ".test", ".example", ".invalid", ".localhost")
@@ -17493,11 +17659,13 @@ def web_site_clean(b, old, others):
             port = int(b.get("proxy_port"))
         except (TypeError, ValueError):
             raise ApiError("Bitte den Port des Programms angeben, zu dem weitergeleitet wird.")
-        if not 1 <= port <= 65535 or port in (PORT, 80, 443):
+        if not 1 <= port <= 65535 or port in (PORT, 80, 443, WT_PORT):
             raise ApiError("Dieser Port ist nicht erlaubt (nicht der des ServerPanels und nicht 80 oder 443).")
     auth = dict((old or {}).get("auth") or {})
     if b.get("auth_off") is True:
         auth = {}
+    elif not str(b.get("auth_user") or "").strip() and (str(b.get("auth_pass") or "") or ("auth_user" in b and auth.get("hash"))):
+        raise ApiError("Bitte auch einen Benutzernamen eingeben. Zum Ausschalten gibt es den Knopf „Passwortschutz ausschalten“.")
     elif str(b.get("auth_user") or "").strip():
         u = str(b["auth_user"]).strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,32}", u):
@@ -17921,6 +18089,7 @@ def api_web_site_delete(req):
         sites = dict(web_cfg()["sites"])
         sites.pop(s["id"], None)
         web_commit(sites)
+        wk_forget_site(s["id"])
         if s.get("quick"):
             wt_remove_unit(wt_qname(s["id"]))
         if s.get("https") and web_certbot():
@@ -18182,6 +18351,9 @@ def api_web_quick(req):
             wt_write_unit(wt_qname(s["id"]), wt_unit_text("ServerPanel Schnelltunnel " + s["id"], wt_exec_quick(s)))
             rc, out, err = run(["systemctl", "enable", "--now", wt_qname(s["id"]) + ".service"], timeout=60)
             if rc != 0:
+                wt_remove_unit(wt_qname(s["id"]))
+                sites[s["id"]] = dict(s, quick=False)
+                web_commit(sites)
                 raise ApiError("Der Tunnel lässt sich nicht starten: " + (err or out).strip()[-200:])
         else:
             wt_remove_unit(wt_qname(s["id"]))
@@ -18306,6 +18478,19 @@ def wk_site_cf(sid):
     manual = any((b.get("meta") or {}).get("manual") for b in cfk)
     other = any(sid in (b.get("hosts") or {}).values() for b in t.values() if b["prov"] != "cloudflare")
     return own or manual or (bool(cfk) and not other)
+
+
+def wk_live_hosts(rec, sites):
+    """Nur Adressen, die noch bei ihrer Webseite stehen (gelöschte oder entfernte zählen nicht)."""
+    return {h_: s_ for h_, s_ in (rec.get("hosts") or {}).items() if s_ in sites and h_ in sites[s_]["domains"]}
+
+
+def wk_forget_site(sid):
+    for kid, rec in wk_all().items():
+        hosts = rec.get("hosts") or {}
+        if sid in hosts.values():
+            rec["hosts"] = {h_: s_ for h_, s_ in hosts.items() if s_ != sid}
+            wk_put(kid, rec)
 
 
 def wk_hosts_of(sid):
@@ -18508,6 +18693,8 @@ def api_web_cf_connect(req):
         for o in sites.values():
             if o["id"] != s["id"] and host in o["domains"]:
                 raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        if host not in s["domains"] and len(s["domains"]) >= 5:         # vorher prüfen: sonst bleiben Tunnel und DNS-Eintrag bei Cloudflare liegen
+            raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
         zones, zone = wk_cf_zone(tok, host)
         if not zone:
             raise ApiError(f"Die Domain „{host}“ wurde in diesem Cloudflare-Konto nicht gefunden. Prüfe: Liegt die Domain bei Cloudflare, und darf der Token „Zone: Lesen“ für sie (Zonen-Ressource „Alle Zonen“ oder genau diese Domain)?" + (f" Gefundene Domains: {', '.join(str(z.get('name')) for z in zones[:5])}." if zones else " Der Token sieht gar keine Domains."))
@@ -18558,8 +18745,6 @@ def api_web_cf_connect(req):
                     pass
             raise
         if host not in s["domains"]:
-            if len(s["domains"]) >= 5:
-                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
             s["domains"] = s["domains"] + [host]
             s["https"] = False                                           # ein vorhandenes Zertifikat deckt die neue Adresse nicht ab
         sites[s["id"]] = s
@@ -18659,7 +18844,7 @@ def api_web_konto_add(req):
             if o["id"] != s["id"] and host in o["domains"]:
                 raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
         for r_ in wk_all().values():
-            if host in (r_.get("hosts") or {}) and (r_.get("hosts") or {})[host] != s["id"]:
+            if wk_live_hosts(r_, sites).get(host, s["id"]) != s["id"]:
                 raise ApiError(f"„{host}“ ist schon mit einem anderen Konto verbunden.")
         old_sites = dict(sites)
         if host not in s["domains"]:
@@ -18863,11 +19048,11 @@ def api_web_dns_connect(req):
         for o in sites.values():
             if o["id"] != s["id"] and host in o["domains"]:
                 raise ApiError(f"„{host}“ gehört schon zur Webseite „{o['name']}“.")
+        if host not in s["domains"] and len(s["domains"]) >= 5:         # vorher prüfen: sonst ist der Eintrag beim Anbieter schon geändert
+            raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
         ip = wk_ip()
         msg = wk_dns_set(kid, rec, host, ip)
         if host not in s["domains"]:
-            if len(s["domains"]) >= 5:
-                raise ApiError("Eine Webseite kann höchstens 5 Adressen haben.")
             s["domains"] = s["domains"] + [host]
             s["https"] = False
         sites[s["id"]] = s
@@ -18884,21 +19069,22 @@ def api_web_dns_connect(req):
 def wk_dns_run(kid, force=False):
     """Alle Adressen dieses Domain-Kontos abgleichen (nur wenn sich die öffentliche Adresse geändert hat, oder mit force)."""
     rec = wk_get(kid)
-    if not rec.get("hosts"):
+    hosts = wk_live_hosts(rec, web_cfg()["sites"])
+    if not hosts:
         return "Keine Adressen verbunden."
     ip = wk_ip()
     meta = dict(rec.get("meta") or {})
     if not force and meta.get("ip") == ip and not meta.get("err"):
         return "Unverändert (" + ip + ")."
     errs = []
-    for h_ in list(rec["hosts"]):
+    for h_ in hosts:
         try:
             wk_dns_set(kid, rec, h_, ip)
         except ApiError as e:
             errs.append(h_ + ": " + e.msg[:80])
     meta.update({"ip": ip if not errs else meta.get("ip", ""), "at": int(time.time()), "err": "; ".join(errs)[:300]})
-    rec["meta"] = meta
-    wk_put(kid, rec)
+    if kid in wk_all():                                                  # inzwischen entfernte Konten nicht wieder anlegen
+        wk_put(kid, dict(wk_get(kid), meta=meta))
     if errs:
         raise ApiError("; ".join(errs))
     return "Aktualisiert auf " + ip + "."
@@ -19172,7 +19358,7 @@ def web_rel(rel):
     if not rel:
         return ""
     parts = rel.split("/")
-    if len(parts) > 12 or any(p in ("", ".", "..") or not WEB_NAME_RE.match(p) for p in parts):
+    if len(parts) > 32 or any(not WEB_SEG_RE.match(p) for p in parts):
         raise ApiError("Dieser Pfad ist nicht erlaubt.")
     return "/".join(parts)
 
@@ -19199,7 +19385,7 @@ def web_scan(root):
     for d, dirs, files in os.walk(root, topdown=True):
         for x in list(dirs):
             full = os.path.join(d, x)
-            if x.startswith(".") or os.path.islink(full):
+            if x.startswith(".") or x == "__MACOSX" or os.path.islink(full):
                 shutil.rmtree(full, ignore_errors=True) if not os.path.islink(full) else os.remove(full)
                 dirs.remove(x)
         for f in files:
@@ -19208,6 +19394,17 @@ def web_scan(root):
                 os.remove(full)
                 continue
             web_ext_ok(f)
+
+
+def web_merge(src, dst):
+    """Inhalt von src in dst kopieren, gleiche Namen überschreiben (copytree mit dirs_exist_ok gibt es erst ab Python 3.8)."""
+    os.makedirs(dst, exist_ok=True)
+    for n in os.listdir(src):
+        a, b = os.path.join(src, n), os.path.join(dst, n)
+        if os.path.isdir(a):
+            web_merge(a, b)
+        else:
+            shutil.copy2(a, b)
 
 
 def web_find_root(tmp):
@@ -19237,7 +19434,7 @@ def api_web_files(req):
             continue
         ents.append({"name": n, "dir": stat.S_ISDIR(st.st_mode), "size": st.st_size, "mtime": int(st.st_mtime), "text": n.lower().endswith(WEB_TEXT_EXT)})
     ents.sort(key=lambda e: (not e["dir"], e["name"].lower()))
-    return {"path": "" if p == base else os.path.relpath(p, base), "entries": ents}
+    return {"path": "" if p == base else os.path.relpath(p, base), "entries": ents, "more": max(0, len(os.listdir(p)) - 500)}
 
 
 def api_web_file_get(req):
@@ -19248,7 +19445,11 @@ def api_web_file_get(req):
         raise ApiError("Diese Datei lässt sich hier nicht bearbeiten.")
     if os.path.getsize(p) > 512 * 1024:
         raise ApiError("Die Datei ist zu groß zum Bearbeiten (über 512 KB).")
-    return {"text": open(p, encoding="utf-8", errors="replace").read()}
+    try:
+        with open(p, encoding="utf-8") as f:
+            return {"text": f.read()}
+    except UnicodeDecodeError:
+        raise ApiError("Diese Datei ist nicht als UTF-8 gespeichert. Beim Bearbeiten hier gingen Umlaute verloren. Lade sie herunter, ändere sie und lade sie wieder hoch.")
 
 
 def api_web_file_put(req):
@@ -19260,9 +19461,16 @@ def api_web_file_put(req):
         raise ApiError("Der Text ist zu groß (über 512 KB).")
     if p == base or not p.lower().endswith(WEB_TEXT_EXT) or os.path.isdir(p):
         raise ApiError("Dateiname bitte mit .html, .css, .js, .txt … angeben.")
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(text)
+    if req.body.get("new") is True and os.path.exists(p):
+        raise ApiError("Diese Datei gibt es schon. Nimm einen anderen Namen oder bearbeite die vorhandene.")
+    if not os.path.exists(p) and not WEB_NAME_RE.match(os.path.basename(p)):
+        raise ApiError("Dieser Dateiname ist nicht erlaubt (keine Schrägstriche, kein Punkt am Anfang).")
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        raise ApiError("Die Datei lässt sich nicht speichern (Name zu lang, Ordner mit gleichem Namen oder kein Platz).")
     web_fix_perms(s["id"])
     audit(req.user, f"Webseiten: „{s['name']}“ Datei {os.path.relpath(p, base)} gespeichert")
     return {"ok": True}
@@ -19299,6 +19507,12 @@ def api_web_upload(req):
         raise ApiError("Das Stück ist zu groß.")
     os.makedirs(WEB_UPLOADS, exist_ok=True)
     os.chmod(WEB_UPLOADS, 0o700)
+    for n in os.listdir(WEB_UPLOADS):                                  # abgebrochene Uploads nach einem Tag wegräumen
+        try:
+            if os.path.getmtime(os.path.join(WEB_UPLOADS, n)) < time.time() - 86400:
+                os.remove(os.path.join(WEB_UPLOADS, n))
+        except OSError:
+            pass
     part = os.path.join(WEB_UPLOADS, uid_ + ".part")
     cur = os.path.getsize(part) if os.path.exists(part) else 0
     if offset != cur:
@@ -19347,18 +19561,22 @@ def api_web_deploy(req):
                     os.rename(prev, base)
                     raise
             else:
-                shutil.copytree(root_, dest, dirs_exist_ok=True)
+                web_merge(root_, dest)
             msg = "ZIP ausgepackt"
         else:
             if not WEB_NAME_RE.match(name) or name.startswith("."):
                 raise ApiError("Dieser Dateiname ist nicht erlaubt (keine Schrägstriche, kein Punkt am Anfang).")
             web_ext_ok(name)
+            if os.path.isdir(os.path.join(dest, name)):
+                raise ApiError("Es gibt schon einen Ordner mit diesem Namen.")
             shutil.copyfile(up, os.path.join(dest, name))
             msg = "Datei gespeichert"
         size, cnt = web_dirsize(base)
         if size > WEB_SITE_MAX:
             raise ApiError("Die Webseite wäre größer als 2 GB.")
         web_fix_perms(s["id"])
+    except (OSError, shutil.Error):
+        raise ApiError("Das Einspielen hat nicht geklappt: Eine Datei und ein Ordner haben denselben Namen, ein Name ist zu lang oder der Platz reicht nicht.")
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -21106,17 +21324,199 @@ def api_disks_install(req):
     return {"ok": True}
 
 
+
+# ======================= Platz-Finder: was macht die Platte voll? =======================
+# Nur lesen: es wird nie etwas gelöscht, verschoben oder geändert. Nur für Verwalter.
+# Die Oberfläche fragt Ordner über Nummern ab, nie über Pfade: so kommt von außen kein Pfad ins Dateisystem.
+
+PLATZ_MIN = 1024 * 1024                  # kleinere Ordner werden nicht einzeln gemerkt (spart Speicher)
+PLATZ_SHOW = 40                          # so viele Ordner bzw. Dateien je Ebene anzeigen
+platz_lock = threading.Lock()
+PLATZ = {"running": None, "done": {}}    # done: Einhängepunkt -> fertiger Durchlauf
+
+
+def platz_volumes():
+    return [d for d in disk_list() if not d["mount"].startswith("/boot")]
+
+
+def _platz_clean(name):
+    return name.encode("utf-8", "replace").decode()      # kaputte Zeichen in Dateinamen dürfen die Antwort nicht verhindern
+
+
+def platz_skip_mounts(root):
+    """Einhängepunkte unterhalb, die nicht mitgezählt werden: andere Platten und doppelt eingehängte Ordner.
+    btrfs-Unterbereiche derselben Platte (z. B. /home) gehören dazu."""
+    lines = [p for p in (l.split() for l in _read("/proc/mounts").splitlines()) if len(p) >= 3]
+    mounts = {p[1].replace("\\040", " "): (p[0], p[2]) for p in lines}
+    own = mounts.get(root, ("", ""))
+    return {mp for mp, (dev, fs) in mounts.items() if mp != root and not (fs == "btrfs" and dev == own[0])}
+
+
+def platz_scan(root, job):
+    """Geht den Ordnerbaum ab (ohne Verknüpfungen zu folgen) und merkt sich die großen Ordner und Dateien."""
+    skip, seen, nodes, big = platz_skip_mounts(root), set(), {}, []
+    counter = [0]
+
+    def open_dir(path, name):
+        frame = {"name": name, "path": path, "todo": [], "size": 0, "files": [], "kids": []}
+        try:
+            with os.scandir(path) as it:
+                for e in it:
+                    try:
+                        st_ = e.stat(follow_symlinks=False)
+                    except OSError:
+                        job["denied"] += 1
+                        continue
+                    if stat.S_ISDIR(st_.st_mode):
+                        if e.path not in skip:
+                            frame["todo"].append((e.path, e.name))
+                            frame["size"] += st_.st_blocks * 512
+                        continue
+                    if st_.st_nlink > 1:                          # harte Verknüpfungen nur einmal zählen
+                        key = (st_.st_dev, st_.st_ino)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    size = st_.st_blocks * 512                    # wirklich belegter Platz (nicht die Länge)
+                    frame["size"] += size
+                    job["files"] += 1
+                    job["bytes"] += size
+                    if size >= PLATZ_MIN:
+                        heapq.heappush(frame["files"], (size, e.name))
+                        if len(frame["files"]) > PLATZ_SHOW:
+                            heapq.heappop(frame["files"])
+                        heapq.heappush(big, (size, e.path))
+                        if len(big) > 20:
+                            heapq.heappop(big)
+        except OSError:
+            job["denied"] += 1
+        return frame
+
+    stack = [open_dir(root, root)]
+    while stack:
+        if job["cancel"]:
+            return None
+        top = stack[-1]
+        if top["todo"]:
+            stack.append(open_dir(*top["todo"].pop()))
+            continue
+        stack.pop()
+        counter[0] += 1
+        nid = counter[0]
+        if not stack or top["size"] >= PLATZ_MIN:
+            nodes[nid] = {"name": _platz_clean(top["name"]), "path": _platz_clean(top["path"]), "size": top["size"], "kids": top["kids"],
+                          "files": [(s, _platz_clean(n)) for s, n in sorted(top["files"], reverse=True)]}
+            if stack:
+                stack[-1]["kids"].append(nid)
+        if stack:
+            stack[-1]["size"] += top["size"]
+    return {"root": nid, "nodes": nodes, "big": [(s, _platz_clean(p)) for s, p in sorted(big, reverse=True)], "total": nodes[nid]["size"]}
+
+
+def platz_run(job):
+    try:
+        res = platz_scan(job["mount"], job)
+        if res:
+            with platz_lock:
+                PLATZ["done"][job["mount"]] = dict(res, when=int(time.time()), denied=job["denied"])
+    except Exception as e:                                                   # z. B. zu wenig Arbeitsspeicher
+        job["error"] = f"{type(e).__name__}: {e}"
+        audit("system", "Platz-Finder: " + job["error"])
+    finally:
+        job["running"] = False
+
+
+def platz_label(path):
+    """Verständliche Erklärung für bekannte Ordner, sonst ''."""
+    with cfg_lock:
+        tgt = CFG.get("target") or ""
+    known = {"/home": "Persönliche Ordner der Benutzer", "/var": "Daten der Programme", "/usr": "Installierte Programme", "/var/log": "Protokolle",
+             "/var/cache": "Zwischenspeicher", "/var/cache/apt": "Heruntergeladene Installations-Pakete", "/var/lib/docker": "Docker (Programme in Containern)",
+             "/root": "Ordner des Verwalters", "/tmp": "Vorübergehende Dateien", WEB_ROOT: "Webseiten", NAS_MP: "NAS-Speicher",
+             gm_cfg()["root"]: "Spiele-Server", DATA: "Daten des ServerPanel"}
+    if tgt:
+        known[tgt.rstrip("/")] = "Backup-Ziel"
+    return known.get(path, "")
+
+
+def api_space(req):
+    vols = platz_volumes()
+    job = PLATZ["running"]
+    state = None
+    if job:
+        used = next((v["used"] for v in vols if v["mount"] == job["mount"]), 0)
+        state = {"mount": job["mount"], "running": job["running"], "files": job["files"], "error": job["error"],
+                 "pct": min(99, int(job["bytes"] * 100 / used)) if used else 0}
+    with platz_lock:
+        have = {m: r["when"] for m, r in PLATZ["done"].items()}
+    return {"volumes": [dict(v, scanned=have.get(v["mount"])) for v in vols], "job": state, "now": int(time.time())}
+
+
+def api_space_scan(req):
+    if req.body.get("stop"):
+        job = PLATZ["running"]
+        if job:
+            job["cancel"] = True
+        return {"ok": True}
+    mount = str(req.body.get("mount") or "")
+    if mount not in [v["mount"] for v in platz_volumes()]:
+        raise ApiError("Dieses Laufwerk kenne ich nicht.")
+    with platz_lock:
+        cur = PLATZ["running"]
+        if cur and cur["running"]:
+            raise ApiError("Es wird schon ein Laufwerk durchsucht. Bitte warte, bis das fertig ist.")
+        job = PLATZ["running"] = {"mount": mount, "running": True, "cancel": False, "files": 0, "bytes": 0, "denied": 0, "error": ""}
+    threading.Thread(target=platz_run, args=(job,), daemon=True).start()
+    audit(req.user, "Platz-Finder gestartet für " + mount)
+    return {"ok": True}
+
+
+def api_space_tree(req):
+    mount = req.q1("mount")
+    with platz_lock:
+        res = PLATZ["done"].get(mount)
+    if not res:
+        raise ApiError("Dieses Laufwerk wurde noch nicht durchsucht.")
+    try:
+        nid = int(req.q1("id") or res["root"])
+        node = res["nodes"][nid]
+    except (ValueError, KeyError):
+        raise ApiError("Diesen Ordner kenne ich nicht.")
+    kids = sorted(((res["nodes"][k]["size"], k) for k in node["kids"]), reverse=True)[:PLATZ_SHOW]
+    dirs = [{"id": k, "name": res["nodes"][k]["name"], "size": s, "label": platz_label(res["nodes"][k]["path"])} for s, k in kids]
+    files = [{"name": n, "size": s} for s, n in node["files"]]
+    used = next((v["used"] for v in platz_volumes() if v["mount"] == mount), 0)
+    return {"id": nid, "path": node["path"], "size": node["size"], "dirs": dirs, "files": files,
+            "rest": max(0, node["size"] - sum(d["size"] for d in dirs) - sum(f["size"] for f in files)),
+            "big": [{"path": p, "size": s} for s, p in res["big"]] if nid == res["root"] else [],
+            "hidden": max(0, used - res["total"]) if nid == res["root"] else 0, "denied": res["denied"], "when": res["when"]}
 # Datei: py/startseite.py
 # Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
 
 # ---------------------------------------------------------------- Anordnung der Startseite
-LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "nas", "proc"]
+LAYOUT_IDS = ["watch", "disk", "perf", "pwr", "net", "temp", "nas", "proc"]
+LAYOUT_OLD = {"cpu": "perf", "ram": "perf", "hist": "perf", "health": "disk"}   # Karten bis Release 2026110203
 LAYOUT_SIZES = (4, 6, 8, 12)                                          # Breite in Zwölfteln: ein Drittel, halb, zwei Drittel, ganz
+
+
+def layout_upgrade(l):
+    """Macht aus einer Anordnung mit den alten Karten eine neue: Reihenfolge und Breiten beginnen beim neuen Standard,
+    ausgeblendet bleibt eine Karte, wenn alles ausgeblendet war, was jetzt in ihr steckt."""
+    order, hidden = l.get("order") or [], l.get("hidden") or []
+    if not any(x in LAYOUT_OLD for x in list(order) + list(hidden)):
+        return l
+    gone = []
+    for new in LAYOUT_IDS:
+        parts = [o for o, n in LAYOUT_OLD.items() if n == new] + ([new] if new == "disk" else [])
+        if all(x in hidden for x in (parts or [new])):
+            gone.append(new)
+    keep_nas = ["nas"] if "nas" in order else []                     # wer die NAS-Karte schon hatte, behält sie
+    return {"order": [x for x in LAYOUT_IDS if x != "nas" or keep_nas], "hidden": gone, "sizes": {}}
 
 
 def layout_get():
     with cfg_lock:
-        l = CFG.get("layout") or {}
+        l = layout_upgrade(CFG.get("layout") or {})
     order = [x for x in l.get("order", []) if x in LAYOUT_IDS]
     for i, x in enumerate(LAYOUT_IDS):                            # neue Bausteine kommen hinter ihren Vorgänger aus der Standard-Reihenfolge
         if x not in order:
@@ -21381,8 +21781,8 @@ def check_alerts():
         pass
 
 
-def notify_restore():
-    r = last.get("restore") or {}
+def notify_restore(r=None):
+    r = r or last.get("restore") or {}
     if r.get("ok"):
         notify("restore", "✅ Wiederherstellung fertig. " + r.get("msg", "") + (" Bitte den Server neu starten." if r.get("needs_reboot") else ""))
     else:
@@ -23005,7 +23405,7 @@ def real_ip(handler):
     """Adresse des Besuchers. Hinter nginx oder dem Cloudflare-Tunnel (Verbindung kommt von 127.0.0.1) wird die vom Proxy gesetzte
     Adresse genommen, sonst immer die echte Gegenstelle: von außen lässt sich die Adresse so nicht fälschen."""
     peer = handler.client_address[0]
-    if peer.removeprefix("::ffff:") not in ("127.0.0.1", "::1"):
+    if (peer[7:] if peer.startswith("::ffff:") else peer) not in ("127.0.0.1", "::1"):
         return peer
     cand = handler.headers.get("CF-Connecting-IP") or (handler.headers.get("X-Forwarded-For") or "").split(",")[-1]
     try:
@@ -23065,6 +23465,9 @@ ROUTES = {
     ("POST", "/api/layout/save"): (api_layout_save, "admin"),
     ("POST", "/api/layout/add"): (api_layout_add, "admin"),
     ("GET", "/api/disks"): (api_disks, "admin"),
+    ("GET", "/api/space"): (api_space, "admin"),
+    ("GET", "/api/space/tree"): (api_space_tree, "admin"),
+    ("POST", "/api/space/scan"): (api_space_scan, "admin"),
     ("GET", "/api/clone/targets"): (api_clone_targets, "admin"),
     ("POST", "/api/clone/plan"): (api_clone_plan, "admin"),
     ("GET", "/api/clone/help"): (api_clone_help, "admin"),
@@ -23206,6 +23609,7 @@ ROUTES = {
     ("POST", "/api/updates/install"): (api_updates_install, "admin"),
     ("POST", "/api/updates/set"): (api_updates_set, "admin"),
     ("GET", "/api/server"): (api_server_info, "admin"),
+    ("GET", "/api/server/verlauf"): (api_verlauf, "admin"),
     ("GET", "/api/disks/new"): (api_disks_new, "admin"),
     ("POST", "/api/disks/setup"): (api_disk_setup, "admin"),
     ("GET", "/api/disks/power"): (api_disks_power, "admin"),
@@ -23413,6 +23817,7 @@ def serve():
         ctx.load_cert_chain(crt, key)
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)   # die Begrüßung läuft im eigenen Faden: ein stummer Besucher hält sonst alle auf
         TLS_ON = True
+    load_log()
     audit("system", f"ServerPanel {VERSION_FULL} gestartet auf Port {PORT}" + (" (HTTPS)" if TLS_ON else ""))
     print(tr(f"ServerPanel {VERSION_FULL} läuft auf Port {PORT}"), flush=True)
     threading.Thread(target=web_front_sync, daemon=True).start()
@@ -24548,6 +24953,80 @@ dialog{background:var(--panel);border-color:var(--edge)}
   .toasts{left:12px;right:12px;bottom:96px;max-width:none}
   .webtiles{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+/* Datei: web/css/platz.css – Seite Festplatten: Platz-Finder und kompakte Plattenkarten */
+.pf-vol{display:flex;flex-direction:column;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--line2)}
+.pf-vol:last-child{border-bottom:0;padding-bottom:0}
+.pf-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.pf-name{overflow-wrap:anywhere;min-width:0}
+.pf-head .pf-name{flex:1 1 140px}
+.pf-help{font-weight:800;min-width:38px}
+.pf-result{gap:10px}
+.pf-result:not(:empty){margin-top:14px;padding-top:14px;border-top:1px solid var(--line2)}
+.pf-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:6px 18px}
+.pf-item{display:flex;flex-direction:column;gap:4px;align-content:start;text-align:left;font:inherit;color:inherit;background:var(--well);border:1px solid var(--line2);border-radius:10px;padding:9px 12px;min-width:0}
+.pf-dir{cursor:pointer}
+.pf-dir:hover{border-color:var(--info)}
+.pf-top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.pf-top b{white-space:nowrap}
+.pf-bar{display:block;height:4px;border-radius:4px;background:var(--line2);overflow:hidden;margin-top:auto}
+.pf-bar i{display:block;height:100%;background:var(--info)}
+.disk .pt{flex-wrap:wrap}
+.disk{display:flex;flex-direction:column;gap:10px}
+.disk>.fold{margin-top:auto}
+/* Datei: web/css/verlauf.css – Aktivitäten (Seite Server) */
+.vbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,220px) auto;gap:10px;align-items:center}
+.vcheck{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;white-space:nowrap}
+.vlist{max-height:440px;overflow:auto;padding:0 14px 8px}
+.vday{position:sticky;top:0;z-index:1;background:var(--well);margin:0 -14px;padding:10px 14px 6px;font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
+.vrow{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;padding:6px 0;border-top:1px solid var(--line2);font-size:14px;line-height:1.45}
+.vtime{color:var(--ink3);font-variant-numeric:tabular-nums}
+.vtext{overflow-wrap:anywhere}
+.vtimes{color:var(--ink3);font-weight:700}
+.vwho{color:var(--ink3);font-size:12.5px;text-align:right;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vrow.bad .vtext{color:var(--bad)}
+.vmore{margin-top:10px}
+.vnone{padding-top:12px}
+@media (max-width:620px){
+.vbar{grid-template-columns:minmax(0,1fr) auto}
+.vbar input[type=search]{grid-column:1/-1}
+.vrow{grid-template-columns:44px minmax(0,1fr);row-gap:0}
+.vwho{grid-column:2;text-align:left;max-width:none}
+}
+/* Datei: web/css/start.css – Startseite: Status-Pillen, Ringe und Karten. */
+.ov-head{align-items:center;margin-bottom:16px}
+.ov-pills{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.ov-pills:empty{display:none}
+.ov-pill{display:flex;align-items:center;gap:10px;min-height:44px;padding:5px 16px 5px 14px;border-radius:99px;border:1px solid var(--edge);background:var(--surf)}
+.ov-pill:has(.btn){padding-right:6px}
+.ov-pill.warn{border-color:color-mix(in srgb,var(--warn) 55%,transparent);background:color-mix(in srgb,var(--warn) 10%,var(--panel))}
+.ov-pill.bad{border-color:color-mix(in srgb,var(--bad) 55%,transparent);background:color-mix(in srgb,var(--bad) 10%,var(--panel))}
+.ov>.stack:empty{display:none}
+.ov>.stack{margin-bottom:14px}
+.ov-rings{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;margin-bottom:18px}
+.ov-tile{display:flex;align-items:center;gap:14px;text-align:left;color:inherit;font:inherit;cursor:pointer;min-width:0}
+.ov-ring{--c:var(--ok);width:80px;height:80px;flex:none;border-radius:50%;display:grid;place-items:center;background:radial-gradient(closest-side,var(--panel) 80%,transparent 81%),conic-gradient(var(--c) calc(var(--p,0)*1%),var(--line2) 0);box-shadow:0 0 22px -4px color-mix(in srgb,var(--c) 45%,transparent)}
+.ov-ring.warn{--c:var(--warn)}.ov-ring.bad{--c:var(--bad)}.ov-ring.off{--c:var(--line)}
+.ov-ring>span{font:700 20px/1 var(--num);white-space:nowrap}
+.ov-txt b{hyphens:auto;font-size:15px}
+.ov-grid .pcpu{white-space:nowrap}
+.ov-txt{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.ov-grid>.plate{min-width:0}
+.ov-grid .big{font-size:40px}
+.ov-grid .big.md{font-size:24px}
+.ov-grid .cores{margin-top:4px}
+.ov-grid .wgrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:8px}
+.ov-grid .wcard{flex-wrap:wrap;padding:10px 12px;box-shadow:none}
+.ov-grid .wcard>.grow{flex:1 1 120px}
+.ov-grid .wtools{flex:0 0 auto;margin-left:auto;padding:0;border:0;align-self:center}
+.ov-grid .wtools{gap:3px}
+.ov-grid .wtools .btn{padding:5px;min-width:30px;min-height:30px}
+.ov-health{margin-top:6px;padding-top:12px;border-top:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}
+.ov-nas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px;align-items:start}
+@media (min-width:981px) and (max-width:1360px){.ov-tile{gap:10px;padding:14px 12px}.ov-ring{width:68px;height:68px}.ov-ring>span{font-size:17px}}
+@media (max-width:1180px){.ov-rings{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.ov-rings{gap:12px}.ov-tile{flex-direction:column;text-align:center}.ov-txt b{hyphens:auto;font-size:15px}
+.ov-grid .pcpu{white-space:nowrap}
+.ov-txt{align-items:center}}
 </style>
 </head>
 <body>
@@ -25058,40 +25537,30 @@ function head(title, sub, right) {
 function ViewOverview(root) {
   const admin = S.me.admin;
   let m = null, bk = null, sortBy = 'cpu', busy = false;
-  const items = [
-    { id: 'cpu', name: 'Prozessor', go: 'p-cpu' }, { id: 'ram', name: 'Arbeitsspeicher', go: 'p-ram' },
-    { id: 'disk', name: 'Festplatten', go: 'p-disk' }, { id: 'hl', name: 'Plattenzustand', page: 'disks' }, { id: 'temp', name: 'Temperatur', go: 'p-temp' },
-    { id: 'svc', name: 'Dienste', page: 'services' }, { id: 'bk', name: 'Backup', page: 'backup' },
-  ].filter(i => admin || !['svc', 'bk', 'hl'].includes(i.id));
-  const lampRow = h('div', { class: 'plate lamps' + (S.lampTested ? '' : ' test'), style: `--n:${items.length}` });
-  const lm = {};
-  items.forEach((it, i) => {
-    const l = lamp(''); l.style.setProperty('--d', (i * 0.16) + 's');
-    const v = h('span', null, '…');
-    const el = h('button', { class: 'lm', type: 'button', onclick: () => { if (it.page) location.hash = '#/' + it.page + (it.id === 'svc' && m && m.failed_services ? '/bad' : ''); else document.getElementById(it.go)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, l, h('b', null, it.name), v);
-    lm[it.id] = { l, v }; lampRow.append(el);
-  });
-  S.lampTested = true;
+  const rings = {};
+  const ringRow = h('div', { class: 'ov-rings' }, ...[['cpu', 'Prozessor', 'p-perf'], ['ram', 'Arbeitsspeicher', 'p-perf'], ['temp', 'Temperatur', 'p-temp'], ['disk', 'Festplatten', 'p-disk']].map(([id, name, go]) => {
+    const val = h('span', null, '…'), ring = h('span', { class: 'ov-ring' }, val), sub = h('span', { class: 'hint' }, '');
+    rings[id] = { ring, val, sub };
+    return h('button', { class: 'plate ov-tile', type: 'button', onclick: () => document.getElementById(go)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }, ring, h('span', { class: 'ov-txt' }, h('b', null, name), sub));
+  }));
+  function setRing(id, kind, pct, val, sub) { const r = rings[id]; r.ring.className = 'ov-ring ' + kind; r.ring.style.setProperty('--p', Math.max(0, Math.min(100, pct))); r.val.textContent = val; r.sub.textContent = sub; }
+  const pillRow = h('div', { class: 'ov-pills' });
+  let pillSig = '';
+  function drawPills(list) {
+    const sig = JSON.stringify(list); if (sig === pillSig) return; pillSig = sig;
+    pillRow.replaceChildren(...list.map(x => h('div', { class: 'ov-pill ' + x.level, title: x.tip || '' }, lamp(x.level === 'off' ? '' : x.level), h('b', null, h('span', null, x.label), ': ', h('span', null, x.value)), x.go && (x.level === 'warn' || x.level === 'bad') ? h('a', { class: 'btn blue sm', href: x.go }, x.btn || 'Ansehen') : null)));
+  }
 
-  const headLamp = lamp('', 'xl'), title = h('h1', { class: 'h1' }, 'Einen Moment …'), sub = h('p', { class: 'sub' }, '');
+  const title = h('h1', { class: 'h1' }, 'Einen Moment …'), sub = h('p', { class: 'sub' }, '');
   const uptimeChip = h('span', { class: 'chip' }, '');
-  const hd = h('div', { class: 'head' }, h('div', { class: 'row', style: 'gap:18px;align-items:center' }, headLamp, h('div', null, title, sub)), uptimeChip);
+  const hd = h('div', { class: 'head ov-head' }, h('div', { class: 'hrow' }, h('span', { class: 'hicon' }, icon('gauge')), h('div', { style: 'min-width:0' }, title, sub)), h('div', { class: 'row wrap ov-right', style: 'gap:8px' }, uptimeChip));
 
-  // Prozessor
-  const cpuBig = h('span', { class: 'big' }, '0'), cpuLed = led(40), cores = h('div', { class: 'cores' }), loadT = h('div', { class: 'lbl' }), cpuModel = h('span', { class: 'hint', style: 'display:block;text-align:right;font-weight:500;line-height:1.25' }, '');
-  const cpuMhzBig = h('span', { class: 'big', style: 'font-size:46px' }, ''), cpuMhzUnit = h('span', { class: 'unit', style: 'font-size:22px' }, ''), cpuMhzT = h('div', { class: 'lbl' });
-  const cpuMhzBox = h('span', { class: 'row', style: 'gap:2px;align-items:baseline;margin-left:26px;flex-wrap:nowrap', title: 'Aktueller Takt des Prozessors' }, cpuMhzBig, cpuMhzUnit);
-  cpuMhzBox.hidden = true;
-  const cpuPlate = h('div', { class: 'plate s7', id: 'p-cpu' }, h('div', { class: 'pt' }, 'Prozessor', h('span', { class: 'r', style: 'flex:1 1 0;min-width:0' }, cpuModel)),
-    h('div', { class: 'rd' }, cpuBig, h('span', { class: 'unit' }, '%'), cpuMhzBox), loadT, cpuMhzT, h('div', { class: 'sp' }), h('div', { class: 'well' }, cpuLed), cores);
-  // Speicher
-  const ramBig = h('span', { class: 'big' }, '0'), ramUnit = h('span', { class: 'unit' }, 'GB'), ramLed = led(30), ramOf = h('div', { class: 'lbl' }), swapT = h('div', { class: 'lbl' }), swapLed = led(30, 'sm');
-  const ramPlate = h('div', { class: 'plate s5', id: 'p-ram' }, h('div', { class: 'pt' }, 'Arbeitsspeicher'),
-    h('div', { class: 'rd' }, ramBig, ramUnit), ramOf, h('div', { class: 'sp' }), h('div', { class: 'well' }, ramLed), h('div', { class: 'sp' }), swapT, swapLed);
-  // Verlauf
-  const ch = chart([{ color: 'var(--info)' }, { color: 'var(--teal)', fill: false }]);
-  const histPlate = h('div', { class: 'plate s8' }, h('div', { class: 'pt' }, 'Verlauf der letzten 10 Minuten'), ch,
-    h('div', { class: 'key' }, h('span', null, h('i', { style: 'background:var(--info)' }), 'Prozessor'), h('span', null, h('i', { style: 'background:var(--teal)' }), 'Arbeitsspeicher')));
+  // Leistung: Verlauf, Kerne, Takt und Arbeitsspeicher in einer Karte
+  const ch = chart([{ color: 'var(--info)' }, { color: 'var(--teal)', fill: false }], 110);
+  const cores = h('div', { class: 'cores' }), loadT = h('div', { class: 'hint' }), cpuMhzT = h('div', { class: 'hint' }), cpuModel = h('div', { class: 'hint' });
+  const ramOf = h('div', { class: 'hint' }), swapT = h('div', { class: 'hint' }), swapLed = led(30, 'sm');
+  const perfPlate = h('div', { class: 'plate s4', id: 'p-perf' }, h('div', { class: 'pt' }, 'Leistung', h('span', { class: 'r hint' }, '10 Minuten')),
+    h('div', { class: 'stack', style: 'gap:6px' }, ch, h('div', { class: 'key' }, h('span', null, h('i', { style: 'background:var(--info)' }), 'Prozessor'), h('span', null, h('i', { style: 'background:var(--teal)' }), 'Arbeitsspeicher')), cores, ramOf, swapT, swapLed, loadT, cpuMhzT, cpuModel));
   // Netzwerk
   const rxT = h('span', { class: 'big sm' }, '0'), txT = h('span', { class: 'big sm' }, '0'), netCh = chart([{ color: 'var(--teal)' }, { color: 'var(--info)', fill: false }], 90), netIf = h('div', { class: 'lbl' }), pingBox = h('div', { class: 'row', style: 'gap:4px 8px;flex-wrap:wrap;align-items:center;margin-top:6px;font-size:13px', title: 'Antwortzeit ins Internet (Cloudflare und Google), alle 10 Sekunden gemessen' });
   const netPlate = h('div', { class: 'plate s4' }, h('div', { class: 'pt' }, 'Netzwerk'),
@@ -25099,11 +25568,13 @@ function ViewOverview(root) {
   // Temperatur
   const tempBox = h('div', { class: 'stack' });
   let tempSig = '', diskSig = '';                              // nur neu zeichnen, wenn sich etwas Sichtbares ändert (sonst blinken die LED-Balken bei jeder Abfrage)
+  let hlOpen = false;
   let tempOpen = false;                                      // Aufgeklapptes merkt sich nur diese eine Ansicht: Neu laden oder wieder aufrufen klappt alles zu
-  const tempPlate = h('div', { class: 'plate s5', id: 'p-temp' }, h('div', { class: 'pt' }, 'Temperatur'), tempBox);
+  const tempPlate = h('div', { class: 'plate s4', id: 'p-temp' }, h('div', { class: 'pt' }, 'Temperatur'), tempBox);
   // Festplatten
   const diskBox = h('div');
-  const diskPlate = h('div', { class: 'plate s7', id: 'p-disk' }, h('div', { class: 'pt' }, 'Festplatten'), diskBox);
+  const hlBox = h('div', { class: 'stack', style: 'gap:12px' });
+  const diskPlate = h('div', { class: 'plate s4', id: 'p-disk' }, h('div', { class: 'pt' }, 'Festplatten', admin ? h('span', { class: 'r' }, h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details')) : null), diskBox, admin ? h('div', { class: 'ov-health' }, h('div', { class: 'nm' }, 'Zustand'), hlBox) : null);
   // Strom und Öko-Modus
   const pwBig = h('span', { class: 'big' }, '–'), pwSrc = h('div', { class: 'lbl' }), pwDay = h('div', { class: 'nm' }), pwMonth = h('div', { class: 'hint' }), pwNote = h('div', { class: 'hint' });
   const pwEcoTxt = h('div', { class: 'hint' }), pwSave = h('div', { class: 'stack', style: 'gap:6px' });
@@ -25112,10 +25583,11 @@ function ViewOverview(root) {
   const pwSet = admin ? h('button', { class: 'btn grey sm', onclick: () => openPower() }, 'Einstellungen') : null;
   const pwHist = h('button', { class: 'btn grey sm', onclick: () => openPowerHistory() }, icon('gauge'), 'Verlauf');
   pwBig.style.cursor = 'pointer'; pwBig.title = 'Klicken: Verlauf anzeigen'; pwBig.onclick = () => openPowerHistory();
-  const pwrPlate = h('div', { class: 'plate s12', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus', h('span', { class: 'r row', style: 'gap:8px' }, pwHist, pwSet)),
-    h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr;gap:26px' },
-      h('div', { class: 'stack', style: 'gap:8px' }, h('div', { class: 'rd' }, pwBig, h('span', { class: 'unit' }, 'Watt'), pwBadge), pwSrc, pwDetect, pwDay, pwMonth, pwNote),
-      h('div', { class: 'stack', style: 'gap:10px' }, h('div', { class: 'row' }, ecoSw, h('span', { class: 'nm' }, 'Öko-Modus')), pwEcoTxt, pwSave)));
+  const pwGain = h('div', { class: 'nm' });
+  const pwrPlate = h('div', { class: 'plate s4', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus'),
+    h('div', { class: 'stack', style: 'gap:8px' }, h('div', { class: 'rd' }, pwBig, h('span', { class: 'unit' }, 'Watt'), pwBadge), h('div', { class: 'row' }, ecoSw, h('span', { class: 'nm' }, 'Öko-Modus')), pwDay, pwGain, pwMonth, pwNote,
+      h('div', { class: 'row wrap', style: 'gap:8px' }, pwHist, pwSet),
+      h('details', { class: 'adv' }, h('summary', null, 'Mehr dazu'), h('div', { class: 'advb stack', style: 'gap:8px' }, pwSrc, pwDetect, pwEcoTxt, pwSave))));
   const fmtWh = wh => wh >= 1000 ? nf(wh / 1000, 2) + ' kWh' : Math.round(wh) + ' Wh';
   const fmtEur = (wh, price) => '≈ ' + nf(wh / 1000 * price, 2) + ' €';
   // Verlauf des Stromverbrauchs: Linie über die Zeit, Spitzen, Öko-Zeiten, Hochrechnung und „Wann verbrauchst du viel?“
@@ -25234,7 +25706,8 @@ function ViewOverview(root) {
       body.replaceChildren(...kids.filter(Boolean));
     }
     load();
-  }  function openPower() {
+  }
+  function openPower() {
     const pw = m && m.power; if (!pw || !pw.settings) return;
     const s = pw.settings, v = { price: pw.eco.price, hdd_w: s.hdd_w, base_w: s.base_w, idle_w: s.idle_w, max_w: s.max_w, plug_url: s.plug_url, plug_user: s.plug_user || '', plug_pass: '', extras: {} };
     s.extras.forEach(x => { v.extras[x.key] = x.on; });
@@ -25268,8 +25741,8 @@ function ViewOverview(root) {
   let nasOn = false;
   const nStat = h('div', { class: 'stack', style: 'gap:8px' }), nUsers = h('div', { class: 'stack', style: 'gap:10px' });
   const nasScan = admin ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { await api('/api/nas/usage/scan', {}); toast('Die Belegung wird berechnet. Bei vielen Dateien dauert das ein paar Minuten.', 'ok'); } catch (e) { fail(e); } }) }, 'Neu berechnen') : null;
-  const nasPlate = h('div', { class: 'plate s12', id: 'p-nas' }, h('div', { class: 'pt' }, 'NAS-Speicher', h('span', { class: 'r row', style: 'gap:8px' }, nasScan, admin ? h('a', { class: 'btn grey sm', href: '#/nas' }, 'NAS') : null)),
-    h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1.6fr;gap:26px;align-items:start' }, nStat, nUsers));
+  const nasPlate = h('div', { class: 'plate s4', id: 'p-nas' }, h('div', { class: 'pt' }, 'NAS-Speicher', h('span', { class: 'r row', style: 'gap:8px' }, nasScan, admin ? h('a', { class: 'btn grey sm', href: '#/nas' }, 'NAS') : null)),
+    h('div', { class: 'ov-nas' }, nStat, nUsers));
   function drawNas(nb) {
     if (!nb) return;
     const used = Math.max(0, nb.total - nb.free), pct = nb.total ? used / nb.total * 100 : 0, ch = (cls, t) => h('span', { class: 'chip ' + cls }, t);
@@ -25285,46 +25758,45 @@ function ViewOverview(root) {
   }
   // Prozesse
   const procBody = h('tbody'), sortCpu = h('button', { class: 'btn sm blue', onclick: () => { sortBy = 'cpu'; draw(); } }, 'Nach Prozessor'), sortMem = h('button', { class: 'btn sm grey', onclick: () => { sortBy = 'mem'; draw(); } }, 'Nach Speicher');
-  const procPlate = h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Was gerade am meisten arbeitet', h('span', { class: 'r row', style: 'gap:8px' }, sortCpu, sortMem)),
+  const procPlate = h('div', { class: 'plate s8' }, h('div', { class: 'pt' }, 'Was gerade am meisten arbeitet', h('span', { class: 'r row', style: 'gap:8px' }, sortCpu, sortMem)),
     h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Programm'), h('th', { class: 'hide-s' }, 'Benutzer'), h('th', null, 'Prozessor'), h('th', { class: 'r' }, 'Speicher'))), procBody));
 
   // ---- Überwachung (eigene Wächter) und Anordnung der Startseite
-  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', nas: 'NAS-Speicher', proc: 'Prozesse' };
-  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, nas: 12, proc: 12 };
+  const TITLES = { watch: 'Überwachung', disk: 'Festplatten', perf: 'Leistung', pwr: 'Strom', net: 'Netzwerk', temp: 'Temperatur', nas: 'NAS-Speicher', proc: 'Prozesse' };
+  const DEFAULT_SIZE = { watch: 4, disk: 4, perf: 4, pwr: 4, net: 4, temp: 4, nas: 4, proc: 8 };
   const SIZE_NAMES = [[0, 'Standard'], [4, 'Klein (⅓)'], [6, 'Mittel (½)'], [8, 'Groß (⅔)'], [12, 'Ganze Breite']];
-  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, nas: 12, proc: 12 }]];
+  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 6, disk: 6, perf: 6, pwr: 6, net: 6, temp: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, disk: 12, perf: 12, pwr: 12, net: 12, temp: 12, nas: 12, proc: 12 }]];
   const KINDS = [['port', 'Port eines Servers'], ['http', 'Webseite'], ['service', 'Dienst (systemd)'], ['process', 'Programm']];
   const kindsNow = () => KINDS.concat(S.me.games ? [['game', 'Spiele-Server']] : []);
   const KIND_TXT = { port: 'Server-Port', http: 'Webseite', service: 'Dienst', process: 'Programm', game: 'Spiele-Server' };
-  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'nas', 'proc'];
+  const DEFAULT_ORDER = ['watch', 'disk', 'perf', 'pwr', 'net', 'temp', 'nas', 'proc'];
   let W = { items: [], now: 0, max: 40, layout: { order: DEFAULT_ORDER.slice(), hidden: [], sizes: {} } }, editMode = false, layoutSig = '';
   const strip = x => { const o = { id: x.id, name: x.name, kind: x.kind }; for (const k of ['host', 'port', 'url', 'target']) if (x[k] != null) o[k] = x[k]; o.notify = x.notify !== false; return o; };
   const sinceTxt = s => { const d = Math.max(0, (W.now || Math.floor(Date.now() / 1000)) - s); return d < 60 ? 'gerade eben' : fmtDur(d); };
   const wBox = h('div', { class: 'wgrid' });
   const addBtn = h('button', { class: 'btn blue sm', onclick: () => openWatch(null) }, icon('plus'), 'Hinzufügen');
-  const watchPlate = h('div', { class: 'plate s12', id: 'p-watch' }, h('div', { class: 'pt' }, 'Überwachung', admin ? h('span', { class: 'r row', style: 'gap:8px' }, addBtn) : null), wBox);
-  // Festplatten-Zustand (SMART)
-  const hlBox = h('div', { class: 'stack', style: 'gap:14px' });
-  const hlGo = h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details');
-  const healthPlate = h('div', { class: 'plate s12', id: 'p-health' }, h('div', { class: 'pt' }, 'Festplatten-Zustand', h('span', { class: 'r' }, hlGo)), hlBox);
-  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, nas: nasPlate, proc: procPlate };
+  const watchPlate = h('div', { class: 'plate s4', id: 'p-watch' }, h('div', { class: 'pt' }, 'Überwachung', admin ? h('span', { class: 'r row', style: 'gap:8px' }, addBtn) : null), wBox);
+  const plates = { watch: watchPlate, disk: diskPlate, perf: perfPlate, pwr: pwrPlate, net: netPlate, temp: tempPlate, nas: nasPlate, proc: procPlate };
   Object.keys(plates).forEach(k => plates[k].dataset.lid = k);
-  const gridEl = h('div', { class: 'grid' });
+  const gridEl = h('div', { class: 'grid ov-grid' });
   const arrBtn = h('button', { class: 'btn grey sm', onclick: () => openArrange() }, icon('edit'), 'Startseite anpassen');
-  if (admin) hd.append(h('div', { class: 'row', style: 'gap:8px' }, arrBtn));
+  if (admin) hd.querySelector('.ov-right').append(arrBtn);
   async function saveLayout() { try { const r = await api('/api/layout/save', W.layout); W.layout = r.layout; layoutSig = JSON.stringify(W.layout); } catch (e) { fail(e); } }
   function moveIn(arr, id, d) { const i = arr.indexOf(id), j = i + d; if (i < 0 || j < 0 || j >= arr.length) return false; arr.splice(i, 1); arr.splice(j, 0, id); return true; }
   function moveBefore(arr, id, target) { if (id === target) return false; const i = arr.indexOf(id); if (i < 0 || arr.indexOf(target) < 0) return false; arr.splice(i, 1); arr.splice(arr.indexOf(target), 0, id); return true; }
   const sizeOf = id => (W.layout.sizes || {})[id] || DEFAULT_SIZE[id];
+  const mid = window.matchMedia('(min-width:981px) and (max-width:1180px)');
+  mid.addEventListener('change', function again() { if (!gridEl.isConnected) { mid.removeEventListener('change', again); return; } arrange(); });
   function arrange() {
-    const { order, hidden } = W.layout; const nodes = [];
+    const { order, hidden } = W.layout; const shown = [];
     order.forEach(id => {
-      const p = plates[id]; if (!p) return;
-      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'nas' && !nasOn)) return;
-      ['s4', 's5', 's6', 's7', 's8', 's12'].forEach(c => p.classList.remove(c)); p.classList.add('s' + sizeOf(id));
-      nodes.push(p);
+      if (!plates[id] || hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'nas' && !nasOn)) return;
+      shown.push({ p: plates[id], n: mid.matches && sizeOf(id) === 4 ? 6 : sizeOf(id) });
     });
-    gridEl.replaceChildren(...nodes);
+    let used = 0;
+    shown.forEach((x, i) => { used += x.n; const next = shown[i + 1]; if (!next || used + next.n > 12) { const wide = x.n + 12 - used; if ([6, 8, 12].includes(wide)) x.n = wide; used = 0; } });
+    shown.forEach(x => { ['s4', 's6', 's8', 's12'].forEach(c => x.p.classList.remove(c)); x.p.classList.add('s' + x.n); });
+    gridEl.replaceChildren(...shown.map(x => x.p));
   }
   // Anpassen: Reihenfolge, Größe und Sichtbarkeit aller Bausteine in einer übersichtlichen Liste (wirkt sofort)
   function openArrange() {
@@ -25437,9 +25909,9 @@ function ViewOverview(root) {
   arrange(); renderWatch();
 
   const alertsEl = h('div', { class: 'stack', style: 'gap:8px' });
-  root.append(hd, lampRow, alertsEl, h('div', { class: 'sp' }), gridEl);
+  root.classList.add('ov');
+  root.append(hd, pillRow, alertsEl, ringRow, gridEl);
 
-  function setLamp(id, kind, text) { const x = lm[id]; if (!x) return; x.l.className = 'lamp ' + (kind === 'off' ? '' : kind); x.v.textContent = text; }
   function draw() {
     if (!m || !m.mem) return;
     const lv = (v, w, b) => v >= b ? 'bad' : v >= w ? 'warn' : 'ok';
@@ -25458,37 +25930,44 @@ function ViewOverview(root) {
       st.bk = !bk.config.target ? ['warn', 'einrichten', 'Backup'] : lb.ok === false ? ['bad', 'Fehler', 'Backup'] : lb.ok === true || sn ? [(sn && Date.now() / 1000 - snapTs(sn) > 3 * 86400) ? 'warn' : 'ok', sn ? ago(snapTs(sn)) : 'ok', 'Backup'] : ['warn', 'noch keins', 'Backup'];
     }
     let bad = [], warn = [];
-    for (const k in st) { setLamp(k, st[k][0], st[k][1]); if (st[k][0] === 'bad') bad.push(st[k][2]); if (st[k][0] === 'warn') warn.push(st[k][2]); }
+    for (const k in st) { if (st[k][0] === 'bad') bad.push(st[k][2]); if (st[k][0] === 'warn') warn.push(st[k][2]); }
     (W.items || []).forEach(i => { if (i.state === 'bad') bad.push(i.name); });
     const items = [];                                                                      // alles, was der Server zu sagen hat, mit Erklärung
     const tileGo = { cpu: '#/overview', ram: '#/overview', disk: '#/disks', temp: '#/overview', hl: '#/disks', svc: '#/services', bk: '#/backup' };
     const tileTxt = { cpu: 'Der Prozessor ist stark ausgelastet.', ram: 'Der Arbeitsspeicher wird knapp.', disk: 'Eine Festplatte ist fast voll.', temp: 'Der Server wird heiß.', hl: 'Eine Festplatte wird schlechter. Mach ein Backup.', svc: 'Ein Dienst ist gestört. Siehe Dienste.', bk: 'Das Backup braucht Aufmerksamkeit.' };
-    for (const k in st) if (st[k][0] === 'bad' || st[k][0] === 'warn') items.push({ level: st[k][0], title: st[k][2] + ': ' + st[k][1], text: tileTxt[k] || '', go: tileGo[k] || '' });
+    for (const k in st) if (k === 'hl' && st[k][0] === 'bad') items.push({ level: st[k][0], title: st[k][2] + ': ' + st[k][1], text: tileTxt[k] || '', go: tileGo[k] || '' });
     (W.items || []).forEach(i => { if (i.state === 'bad') items.push({ level: 'bad', title: i.name + ' ist offline', text: i.kind === 'game' ? (i.msg || 'Der Server ist aus.') : 'Die Überwachungskarte meldet einen Ausfall.', go: i.kind === 'game' ? '#/games/' + i.target : '#watch' }); });
     (m.alerts || []).forEach(a => { items.push(a); if (a.level === 'bad') bad.push(a.title); else if (a.level === 'warn') warn.push(a.title); });
     items.sort((a, b) => (b.level === 'bad') - (a.level === 'bad') || (b.level === 'warn') - (a.level === 'warn'));
     alertsEl.replaceChildren(...items.map(a => h('div', { class: 'notice ' + (a.level === 'bad' ? 'bad' : a.level === 'warn' ? 'warn' : 'info') }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('b', null, a.title + '. '), a.text), a.go ? h('a', { class: 'btn grey sm', href: a.go === '#watch' ? '#/overview' : a.go, onclick: a.go === '#watch' ? (e => { e.preventDefault(); watchPlate.scrollIntoView({ behavior: 'smooth', block: 'center' }); watchPlate.classList.add('flash'); setTimeout(() => watchPlate.classList.remove('flash'), 1600); }) : null }, 'Ansehen') : null))));
-    alertsEl.style.marginTop = items.length ? '14px' : '0';
-    if (bad.length) { headLamp.className = 'lamp xl bad'; title.textContent = bad.length === 1 ? 'Eine Störung' : bad.length + ' Störungen'; sub.textContent = 'Sieh dir bitte an: ' + bad.join(', ') + '.'; }
-    else if (warn.length) { headLamp.className = 'lamp xl warn'; title.textContent = 'Läuft, aber…'; sub.textContent = 'Achte auf: ' + warn.join(', ') + '.'; }
-    else { headLamp.className = 'lamp xl ok'; title.textContent = 'Alles in Ordnung'; sub.textContent = m.info.host + ' läuft ohne Probleme. ' + m.nproc + ' Programme sind aktiv.'; }
+    const pills = [];
+    const pill = (k, label, btn) => { if (st[k]) pills.push({ level: st[k][0], label, value: st[k][1], btn, go: tileGo[k], tip: st[k][0] === 'ok' ? '' : tileTxt[k] }); };
+    if (st.bk) pill('bk', 'Backup', st.bk[1] === 'einrichten' ? 'Einrichten' : 'Ansehen');
+    if (st.disk[0] !== 'ok') pill('disk', 'Festplatten');
+    if (st.svc) pill('svc', 'Dienste');
+    if (st.hl) pill('hl', 'Plattenzustand');
+    drawPills(pills);
+    setRing('cpu', st.cpu[0], m.cpu, Math.round(m.cpu) + ' %', m.mhz && m.mhz.cores.length ? nf(m.mhz.cores.reduce((a, b) => a + b, 0) / m.mhz.cores.length / 1000, 2) + ' GHz' : m.ncpu + (m.ncpu === 1 ? ' Kern' : ' Kerne'));
+    setRing('ram', st.ram[0], ramP, Math.round(ramP) + ' %', 'von ' + fmtB(m.mem.total));
+    setRing('temp', st.temp[0], m.tmax == null ? 0 : m.tmax, m.tmax == null ? '–' : Math.round(m.tmax) + ' °C', m.tmax == null ? 'kein Sensor' : st.temp[0] === 'ok' ? 'normal' : 'heiß');
+    const full = m.disks.reduce((a, d) => (d.total && (!a || d.used / d.total > a.used / a.total)) ? d : a, null);
+    setRing('disk', st.disk[0], worst, Math.round(worst) + ' %', full ? fmtB(full.free) + ' frei' : '');
+    if (bad.length) { title.textContent = bad.length === 1 ? 'Eine Störung' : bad.length + ' Störungen'; sub.textContent = 'Sieh dir bitte an: ' + bad.join(', ') + '.'; }
+    else if (warn.length) { title.textContent = 'Läuft, aber…'; sub.textContent = 'Achte auf: ' + warn.join(', ') + '.'; }
+    else { title.textContent = 'Alles in Ordnung'; sub.textContent = m.info.host + ' läuft ohne Probleme. ' + m.nproc + ' Programme sind aktiv.'; }
     uptimeChip.textContent = 'läuft seit ' + fmtDur(m.uptime);
 
-    cpuBig.textContent = Math.round(m.cpu); cpuLed.set(m.cpu, { warn: 70, bad: 90 });
     cpuModel.textContent = (m.info.cpu_model || m.info.arch) + ' mit ' + m.ncpu + (m.ncpu === 1 ? ' Kern' : ' Kernen');
     loadT.textContent = 'Auslastung der letzten 1, 5 und 15 Minuten: ' + m.load.map(x => nf(x, 2)).join('   ');
     const mh = m.mhz;
     if (mh && mh.cores.length) {
-      const avg = mh.cores.reduce((a, b) => a + b, 0) / mh.cores.length, top = Math.max(...mh.cores), ghz = v => nf(v / 1000, 2) + ' GHz';
-      cpuMhzBig.textContent = nf(avg / 1000, 2); cpuMhzUnit.textContent = 'GHz'; cpuMhzBox.hidden = false;
+      const top = Math.max(...mh.cores), ghz = v => nf(v / 1000, 2) + ' GHz';
       cpuMhzT.textContent = 'Takt im Schnitt aller Kerne. Schnellster Kern: ' + ghz(top) + (mh.max ? ' von höchstens ' + ghz(mh.limit && mh.limit < mh.max ? mh.limit : mh.max) + (mh.limit && mh.limit < mh.max ? ' (Deckel gesetzt)' : '') : '') + '.';
-    } else cpuMhzBox.hidden = true;
+    } else cpuMhzT.textContent = '';
     if (cores.children.length !== m.cores.length) { cores.replaceChildren(...m.cores.map((_, i) => { const l = led(8, 'sm'); const c = h('div', { class: 'core' }, 'Kern ' + (i + 1), l); c.l = l; return c; })); }
     [...cores.children].forEach((c, i) => c.l.set(m.cores[i], { warn: 70, bad: 90 }));
 
-    const gb = m.mem.used / 1073741824;
-    ramBig.textContent = nf(gb, gb < 10 ? 1 : 0); ramOf.textContent = 'von ' + fmtB(m.mem.total) + ' belegt (' + Math.round(ramP) + ' %)';
-    ramLed.set(ramP, { warn: 80, bad: 92 });
+    ramOf.textContent = 'Arbeitsspeicher: ' + fmtB(m.mem.used) + ' von ' + fmtB(m.mem.total) + ' belegt (' + Math.round(ramP) + ' %)';
     if (m.mem.swap_total) { swapT.textContent = 'Auslagerung: ' + fmtB(m.mem.swap_used) + ' von ' + fmtB(m.mem.swap_total); swapLed.set(m.mem.swap_used / m.mem.swap_total * 100, { warn: 40, bad: 75 }); swapLed.hidden = false; }
     else { swapT.textContent = 'Keine Auslagerung eingerichtet.'; swapLed.hidden = true; }
 
@@ -25527,8 +26006,8 @@ function ViewOverview(root) {
     }
 
     const dSig = JSON.stringify(m.disks.map(d => [d.mount, Math.round((d.total ? d.used / d.total : 0) * 1000), Math.round(d.free / 1e8)]));
-    if (dSig !== diskSig) diskBox.replaceChildren(...(diskSig = dSig, m.disks.length ? m.disks.map(d => { const p = d.total ? d.used / d.total * 100 : 0, l = led(40, 'sm'); l.set(p, { warn: 80, bad: 92 });
-      return h('div', { style: 'margin-bottom:16px' }, h('div', { class: 'row' }, h('span', { class: 'nm grow' }, d.mount), h('span', { class: 'hint' }, fmtB(d.free) + ' frei von ' + fmtB(d.total))), l); }) : [h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')]));
+    if (dSig !== diskSig) diskBox.replaceChildren(...(diskSig = dSig, m.disks.length ? m.disks.map(d => { const p = d.total ? d.used / d.total * 100 : 0;
+      return h('div', { style: 'margin-bottom:12px' }, h('div', { class: 'row wrap', style: 'gap:4px 10px' }, h('span', { class: 'nm grow' }, d.mount), h('span', { class: 'hint' }, fmtB(d.free) + ' frei von ' + fmtB(d.total))), h('div', { class: 'hbar ' + (p > 92 ? 'bad' : p > 80 ? 'warn' : 'ok') }, h('i', { style: 'width:' + Math.max(2, p) + '%' }))); }) : [h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')]));
 
     if (m.version && S.me && S.me.version && m.version !== S.me.version && !window.__reloading && !(() => { try { return Date.now() - +(sessionStorage.getItem('sp_rl') || 0) < 60000; } catch (e) { return false; } })()) {      // das ServerPanel wurde aktualisiert: die offene Seite hat noch den alten Code
       window.__reloading = true; try { sessionStorage.setItem('sp_rl', String(Date.now())); } catch (e) { /* egal */ } toast('Das ServerPanel wurde aktualisiert. Die Seite lädt neu …', 'ok'); setTimeout(() => location.reload(), 1200); return;
@@ -25562,8 +26041,8 @@ function ViewOverview(root) {
       const ecoWarn = !eco.on ? [] : [eco.failed.includes('cpu') ? 'Der Energiespar-Modus des Prozessors ließ sich auf diesem Server nicht setzen.' : '', eco.turbo === true || eco.failed.includes('turbo') ? 'Der Turbo-Takt ließ sich nicht abschalten (das Mainboard oder der Treiber erlaubt es nicht).' : '', eco.turbo === null ? 'Der Turbo-Takt lässt sich auf diesem Server nicht schalten.' : ''].filter(Boolean);
       pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, Festplatten schlafen, wenn sie nicht gebraucht werden.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
         : 'Ist aus. Einschalten: Prozessor ohne Turbo-Takt, Festplatten schlafen nach 2 bis 10 Minuten ohne Zugriff. Mehr unter Einstellungen.';
-      const sv = [h('div', { class: 'nm' }, 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')'),
-        h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
+      pwGain.textContent = 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')';
+      const sv = [h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
       if (est) sv.push(h('div', { class: 'hint' }, 'Bei geschätzten Werten lässt sich nur der Festplatten-Schlaf berechnen.'));
       else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis fehlen Vergleichswerte: Schalte den Öko-Modus ein paar Stunden aus.'));
       else sv.push(h('div', { class: 'hint' }, 'Alles Schätzungen: Verglichen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
@@ -25574,11 +26053,18 @@ function ViewOverview(root) {
       const hh = m.health;
       if (!hh.smartctl) hlBox.replaceChildren(...smartSetupNodes(hh));
       else if (!hh.disks.length) hlBox.replaceChildren(h('div', { class: 'empty' }, 'Keine Festplatten gefunden.'));
-      else hlBox.replaceChildren(...hh.disks.map(d => h('div', null,
-        h('div', { class: 'row' }, h('span', { class: 'nm grow' }, (d.model || d.dev) + ' ', h('span', { class: 'hint' }, '(' + d.dev + (d.type ? ' · ' + d.type : '') + ')')),
-          h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %'))),
-        healthBar(d.score, d.status),
-        h('div', { class: 'hint' }, (d.temp != null || d.asleep || (d.test && d.test.running) ? d.msg.replace(/\.$/, '') : d.msg) + (d.temp != null ? ' · ' + d.temp + ' °C' : '') + (d.asleep ? ' · schläft, Werte von der letzten Prüfung' : '') + (d.test && d.test.running ? ' · Selbsttest läuft (' + d.test.pct_done + ' %)' : '')))));
+      else {
+        // eine Zeile je Platte; Text nur, wenn es etwas zu sagen gibt. Bei vielen Platten zuerst die auffälligen, der Rest zum Aufklappen.
+        const rank = { bad: 0, warn: 1, unknown: 2, ok: 3 };
+        const row = d => h('div', null,
+          h('div', { class: 'row wrap', style: 'gap:4px 10px' }, h('span', { class: 'grow' }, (d.model || d.dev) + ' ', h('span', { class: 'hint' }, '(' + d.dev + (d.type ? ' · ' + d.type : '') + ')' + (d.temp != null ? ' · ' + d.temp + ' °C' : ''))),
+            h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %'))),
+          d.status !== 'ok' || d.asleep || (d.test && d.test.running) ? h('div', { class: 'hint' }, (d.asleep || (d.test && d.test.running) ? d.msg.replace(/\.$/, '') : d.msg) + (d.asleep ? ' · schläft, Werte von der letzten Prüfung' : '') + (d.test && d.test.running ? ' · Selbsttest läuft (' + d.test.pct_done + ' %)' : '')) : null);
+        const list = [...hh.disks].sort((a, b) => rank[a.status] - rank[b.status]), more = list.slice(4);
+        const det = more.length ? h('details', { class: 'adv', open: hlOpen }, h('summary', null, 'Alle Platten (' + list.length + ')'), h('div', { class: 'advb stack', style: 'gap:10px' }, ...more.map(row))) : null;
+        if (det) det.addEventListener('toggle', () => { hlOpen = det.open; });
+        hlBox.replaceChildren(...list.slice(0, 4).map(row), ...(det ? [det] : []));
+      }
     }
 
     const procs = (sortBy === 'cpu' ? m.top_cpu : m.top_mem);
@@ -25607,7 +26093,7 @@ function ViewOverview(root) {
 /* Datei: web/js/backup.js – Oberfläche, Seite Backup: einrichten, sichern, wiederherstellen, Notfall. */
 /* ===================== Seite: Backup ===================== */
 function ViewBackup(root) {
-  let st = null, tab = S.bkTab, edit = null, drives = null, driveCheck = null, selftest = null, R = { snap: null };
+  let st = null, tab = S.bkTab, edit = null, base = '', drives = null, driveCheck = null, selftest = null, R = { snap: null };
   const tabsEl = h('div', { class: 'tabs tabs4', role: 'tablist' });
   const content = h('div');
   const T = { status: statusTab(), restore: restoreTab(), settings: settingsTab(), cloud: cloudTab() };
@@ -25632,7 +26118,11 @@ function ViewBackup(root) {
     const testBtn = h('button', { class: 'btn grey', onclick: runTest }, 'Backup testen');
     const warnBox = h('div');
     const main = h('div', { class: 'plate' }, h('div', { class: 'row wrap', style: 'gap:20px;align-items:flex-start' }, lampE, h('div', { class: 'grow', style: 'min-width:240px' }, ttl, det, prog, warnBox), h('div', { class: 'row wrap' }, runBtn, testBtn)));
-    const auto = rocker(false, async on => { await api('/api/backup/auto', { on }); poll(); }, 'Automatisches Backup');
+    const auto = rocker(false, async on => {
+      await api('/api/backup/auto', { on });
+      if (edit) { edit.schedule_enabled = on; const b = JSON.parse(base); b.schedule_enabled = on; base = JSON.stringify(b); T.settings.el._force = true; }   // sonst überschreibt „Speichern“ den Schalter wieder
+      poll();
+    }, 'Automatisches Backup');
     const autoT = h('div', { class: 'nm' }), autoS = h('div', { class: 'hint' }), spaceL = led(40, 'sm'), spaceT = h('div', { class: 'hint', style: 'margin-top:8px' });
     const auto2 = h('div', { class: 'plate' }, h('div', { class: 'row', style: 'gap:18px' }, auto, h('div', null, autoT, autoS)), h('div', { class: 'sp' }), spaceL, spaceT);
     const testBox = h('div');
@@ -25665,7 +26155,7 @@ function ViewBackup(root) {
       else if (lb.ok === true) { lampE.className = 'lamp xl ok'; ttl.textContent = 'Das letzte Backup hat geklappt'; det.textContent = lb.msg + ' (' + lb.time + ')'; }
       else if (s.snapshots.length) { lampE.className = 'lamp xl ok'; ttl.textContent = 'Das letzte Backup war ' + ago(snapTs(s.snapshots[0])); det.textContent = fmtDate(snapTs(s.snapshots[0])); }
       else { lampE.className = 'lamp xl'; ttl.textContent = 'Noch kein Backup gemacht'; det.textContent = 'Drück „Jetzt Backup machen“, um das erste Backup anzulegen.'; }
-      if (!j.running && lb.warnings && lb.warnings.length) warnBox.append(h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Einige Dateien konnten nicht gelesen werden: '), lb.warnings.slice(0, 3).join('; ')));
+      if (!j.running && lb.warnings && lb.warnings.length) warnBox.append(h('div', { class: 'notice warn', style: 'margin-top:12px' }, h('b', null, 'Nicht alles wurde gesichert: '), lb.warnings.slice(0, 3).join('; ')));
       runBtn.disabled = j.running || none; testBtn.disabled = j.running || none;
       auto.setOn(cfg.schedule_enabled);
       autoT.textContent = 'Automatisches Backup: ' + (cfg.schedule_enabled ? 'AN' : 'AUS');
@@ -25805,8 +26295,14 @@ function ViewBackup(root) {
   /* ----- Einstellungen ----- */
   function settingsTab() {
     const el = h('div', { class: 'stack' });
+    const stTxt = h('span', { class: 'grow hint' }), undoB = h('button', { class: 'btn grey sm', onclick: () => { edit = JSON.parse(base); driveCheck = null; redraw(); } }, 'Verwerfen');
+    const saveB = h('button', { class: 'btn go sm', onclick: () => save() }, 'Speichern');
+    const bar = h('div', { class: 'gmsave' }, stTxt, undoB, saveB);
+    const changed = () => !!edit && JSON.stringify(edit) !== base;
+    function mark() { const d = changed(); saveB.disabled = undoB.disabled = !d; stTxt.textContent = d ? 'Ungespeicherte Änderungen.' : 'Alles gespeichert.'; }
+    for (const ev of ['input', 'change', 'click', 'keydown']) el.addEventListener(ev, () => setTimeout(mark, 30));
     function update(s) {
-      if (!edit) edit = JSON.parse(JSON.stringify(s.config));
+      if (!edit) { edit = JSON.parse(JSON.stringify(s.config)); base = JSON.stringify(edit); }
       if (el.dataset.drawn && el._drives === drives && !el._force) return;
       el._drives = drives; el._force = false; el.dataset.drawn = '1'; draw(s);
     }
@@ -25841,7 +26337,7 @@ function ViewBackup(root) {
         try {
           const r = await api('/api/disks/setup', payload);
           body.replaceChildren(h('div', { class: 'notice ok' }, h('b', null, 'Fertig. '), 'Die Festplatte ist eingerichtet und unter ' + r.mount + ' eingebunden. Sie ist jetzt dein Backup-Ziel.' + (r.fstab ? '' : ' Hinweis: Der Eintrag für den nächsten Start konnte nicht gespeichert werden.')));
-          edit.target = r.mount; driveCheck = null; await loadDrives(); check(r.mount); redraw();
+          edit.target = r.mount; base = JSON.stringify(Object.assign(JSON.parse(base), { target: r.mount })); driveCheck = null; await loadDrives(); check(r.mount); redraw();
         } catch (e) { fail(e); load(); }
       }
       load();
@@ -25861,7 +26357,7 @@ function ViewBackup(root) {
         }
         const cfg = Object.assign({}, st.config, { target: mount, full_system: true, compression: 'light', schedule_enabled: true, schedule_time: st.config.schedule_time || '03:00', allow_system_disk: false });
         await api('/api/backup/config', cfg);
-        toast('Fertig eingerichtet. Du kannst jetzt das erste Backup starten.', 'ok'); edit = null; driveCheck = null; await loadDrives(); poll(); el._force = true; edit = JSON.parse(JSON.stringify(cfg)); check(mount);
+        toast('Fertig eingerichtet. Du kannst jetzt das erste Backup starten.', 'ok'); edit = null; driveCheck = null; await loadDrives(); poll(); el._force = true; edit = JSON.parse(JSON.stringify(cfg)); base = JSON.stringify(edit); check(mount);
       } catch (e) { fail(e); }
     }
     function redraw() { el._drives = drives; el.dataset.drawn = '1'; draw(st); }
@@ -25878,6 +26374,7 @@ function ViewBackup(root) {
       const noDrive = drives && !drives.length;
       const dcOK = driveCheck && driveCheck.ok;
       el.replaceChildren(
+        bar,
         !s.config.target ? h('div', { class: 'plate', id: 'autoplate' }, h('div', { class: 'pt' }, 'Am einfachsten: alles automatisch'), h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Ein Klick genügt. Das ServerPanel sucht die Backup-Festplatte, richtet sie bei Bedarf komplett selbst ein (Aufteilung, Formatieren, Einbinden) und wählt gute Einstellungen. Danach brauchst du nur noch auf Backup starten zu drücken.'), h('button', { class: 'btn go', onclick: autoSetup }, icon('plus'), 'Alles automatisch einrichten')) : document.createComment(''),
         h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '1'), 'Auf welche Festplatte soll gesichert werden?'),
           h('div', { class: 'stack' }, ...dl, h('div', null, h('button', { class: 'btn grey sm', onclick: openNewDisk }, icon('plus'), 'Neue Festplatte einrichten')), noDrive ? h('div', { class: 'notice warn' }, h('b', null, 'Keine Backup-Festplatte gefunden. '), 'Schließe eine Festplatte an, gib ihr ein Linux-Format (ext4) und binde sie ein, zum Beispiel unter /mnt/backup. Oder gib unten einen Ordner von Hand ein.') : null,
@@ -25902,13 +26399,13 @@ function ViewBackup(root) {
         h('div', { class: 'plate' }, h('div', { class: 'pt' }, h('span', { class: 'chip info' }, '5'), 'Wann und wie oft?'),
           h('div', { class: 'grid' }, h('label', { class: 'field s4' }, h('span', null, 'Jeden Tag um'), h('input', { type: 'time', value: edit.schedule_time, onchange: e => { edit.schedule_time = e.target.value; } })),
             h('label', { class: 'field s8' }, h('span', null, 'Wie viele Backups aufheben?'), h('input', { type: 'number', min: 1, max: 365, value: edit.keep, onchange: e => { edit.keep = +e.target.value; } }), h('span', { class: 'hint', style: 'font-weight:400' }, 'Ältere Backups werden automatisch gelöscht. Unveränderte Dateien belegen keinen doppelten Platz.'))),
-          h('div', { class: 'sp' }), h('div', { class: 'row' }, rocker(edit.schedule_enabled, async on => { edit.schedule_enabled = on; }, 'Automatisch jeden Tag sichern'), h('span', { class: 'nm' }, 'Automatisch jeden Tag sichern'))),
-        h('div', null, h('button', { class: 'btn blue', onclick: save }, 'Einstellungen speichern')));
+          h('div', { class: 'sp' }), h('div', { class: 'row' }, rocker(edit.schedule_enabled, async on => { edit.schedule_enabled = on; }, 'Automatisch jeden Tag sichern'), h('span', { class: 'nm' }, 'Automatisch jeden Tag sichern'))));
+      mark();
     }
     async function save() {
       try { await api('/api/backup/config', edit); toast('Gespeichert.', 'ok'); edit = null; driveCheck = null; poll(); el._force = true; } catch (e) { fail(e); }
     }
-    return { el, update };
+    return { el, update, dirty: changed };
   }
 
   let firstPoll = true;
@@ -25917,7 +26414,7 @@ function ViewBackup(root) {
     T.status.update(st); T[tab].update(st);
   }
   drawTabs(); content.append(T[tab].el); poll();
-  return { poll, interval: 2000 };
+  return { poll, interval: 2000, dirty: () => T.settings.dirty() || T.cloud.dirty() };
 }
 
 /* Datei: web/js/cloud.js – Oberfläche, Backup-Reiter „Cloud“: Cloud-Dienst verbinden, hochladen (mit Tempolimit), Dateien aus der Cloud zurückholen. */
@@ -26067,7 +26564,7 @@ function cloudEmergencyPane(pane, onStarted) {
 
 function cloudTab() {
   const el = h('div', { class: 'stack' });
-  let cs = null, key = '', F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
+  let cs = null, key = '', more = false, F = { type: 'webdav', vendor: 'nextcloud', provider: 'Other', encrypt: true, path: 'serverpanel-backup', confirm_plain: false }, edit = null, busy = false;
   const progBox = h('div');
 
   async function refresh() {
@@ -26151,7 +26648,7 @@ function cloudTab() {
       h('div', { class: 'plate' }, h('div', { class: 'pt' }, 'Geschwindigkeit und Zeitplan'),
         h('div', { class: 'grid' }, num('bw_day', 'Höchstens hochladen (Mbit/s)', 'Wähle etwa die Hälfte deiner Upload-Geschwindigkeit, damit nichts ruckelt.', 0.5)),
         h('div', { class: 'sp' }),
-        h('details', null, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, 'Mehr Einstellungen'), h('div', { class: 'sp' }),
+        h('details', { open: more, ontoggle: e => { more = e.target.open; } }, h('summary', { style: 'cursor:pointer;color:var(--info);font-weight:600' }, 'Mehr Einstellungen'), h('div', { class: 'sp' }),
           h('div', { class: 'grid' }, num('bw_night', 'Nachts schneller (Mbit/s, 0 = wie tagsüber)', '', 0.5),
             h('label', { class: 'field s4' }, h('span', null, 'Nacht von'), h('input', { type: 'time', value: edit.night_from, onchange: e => { edit.night_from = e.target.value; mark(); } })),
             h('label', { class: 'field s4' }, h('span', null, 'Nacht bis'), h('input', { type: 'time', value: edit.night_to, onchange: e => { edit.night_to = e.target.value; mark(); } })),
@@ -26171,8 +26668,9 @@ function cloudTab() {
     const go = h('button', { class: 'btn blue', onclick: start }, 'Jetzt wiederherstellen');
     const d = dialog('Dateien aus der Cloud holen', body, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Schließen'), go]);
     async function load(p) {
+      const my = R.seq = (R.seq || 0) + 1;                 // nur die neueste Antwort zählt
       R.loading = true; drawD();
-      try { const r = await api('/api/cloud/browse?snapshot=' + R.snap + '&path=' + encodeURIComponent(p)); R.path = r.path; R.entries = r.entries; } catch (e) { fail(e); R.entries = []; }
+      try { const r = await api('/api/cloud/browse?snapshot=' + R.snap + '&path=' + encodeURIComponent(p)); if (my !== R.seq) return; R.path = r.path; R.entries = r.entries; } catch (e) { if (my !== R.seq) return; fail(e); R.entries = []; }
       R.loading = false; drawD();
     }
     function drawD() {
@@ -26181,7 +26679,7 @@ function cloudTab() {
       let acc = ''; R.path.split('/').filter(Boolean).forEach(pp => { acc += (acc ? '/' : '') + pp; const a = acc; crumbs.append(h('span', null, '/'), h('button', { onclick: () => load(a) }, pp)); });
       const list = h('div', { style: 'max-height:260px;overflow:auto' }, ...(R.loading ? [h('div', { class: 'row' }, h('span', { class: 'spin' }), 'Lade aus der Cloud …')] : R.entries.length ? R.entries.map(e => {
         const full = (R.path ? R.path + '/' : '') + e.name;
-        return h('div', { class: 'li' }, icon(e.dir ? 'folder' : 'file'), e.dir ? h('button', { class: 'btn lnk grow', style: 'text-align:left;justify-content:flex-start', onclick: () => load(full) }, e.name) : h('span', { class: 'grow nm' }, e.name),
+        return h('div', { class: 'li' }, icon(e.dir ? 'folder' : 'file'), e.dir ? h('button', { class: 'btn lnk grow', style: 'text-align:left;justify-content:flex-start', onclick: () => load(full) }, e.name) : h('span', { class: 'grow nm' }, e.name.replace(/\.rclonelink$/, ' (Verknüpfung)')),
           e.dir ? null : h('span', { class: 'hint hide-s' }, fmtB(e.size)), h('button', { class: 'btn sm ' + (R.sel === full ? 'blue' : 'grey'), onclick: () => { R.sel = full; drawD(); } }, R.sel === full ? 'Ausgewählt' : 'Auswählen'));
       }) : [h('div', { class: 'empty' }, 'Hier ist nichts.')]));
       const sel = h('select', { 'aria-label': 'Stand', onchange: e => { R.snap = e.target.value; R.sel = ''; load(''); } }, h('option', { value: 'current', selected: R.snap === 'current' }, 'Aktueller Stand (zuletzt hochgeladen)'),
@@ -26221,7 +26719,7 @@ function cloudTab() {
     drawProg();
   }
   draw();
-  return { el, update };
+  return { el, update, dirty: () => !!(edit && cs && cs.connected && JSON.stringify(edit) !== JSON.stringify(cs.config)) };
 }
 /* Datei: web/js/benutzer.js – Oberfläche, Seite Benutzer: Benutzer und Gruppen verwalten. */
 /* ===================== Seite: Benutzer ===================== */
@@ -26652,6 +27150,76 @@ function ViewServices(root) {
   return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 8000 };
 }
 
+/* Datei: web/js/platz.js – Oberfläche: Platz-Finder (oberste Karte der Seite Festplatten). */
+/* ===================== Platz-Finder ===================== */
+function spaceCard() {
+  const rows = h('div', { class: 'stack', style: 'gap:10px' }, h('div', { class: 'hint' }, 'Einen Moment …'));
+  const result = h('div', { class: 'stack pf-result' });          // bleibt derselbe Knoten, damit Aufgeklapptes offen bleibt
+  const help = h('button', { class: 'btn sm grey pf-help', type: 'button', title: 'Anleitung', 'aria-label': 'Anleitung anzeigen', onclick: () => {
+    const d = dialog('So findest du, was Platz braucht', h('ol', { class: 'steps' },
+      h('li', null, 'Drücke bei dem vollen Laufwerk auf „Was braucht Platz?“. Das kann bei großen Platten einige Minuten dauern. Eine schlafende Platte wacht dabei auf.'),
+      h('li', null, 'Die größten Ordner stehen oben. Tippe einen Ordner an, um hineinzuschauen.'),
+      h('li', null, 'Das ServerPanel löscht hier nichts. Lösche nur, was du kennst: eigene Dateien, alte Backups oder alte Spiele-Welten. Finger weg von Ordnern wie /usr, /boot, /etc oder /var/lib.')),
+      [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Schließen')]);
+  } }, '!');
+  const node = h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Speicherplatz', h('span', { class: 'r' }, help)), rows);
+  let data = null, open = null, timer = null;
+  const volName = m => m === '/' ? 'System (/)' : m;
+  const bar = (pct, cls) => h('div', { class: 'hbar ' + cls, role: 'img', 'aria-label': Math.round(pct) + ' % belegt' }, h('i', { style: 'width:' + Math.max(1, Math.min(100, pct)) + '%' }));
+  const run = fn => guardClick(async () => { try { await fn(); } catch (e) { fail(e); } });
+
+  function volume(v) {
+    const pct = v.used / Math.max(1, v.used + v.free) * 100, cls = pct >= 95 ? 'bad' : pct >= 85 ? 'warn' : 'ok';
+    const j = data.job, busy = j && j.running, mine = busy && j.mount === v.mount;
+    return h('div', { class: 'pf-vol' },
+      h('div', { class: 'pf-head' }, h('b', { class: 'pf-name' }, volName(v.mount)), h('span', { class: 'hint' }, fmtB(v.free) + ' frei von ' + fmtB(v.total)), h('span', { class: 'chip ' + cls }, Math.round(pct) + ' % voll')),
+      bar(pct, cls),
+      cls === 'ok' ? null : h('div', { class: 'notice ' + cls }, cls === 'bad' ? 'Fast voll. Räume bald auf, sonst können Programme und Backups abbrechen.' : 'Wird langsam voll.'),
+      mine ? h('div', { class: 'row wrap', style: 'gap:10px' }, h('span', { class: 'nm grow' }, 'Ich durchsuche das Laufwerk: ' + j.pct + ' % (' + nf(j.files, 0) + ' Dateien)'), h('button', { class: 'btn sm grey', onclick: run(async () => { await api('/api/space/scan', { stop: true }); await refresh(); }) }, 'Abbrechen'))
+        : h('div', { class: 'row wrap', style: 'gap:8px' },
+          v.scanned ? h('button', { class: 'btn sm blue', onclick: run(() => show(v.mount)) }, 'Ergebnis ansehen') : null,
+          h('button', { class: 'btn sm ' + (v.scanned ? 'grey' : 'blue'), disabled: busy, onclick: run(async () => { if (open && open.mount === v.mount) close(); await api('/api/space/scan', { mount: v.mount }); open = { mount: v.mount, wait: true, trail: [] }; await refresh(); }) }, v.scanned ? 'Neu durchsuchen' : 'Was braucht Platz?'),
+          v.scanned ? h('span', { class: 'hint' }, 'Stand ' + ago(v.scanned)) : null),
+      open && !open.wait && open.mount === v.mount ? result : null);                    // Ergebnis direkt unter seinem Laufwerk
+  }
+  function draw() {
+    rows.replaceChildren(...(data.volumes.length ? data.volumes.map(volume) : [h('div', { class: 'empty' }, 'Keine Laufwerke gefunden.')]));
+    if (data.job && data.job.error) rows.append(h('div', { class: 'notice bad' }, 'Das Durchsuchen hat nicht geklappt: ' + data.job.error));
+  }
+  async function refresh() {
+    data = await api('/api/space');
+    draw();
+    const busy = data.job && data.job.running;
+    if (busy && !timer) timer = setInterval(() => { if (!node.isConnected) { clearInterval(timer); timer = null; return; } refresh().catch(() => {}); }, 1500);
+    if (!busy && timer) { clearInterval(timer); timer = null; }
+    if (!busy && open && open.wait) {
+      const v = data.volumes.find(x => x.mount === open.mount);
+      if (v && v.scanned && !data.job.error) await show(open.mount); else open = null;
+    }
+  }
+  function close() { open = null; result.replaceChildren(); draw(); }
+  async function show(mount, id, trail) {
+    const r = await api('/api/space/tree?mount=' + encodeURIComponent(mount) + (id ? '&id=' + id : ''));
+    open = { mount, trail: trail || [] };
+    const total = r.size || 1;
+    const line = (name, size, label, onclick) => h(onclick ? 'button' : 'div', { class: 'pf-item' + (onclick ? ' pf-dir' : ''), type: onclick ? 'button' : null, onclick: onclick || null },
+      h('span', { class: 'pf-top' }, h('span', { class: 'pf-name', 'data-notr': '' }, (onclick ? '📁 ' : '📄 ') + name), h('b', null, fmtB(size))),
+      label ? h('span', { class: 'hint' }, label) : null,
+      h('span', { class: 'pf-bar' }, h('i', { style: 'width:' + Math.max(1, Math.min(100, size / total * 100)) + '%' })));
+    const items = [...r.dirs.map(d => ({ size: d.size, el: line(d.name, d.size, d.label, run(() => show(mount, d.id, [...open.trail, r.id]))) })), ...r.files.map(f => ({ size: f.size, el: line(f.name, f.size, '') }))].sort((a, b) => b.size - a.size);
+    const up = open.trail.length ? h('button', { class: 'btn sm grey', onclick: run(() => show(mount, open.trail[open.trail.length - 1], open.trail.slice(0, -1))) }, '← Zurück') : null;
+    result.replaceChildren(
+      h('div', { class: 'pf-head' }, up, h('b', { class: 'pf-name', 'data-notr': '' }, r.path), h('span', { class: 'hint' }, fmtB(r.size)), h('button', { class: 'btn sm grey pf-close', onclick: close }, 'Zuklappen')),
+      h('div', { class: 'pf-list' }, ...(items.length ? items.map(i => i.el) : [h('div', { class: 'hint' }, 'Hier liegt nichts Großes (alles unter 1 MB).')])),
+      r.rest > 1048576 ? h('div', { class: 'hint' }, 'Dazu viele kleine Dateien und Ordner: ' + fmtB(r.rest)) : null,
+      r.hidden > 1073741824 ? h('div', { class: 'hint' }, fmtB(r.hidden) + ' sind belegt, aber keiner Datei zugeordnet (zum Beispiel Verwaltungsdaten des Dateisystems oder gelöschte Dateien, die ein Programm noch offen hält).') : null,
+      r.denied ? h('div', { class: 'hint' }, nf(r.denied, 0) + ' Einträge konnten nicht gelesen werden.') : null,
+      r.big.length ? h('details', { class: 'fold' }, h('summary', null, 'Die größten Dateien'), h('div', { class: 'pf-list', style: 'padding-top:8px' }, ...r.big.map(f => line(f.path, f.size, '')))) : null);
+    draw();
+  }
+  refresh().catch(fail);
+  return { node, refresh: () => { if (!timer) refresh().catch(() => {}); } };
+}
 /* Datei: web/js/festplatten.js – Oberfläche, Seite Festplatten: Zustand, Tests, neue Platte, Umzug. */
 /* ===================== Seite: Festplatten ===================== */
 function ViewDisks(root) {
@@ -26869,63 +27437,69 @@ function ViewDisks(root) {
           h('span', { class: 'chips' }, ...(w.procs.length ? w.procs.map(p => chip(shortName(p), p.on ? 'warn' : '', longName(p))) : [h('span', { class: 'hint' }, 'nicht erkannt (zu kurz)')]))))));
     } else kids.push(h('div', { class: 'hint' }, 'Aufwecker: noch keiner erfasst. Wird die Platte aufgeweckt, steht hier, wer es war.'));
     return h('div', { class: 'stack', style: 'gap:10px;margin-top:12px' }, ...kids);
-  };  function card(d) {
+  };  function card(d, cls) {
     const f = facts(d), testing = !!(d.test && d.test.running);
-    return h('div', { class: 'plate s12' },
-      h('div', { class: 'pt' }, d.model || d.dev, d.system ? h('span', { class: 'chip info' }, 'System-Platte') : null, d.backup ? h('span', { class: 'chip' }, 'Backup-Platte') : null, d.clone ? h('span', { class: 'chip ' + (d.clone.ok ? 'ok' : 'warn') }, 'Klon') : null, d.cloned_to ? h('span', { class: 'chip' }, 'Original') : null, h('span', { class: 'hint', style: 'font-weight:500' }, d.dev + (d.type ? ' · ' + d.type : '') + (d.size ? ' · ' + fmtB(d.size) : '')),
-        h('span', { class: 'r' }, h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %')))),
+    const bad = d.reasons.filter(([lv]) => lv === 'bad' || lv === 'warn');
+    const short = [d.facts && d.facts.temp != null ? d.facts.temp + ' °C' : null, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft'].filter(Boolean).join(' · ');
+    return h('div', { class: 'plate disk ' + cls },
+      h('div', { class: 'pt' }, d.model || d.dev, h('span', { class: 'r' }, h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %')))),
+      h('div', { class: 'row wrap', style: 'gap:8px' }, d.system ? h('span', { class: 'chip info' }, 'System-Platte') : null, d.backup ? h('span', { class: 'chip' }, 'Backup-Platte') : null, d.clone ? h('span', { class: 'chip ' + (d.clone.ok ? 'ok' : 'warn') }, 'Klon') : null, d.cloned_to ? h('span', { class: 'chip' }, 'Original') : null,
+        h('span', { class: 'hint' }, d.dev + (d.type ? ' · ' + d.type : '') + (d.size ? ' · ' + fmtB(d.size) : ''))),
       healthBar(d.score, d.status),
-      h('div', { class: 'stack', style: 'gap:6px;margin:12px 0' }, ...d.reasons.filter(([lv, t]) => !(!d.checked && /^Noch nicht geprüft/.test(t))).map(([lv, t]) => h('div', { class: lv === 'bad' || lv === 'warn' ? 'nm' : 'hint' }, (SYM[lv] || '') + t))),
-      f.length ? h('div', { class: 'kvg' }, ...f.map(([k, v]) => h('div', { class: 'kvi' }, h('span', null, k), h('b', null, v)))) : null,
-      d.clone ? h('div', { class: 'notice ' + (d.clone.ok ? 'ok' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Das ist die geklonte Platte. '),
-        'Am ' + fmtShort(d.clone.time) + ' aus ' + ((d.clone.source && d.clone.source.model) || 'deiner alten Platte') + ' kopiert. '
-        + (d.clone.ok ? 'Die Prüfung am Ende war in Ordnung, sie sollte allein starten.' : 'Bei der Prüfung am Ende war etwas nicht in Ordnung.')
-        + (d.clone.repaired ? ' Repariert am ' + fmtShort(d.clone.repaired) + '.' : '') + (d.system ? ' Dein Server läuft gerade von dieser Platte.' : ''),
-        d.clone.ok ? null : h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue sm', onclick: () => openRepair().catch(fail) }, 'Automatisch reparieren'))) : null,
-      d.cloned_to ? h('div', { class: 'hint', style: 'margin-top:10px' }, 'Von dieser Platte wurde am ' + fmtShort(d.cloned_to.time) + ' ein Klon' + (d.cloned_to.target && d.cloned_to.target.model ? ' auf ' + d.cloned_to.target.model : '') + ' gemacht. Sie bleibt als Original unverändert.') : null,
-      d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
+      bad.length ? h('div', { class: 'stack', style: 'gap:6px' }, ...bad.map(([lv, t]) => h('div', { class: 'nm' }, (SYM[lv] || '') + t))) : null,
+      h('div', { class: 'hint' }, short),
+      d.clone && !d.clone.ok ? h('div', { class: 'notice warn' }, h('b', null, 'Das ist die geklonte Platte. '), 'Bei der Prüfung am Ende war etwas nicht in Ordnung.', h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue sm', onclick: () => openRepair().catch(fail) }, 'Automatisch reparieren'))) : null,
+      d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn') }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue', onclick: () => openClone() }, 'Auf neue Platte klonen …'))) : null,
       testBox(d),
-      h('div', { class: 'row wrap', style: 'margin:12px 0 10px;gap:8px' },
+      h('div', { class: 'row wrap', style: 'gap:8px' },
         act('Jetzt prüfen', 'blue', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
-        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
-        h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')),
-      fold('disk-' + d.dev, 'Mehr: Selbsttests, Schlaf und Zugriffe' + (d.hdd ? (d.hdd.minutes ? ' · Schlaf nach ' + d.hdd.minutes + ' Min' : ' · schläft nie von selbst') : ''),
+        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null),
+      fold('disk-' + d.dev, 'Details, Selbsttests und Schlaf',
+        h('div', { class: 'stack', style: 'gap:6px' }, ...d.reasons.filter(([lv, t]) => lv !== 'bad' && lv !== 'warn' && !(!d.checked && /^Noch nicht geprüft/.test(t))).map(([lv, t]) => h('div', { class: 'hint' }, (SYM[lv] || '') + t))),
+        f.length ? h('div', { class: 'kvg' }, ...f.map(([k, v]) => h('div', { class: 'kvi' }, h('span', null, k), h('b', null, v)))) : null,
+        d.clone && d.clone.ok ? h('div', { class: 'notice ok' }, h('b', null, 'Das ist die geklonte Platte. '),
+          'Am ' + fmtShort(d.clone.time) + ' aus ' + ((d.clone.source && d.clone.source.model) || 'deiner alten Platte') + ' kopiert. ' + 'Die Prüfung am Ende war in Ordnung, sie sollte allein starten.'
+          + (d.clone.repaired ? ' Repariert am ' + fmtShort(d.clone.repaired) + '.' : '') + (d.system ? ' Dein Server läuft gerade von dieser Platte.' : '')) : null,
+        d.cloned_to ? h('div', { class: 'hint' }, 'Von dieser Platte wurde am ' + fmtShort(d.cloned_to.time) + ' ein Klon' + (d.cloned_to.target && d.cloned_to.target.model ? ' auf ' + d.cloned_to.target.model : '') + ' gemacht. Sie bleibt als Original unverändert.') : null,
         h('div', { class: 'row wrap', style: 'gap:8px' },
           testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
-          testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
-          d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null),
+          testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); })),
         hddBox(d)));
   }
+  const space = spaceCard();
   function draw() {
     if (!data) return;
     const out = [];
+    const cl = data.clone || {};
     if (!data.smartctl) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Prüfprogramm wird eingerichtet'), h('div', { class: 'stack' }, ...smartSetupNodes(data))));
+    if (cl.running) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'notice info' }, h('b', null, (cl.dry ? 'Testlauf' : 'Klonen') + ' auf ' + cl.target + ' läuft: ' + cl.pct + ' %. '), h('button', { class: 'btn sm blue', onclick: () => openClone() }, 'Fortschritt anzeigen'))));
+    out.push(space.node);
+    if (!data.disks.length) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')));
+    const n = data.disks.length;
+    data.disks.forEach((d, i) => out.push(card(d, n % 2 && i === n - 1 ? 's12' : 's6')));     // immer zwei nebeneinander, eine einzelne letzte nimmt die ganze Breite
     const pl = data.plan;
     const timeIn = h('input', { type: 'time', value: pl.time || '03:30', disabled: !pl.time, 'aria-label': 'Uhrzeit der Prüfung', style: 'max-width:150px', onchange: e => { if (e.target.value) saveSchedule(e.target.value); } });
     const modeSel = h('select', { 'aria-label': 'Wann werden die Platten geprüft?', style: 'max-width:340px', onchange: e => saveSchedule(e.target.value === 'auto' ? '' : (timeIn.value || '03:30')) },
       h('option', { value: 'auto', selected: !pl.time }, 'Automatisch und schonend (empfohlen)'), h('option', { value: 'fixed', selected: !!pl.time }, 'Jeden Tag zu einer festen Uhrzeit'));
-    out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Wann werden die Platten geprüft?'),
+    const title = t => h('div', { class: 'nm', style: 'margin-top:8px' }, t);
+    out.push(h('div', { class: 'plate s12' }, fold('tools', 'Einstellungen und Werkzeuge: Prüfzeit, Klonen, Bewertung',
+      title('Wann werden die Platten geprüft?'),
       h('div', { class: 'row wrap', style: 'gap:12px' }, modeSel, pl.time ? h('span', { class: 'row', style: 'gap:8px' }, h('span', { class: 'hint' }, 'um'), timeIn, h('span', { class: 'hint' }, 'Uhr')) : null),
-      h('p', { class: 'hint', style: 'margin-top:10px' }, pl.time
+      h('p', { class: 'hint' }, pl.time
         ? 'Zu dieser Uhrzeit werden alle Platten geprüft (im Öko-Modus nur jeden 4. Tag). Schlafende Platten werden nicht geweckt, außer sie waren ' + nf(pl.wake_days, 0) + ' Tage nie wach.'
-        : 'Das ServerPanel prüft, wenn eine Platte sowieso wach ist, und weckt schlafende Platten nur selten. Das spart Strom und schont die Platten.')));
-    if (!data.disks.length) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')));
-    data.disks.forEach(d => out.push(card(d)));
-    const cl = data.clone || {};
-    out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Umzug auf eine neue Platte (Klonen)'),
-      cl.running ? h('div', { class: 'notice info', style: 'margin-bottom:12px' }, h('b', null, (cl.dry ? 'Testlauf' : 'Klonen') + ' auf ' + cl.target + ' läuft: ' + cl.pct + ' %. '), h('button', { class: 'btn sm blue', onclick: () => openClone() }, 'Fortschritt anzeigen')) : null,
-      h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Wird deine System-Platte alt oder schlecht, kopierst du dein ganzes Linux bei laufendem Server auf eine andere Platte. Der Testlauf zeigt vorher, was passieren würde.'),
-      h('div', { class: 'row wrap', style: 'gap:8px' }, h('button', { class: 'btn grey', onclick: () => openClone() }, 'System klonen …'), h('button', { class: 'btn grey', onclick: () => openRepair().catch(fail) }, 'Neue Platte automatisch reparieren'), h('button', { class: 'btn grey', onclick: () => openCloneHelp('') }, 'Hilfe: Die neue Platte startet nicht'))));
-    out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'So bewertet das ServerPanel'),
-      h('div', { class: 'stack', style: 'gap:6px' },
-        h('div', { class: 'hint' }, '✓ Gut (ab 90 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen. Halte ein aktuelles Backup bereit.'),
-        h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler. Sichere deine Daten und tausche sie bald aus.'),
-        h('div', { class: 'hint' }, 'Geprüft wird ' + (data.plan.time ? 'zur festen Uhrzeit' : 'etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden') + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + '. Eine Wertung ist keine Garantie, Backups bleiben wichtig.'))));
+        : 'Das ServerPanel prüft, wenn eine Platte sowieso wach ist, und weckt schlafende Platten nur selten. Das spart Strom und schont die Platten.'),
+      title('Umzug auf eine neue Platte (Klonen)'),
+      h('p', { class: 'hint' }, 'Wird deine System-Platte alt oder schlecht, kopierst du dein ganzes Linux bei laufendem Server auf eine andere Platte. Der Testlauf zeigt vorher, was passieren würde.'),
+      h('div', { class: 'row wrap', style: 'gap:8px' }, h('button', { class: 'btn grey', onclick: () => openClone() }, 'System klonen …'), h('button', { class: 'btn grey', onclick: () => openRepair().catch(fail) }, 'Neue Platte automatisch reparieren'), h('button', { class: 'btn grey', onclick: () => openCloneHelp('') }, 'Hilfe: Die neue Platte startet nicht')),
+      title('So bewertet das ServerPanel'),
+      h('div', { class: 'hint' }, '✓ Gut (ab 90 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen. Halte ein aktuelles Backup bereit.'),
+      h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler. Sichere deine Daten und tausche sie bald aus.'),
+      h('div', { class: 'hint' }, 'Geprüft wird ' + (data.plan.time ? 'zur festen Uhrzeit' : 'etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden') + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + '. Eine Wertung ist keine Garantie, Backups bleiben wichtig.'))));
     box.replaceChildren(...out);
   }
   load(false).catch(fail);
-  return { poll: () => { const ae = document.activeElement; if (!anyDialogOpen() && !(ae && box.contains(ae) && /INPUT|SELECT/.test(ae.tagName))) load(false).catch(() => {}); }, interval: 10000 };
+  return { poll: () => { const ae = document.activeElement; if (!anyDialogOpen() && !(ae && box.contains(ae) && /INPUT|SELECT/.test(ae.tagName))) { load(false).catch(() => {}); space.refresh(); } }, interval: 10000 };
 }
 
 /* Datei: web/js/netzwerk.js – Oberfläche, Seite Netzwerk: Anschlüsse, Adressen, Firewall. */
@@ -27024,7 +27598,7 @@ function fwInit(box, sumEl) {                               // Firewall im Berei
   }
   if (S.me && S.me.games) api('/api/games').then(r => { games = (r.servers || []).map(s => ({ name: s.name, port: s.port })); render(); }).catch(() => { });
   load(true);
-  return { poll: () => load(false), stop: () => { if (tick) clearInterval(tick); } };
+  return { poll: () => load(false), stop: () => { if (tick) clearInterval(tick); }, dirty: () => !!dirty() };
 }
 
 function ViewNetwork(root) {
@@ -27142,7 +27716,7 @@ function ViewNetwork(root) {
   testBox.replaceChildren(h('p', { class: 'hint' }, 'Prüft der Reihe nach: Kabel, Router, Internet, Namen und Webseiten. So siehst du, wo es hakt.'), h('div', null, h('button', { class: 'btn blue', onclick: guardClick(runCheck) }, 'Jetzt prüfen')));
   F.test.sum.textContent = 'Kabel, Router, Internet, DNS';
   drawTools(); load(); loadPorts();
-  return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000, stop: () => { clearInterval(countT); fw.stop(); } };
+  return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000, stop: () => { clearInterval(countT); fw.stop(); }, dirty: () => fw.dirty() };
 }
 
 /* Datei: web/js/fernzugriff.js – Oberfläche, Seite Fernzugriff: NetBird (Open Source). Sicherheit zuerst: nichts wird ins Internet geöffnet. */
@@ -27253,11 +27827,69 @@ function ViewRemote(root) {
   load();
   return { poll: () => { if (!anyDialogOpen()) load(); }, interval: 10000, stop: () => { clearInterval(fastT); } };
 }
+/* Datei: web/js/verlauf.js – Oberfläche, Seite Server, Bereich „Aktivitäten“: nach Tagen gruppiert, mit Suche und Filter. */
+const VERLAUF_AREAS = [                                         // Reihenfolge zählt: der erste Treffer gewinnt; was nirgends passt, ist „System“
+  ['login', 'Anmeldungen', /^(Angemeldet|Fehlgeschlagene Anmeldung|Anmeldung von)/],
+  ['spiele', 'Spiele-Server', /^Spiele/],
+  ['web', 'Webseiten', /^(Webseiten|Startadresse)/],
+  ['backup', 'Backup', /^(Backup|Cloud|rclone|Ganzer Server|Klonen|Reparatur)/],
+  ['disk', 'Festplatten und NAS', /^(NAS|Festplatte|Ruhemodus|Zugriffs-Messung|Dateisuche|smartmontools|Zeit für die Festplatten|.+ für \/dev\/\S+ gestartet)/],
+  ['net', 'Netzwerk', /^(Netzwerk|Firewall|Fernzugriff|Wake-on-LAN|Internet-Ping)/],
+  ['user', 'Benutzer', /^(Benutzer|Passwort|Gruppen? |Administrator|SSH-Schlüssel)/],
+  ['sys', 'System', /(?:)/]];
+const verlaufArea = text => VERLAUF_AREAS.find(a => a[2].test(text))[0];
+function verlaufBad(text) {                                     // Namen in „…“ zählen nicht: ein Server namens „Fehler“ ist kein Problem
+  const t = text.replace(/„[^“]*“/g, ''), test = /Backup-Selbsttest: (\d+)\/(\d+)/.exec(t);
+  return test ? test[1] !== test[2] : /fehlgeschlagen|fehler|konnte nicht|ließ sich nicht|nginx lehnt|nginx meldet|unberechtigt/i.test(t);
+}
+const verlaufDay = (back = 0) => { const d = new Date(); d.setDate(d.getDate() - back); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function verlaufDayName(day) {
+  if (day === verlaufDay()) return 'Heute';
+  if (day === verlaufDay(1)) return 'Gestern';
+  return new Date(day + 'T12:00:00').toLocaleDateString(LOC(), { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+const verlaufWhen = stamp => (stamp.slice(0, 10) === verlaufDay() ? '' : stamp.slice(8, 10) + '.' + stamp.slice(5, 7) + '. ') + stamp.slice(11, 16);
+
+function verlaufView() {
+  let entries = null, sig = null, shown = 100;
+  const q = h('input', { type: 'search', placeholder: 'Suchen, z. B. Passwort', 'aria-label': 'Im Verlauf suchen' });
+  const area = h('select', { 'aria-label': 'Bereich' }, h('option', { value: '' }, 'Alle Bereiche'), ...VERLAUF_AREAS.map(a => h('option', { value: a[0] }, a[1])));
+  const bad = h('input', { type: 'checkbox' });
+  const list = h('div', { class: 'vlist well' });
+  const draw = () => {
+    if (!entries) return;
+    const needle = q.value.trim().toLocaleLowerCase();
+    const hit = entries.filter(([t, user, text]) => (!area.value || verlaufArea(text) === area.value) && (!bad.checked || verlaufBad(text))
+      && (!needle || (t.slice(8, 10) + '.' + t.slice(5, 7) + '.' + t.slice(0, 4) + ' ' + user + ' ' + text + ' ' + trText(text)).toLocaleLowerCase().includes(needle)));
+    const rows = [];
+    let day = '', prev = null, count = 0, n = 0;
+    for (const [t, user, text] of hit) {
+      const d = t.slice(0, 10), key = d + '\n' + user + '\n' + text;
+      if (prev && prev.key === key) { prev.times.textContent = '×' + (++count); continue; }         // gleiche Meldung direkt hintereinander: nur einmal, mit Zähler
+      if (n === shown) { rows.push(h('button', { class: 'btn grey sm vmore', onclick: () => { shown += 200; draw(); } }, 'Mehr anzeigen')); break; }
+      if (d !== day) { day = d; rows.push(h('div', { class: 'vday' }, verlaufDayName(d))); }
+      const times = h('span', { class: 'vtimes', 'data-notr': '' });
+      rows.push(h('div', { class: 'vrow' + (verlaufBad(text) ? ' bad' : '') }, h('span', { class: 'vtime', 'data-notr': '' }, t.slice(11, 16)),
+        h('span', { class: 'vtext' }, h('span', null, text), ' ', times),
+        user === 'system' ? h('span', { class: 'vwho' }, 'automatisch') : user === '?' ? h('span', { class: 'vwho' }, 'unbekannt') : h('span', { class: 'vwho', 'data-notr': '' }, user)));
+      prev = { key, times }; count = 1; n++;
+    }
+    list.replaceChildren(...(rows.length ? rows : [h('div', { class: 'hint vnone' }, entries.length ? 'Nichts gefunden.' : 'Noch nichts passiert.')]));
+  };
+  const filter = () => { shown = 100; list.scrollTop = 0; draw(); };
+  q.addEventListener('input', filter); area.addEventListener('change', filter); bad.addEventListener('change', filter);
+  const el = h('div', { class: 'stack' }, h('div', { class: 'vbar' }, q, area, h('label', { class: 'vcheck' }, bad, h('span', null, 'Nur Probleme'))), list);
+  const load = async mark => {
+    if (mark !== undefined && mark === sig) return;               // nichts Neues: Liste und Rollposition bleiben stehen
+    try { entries = (await api('/api/server/verlauf')).entries; sig = mark === undefined ? sig : mark; draw(); } catch (e) { fail(e); }
+  };
+  return { el, load };
+}
 /* Datei: web/js/server.js – Oberfläche, Seite Server: Updates, Einstellungen sichern, Telegram, Selbst-Update, Entfernen. */
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
   const updBox = h('div', { class: 'stack' }), setBox = h('div', { class: 'stack' }), fanBox = h('div', { class: 'stack' }), verBox = h('div', { class: 'stack' });
-  const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), logBox = h('div', { class: 'logbox well', style: 'max-height:360px' });
+  const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), verlauf = verlaufView();
   const langBox = h('div', { class: 'stack' });
   const srvOpen = {};                                           // nur in dieser Ansicht gemerkt: nach Neu laden oder erneutem Aufrufen ist alles zugeklappt
   const fold = (key, title, id, ...body) => {                                   // ein Bereich, der sich auf- und zuklappen lässt und zugeklappt eine Kurzinfo zeigt
@@ -27267,7 +27899,8 @@ function ViewServer(root) {
     return { el: det, sum: sumEl };
   };
   const F = { lang: fold('lang', 'Sprache / Language', 'p-lang', langBox), fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
-    games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', logBox) };
+    games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', verlauf.el) };
+  F.log.el.addEventListener('toggle', () => { if (F.log.el.open) verlauf.load(); });
   const sum = (k, t) => { F[k].sum.textContent = t; };
   sum('set', 'Komplett-Sicherung mit Passwort');
   (function drawLang() {
@@ -27604,8 +28237,9 @@ function ViewServer(root) {
   async function load() {
     try {
       const d = await api('/api/server'); kv.replaceChildren(...[['Name', d.host], ['System', d.os || '–'], ['Kernel', d.kernel], ['Prozessor', d.cpu_model || d.arch], ['Angemeldet', d.sessions + (d.sessions === 1 ? ' Sitzung' : ' Sitzungen')], ['ServerPanel', 'Version ' + d.version]].flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
-      logBox.textContent = d.log.slice().reverse().join('\n') || 'Noch nichts passiert.';
-      sum('log', d.log.length ? d.log.length + (d.log.length === 1 ? ' Eintrag' : ' Einträge') : 'noch nichts passiert');
+      const last = d.log[d.log.length - 1] || '';
+      sum('log', last ? 'letzter Eintrag ' + verlaufWhen(last.slice(0, 19)) : 'noch nichts passiert');
+      if (F.log.el.open) verlauf.load(last + I18N.lang);
     } catch (e) { fail(e); }
   }
   load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();
@@ -27663,33 +28297,82 @@ async function webMakeZip(list, onStep) {                       // list: [{ path
   return new Blob([...parts, ...central, end], { type: 'application/zip' });
 }
 
+// Wo liegt in einer Dateiliste die Startseite? Liefert den Ordner davor ('' = ganz oben) oder null. Gleiche Suche wie auf dem Server (ZIP).
+function webSiteRoot(list) {
+  const parts = list.map(e => e.path.split('/'));
+  for (let n = 0; n <= 3; n++) {
+    if (parts.some(p => p.length === n + 1 && (p[n] === 'index.html' || p[n] === 'index.htm'))) return parts[0].slice(0, n).join('/');
+    if (!parts.every(p => p.length > n + 1 && p[n] === parts[0][n])) break;
+  }
+  return null;
+}
+
+function webAsk(title, text, opts) {                            // Dialog mit mehreren Antworten; liefert den Wert oder null
+  return new Promise(res => {
+    let val = null;
+    const d = dialog(title, h('p', null, text), [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), ...opts.map(([v, t, c]) => h('button', { class: 'btn ' + c, onclick: () => { val = v; d.close(); } }, t))]);
+    d.addEventListener('close', () => res(val));
+  });
+}
+
 // Lädt einen Ordner in den Ordner `folder` der Webseite `sid`. entries: [{ path: 'ordner/unter/datei.html', file }].
+// Liegt eine Startseite darin und ist das Ziel der Hauptordner, wird der Inhalt des Ordners zur Webseite (sonst kommt er als Unterordner dazu).
 // Liefert true, wenn etwas hochgeladen wurde. Gleiche Dateinamen werden überschrieben.
 async function webUploadFolder(sid, folder, entries) {
-  const okName = /^[A-Za-z0-9_+()äöüÄÖÜß\-][A-Za-z0-9._+() äöüÄÖÜß\-]{0,99}$/, blocked = /\.(php\d?|phtml|phps|cgi|asp|aspx|jsp)$/i;
+  const okName = /^(?!\.)[^\x00-\x1f\x7f\/\\<>:"|?*]{1,200}$/, blocked = /\.(php\d?|phtml|phps|cgi|asp|aspx|jsp)$/i;
   const use = [], skip = [];
   for (const e of entries) {
     const parts = e.path.split('/');
     if (parts.some(p => p.startsWith('.'))) skip.push(e.path + ' (versteckt)');
     else if (blocked.test(e.path)) skip.push(e.path + ' (Programmdatei)');
-    else if (parts.length > 11 || parts.some(p => !okName.test(p))) skip.push(e.path + ' (Name nicht erlaubt)');
+    else if (parts.length > 30 || parts.some(p => !okName.test(p))) skip.push(e.path + ' (Name nicht erlaubt)');
     else use.push(e);
   }
   const total = use.reduce((a, e) => a + e.file.size, 0);
   if (!use.length) { toast('In diesem Ordner gibt es nichts, was hochgeladen werden darf.', 'bad'); return false; }
   if (use.length > 20000 || total > 500 * 1024 * 1024) { toast('Der Ordner ist zu groß für den direkten Upload (höchstens 20.000 Dateien und 500 MB). Packe ihn als ZIP und lade das ZIP hoch.', 'bad'); return false; }
-  const top = use[0].path.split('/')[0];
+  const first = use[0].path.split('/')[0];
+  const top = use.every(e => e.path.startsWith(first + '/')) ? first : '';
+  const what = top ? 'Ordner „' + top + '“' : 'Auswahl';
   const skipNote = skip.length ? ' Nicht hochgeladen (' + skip.length + '): ' + skip.slice(0, 5).join(', ') + (skip.length > 5 ? ' …' : '') : '';
-  if (!await confirmBox('Ordner „' + top + '“ hochladen?', use.length + ' Dateien (' + fmtB(total) + ') kommen in „' + (folder || 'Hauptordner') + '“. Gleiche Dateinamen werden überschrieben.' + skipNote, 'Hochladen', 'blue')) return false;
+  const count = use.length + ' Dateien (' + fmtB(total) + ').';
+  let how = 'sub';
+  if (!folder && webSiteRoot(use) !== null) {
+    how = await webAsk(what + ' hochladen', count + ' Darin liegt eine Startseite. „Als Webseite übernehmen“ ersetzt die jetzige Seite, die bisherige Version bleibt als Sicherung.' + skipNote,
+      [...(top ? [['sub', 'Nur als Unterordner', 'grey']] : []), ['merge', 'Dazulegen', 'grey'], ['replace', 'Als Webseite übernehmen', 'go']]);
+    if (!how) return false;
+  } else if (!await confirmBox(what + ' hochladen?', count + ' Ziel: „' + (folder || 'Hauptordner') + '“. Gleiche Dateinamen werden überschrieben.' + skipNote, 'Hochladen', 'blue')) return false;
   try {
     toast('Ordner wird gepackt …', 'info');
     const blob = await webMakeZip(use);
-    toast('Lade „' + top + '“ hoch …', 'info');
+    toast('Wird hochgeladen …', 'info');
     const up = await webUpload(new File([blob], 'ordner.zip'), () => { });
-    await api('/api/web/deploy', { id: sid, upload: up, name: 'ordner.zip', folder, mode: 'merge', keep: true });
-    toast('Fertig: Ordner „' + top + '“ hochgeladen (' + use.length + ' Dateien).', 'ok');
+    await api('/api/web/deploy', { id: sid, upload: up, name: 'ordner.zip', folder, mode: how === 'replace' ? 'replace' : 'merge', keep: how === 'sub' });
+    toast('Fertig: ' + use.length + ' Dateien hochgeladen.', 'ok');
     return true;
   } catch (e) { fail(e); return false; }
+}
+
+// Hineingezogenes lesen: sind Ordner dabei, alle Dateien samt Pfad einsammeln, sonst nur die Dateien.
+async function webDropRead(dt) {
+  const roots = [...(dt.items || [])].map(i => i.kind === 'file' && i.webkitGetAsEntry ? i.webkitGetAsEntry() : null).filter(Boolean);
+  const files = [...dt.files];                                  // sofort holen: nach dem ersten „await“ ist die Liste leer
+  if (!roots.some(r => r.isDirectory)) return { files };
+  const entries = [];
+  const walk = async (e, pre) => {
+    if (entries.length > 20000) return;
+    if (e.isFile) entries.push({ path: pre + e.name, file: await new Promise((res, rej) => e.file(res, rej)) });
+    else {
+      const rd = e.createReader();
+      for (;;) {                                                // der Browser liefert höchstens 100 Einträge auf einmal
+        const part = await new Promise((res, rej) => rd.readEntries(res, rej));
+        if (!part.length || entries.length > 20000) break;
+        for (const c of part) await walk(c, pre + e.name + '/');
+      }
+    }
+  };
+  for (const r of roots) await walk(r, '');
+  return { entries };
 }
 
 async function webDownload(sid, path) {                         // path '' = die ganze Webseite als ZIP
@@ -27768,15 +28451,15 @@ function kontoAdd(D, cb, preId) {                               // „Konto hinz
       const r = await api('/api/web/konto_add', { prov: v.prov, label: v.label.trim(), a: v.a.trim(), b: v.b.trim(), host: v.host.trim(), id: v.id });
       dlg.close();
       if (t) { toast(r.active ? 'Verbunden: ' + v.host.trim() + ' ist über ' + KP[v.prov].name + ' erreichbar.' : 'Angelegt, aber der Tunnel läuft noch nicht. Sieh ins Protokoll.', r.active ? 'ok' : 'warn'); if (cb) cb(); }
-      else { toast('Konto gespeichert. Jetzt die Adresse verbinden.', 'ok'); if (cb) cb(); dnsConnect(D, r.konto, cb, v.id); }
+      else { toast('Konto gespeichert. Jetzt die Adresse verbinden.', 'ok'); if (cb) cb(); dnsConnect(D, r.konto, cb, v.id, v.prov); }
     } catch (e) { fail(e); }
   }) }, 'Konto verbinden');
   function setBtn() { go.style.display = v.prov ? '' : 'none'; }
   area.replaceChildren(kpChoose(pick, D, cb, preId, () => dlg.close())); setBtn();
   dlg = dialog('Konto hinzufügen', area, [h('button', { class: 'btn grey', onclick: () => dlg.close() }, 'Abbrechen'), go]);
 }
-function dnsConnect(D, kid, cb, preId) {                         // Adresse über ein Domain-Konto auf den Server zeigen lassen
-  const k = D.tunnel.konten.find(x => x.id === kid) || { label: '', prov: 'ionos' };
+function dnsConnect(D, kid, cb, preId, prov) {                         // Adresse über ein Domain-Konto auf den Server zeigen lassen
+  const k = D.tunnel.konten.find(x => x.id === kid) || { label: '', prov: prov || 'ionos' };
   const v = { id: preId || (D.sites[0] && D.sites[0].id), hostname: '' };
   const sel = D.sites.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Webseite'), h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...D.sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)))) : null;
   const d = dialog('Adresse über ' + (KP[k.prov] || KP.ionos).name + ' verbinden', h('div', { class: 'stack' },
@@ -27819,7 +28502,7 @@ function cfConnect(sites, preId, cb, kontenCF, preKonto) {      // Domain mit ei
   const kn = (kontenCF || []).filter(k => k.token || !k.manual);
   const v = { id: preId || (sites[0] && sites[0].id), hostname: '', token: '', label: '', remember: true, konto: preKonto === undefined ? (kn[0] ? kn[0].id : '') : preKonto };
   const sel = h('select', { 'aria-label': 'Webseite', onchange: e => { v.id = e.target.value; } }, ...sites.map(s => h('option', { value: s.id, selected: s.id === v.id }, s.name)));
-  const ksel = h('select', { 'aria-label': 'Cloudflare-Konto', onchange: e => { v.konto = e.target.value; zones = []; drawTok(); loadZones(); } }, ...kn.map(k => h('option', { value: k.id, selected: k.id === v.konto }, k.label + (k.token ? '' : ' (Token fehlt)'))), h('option', { value: '', selected: !v.konto }, 'Neues Cloudflare-Konto'));
+  const ksel = h('select', { 'aria-label': 'Cloudflare-Konto', onchange: e => { v.konto = e.target.value; v.token = ''; v.label = ''; zones = []; drawTok(); loadZones(); } }, ...kn.map(k => h('option', { value: k.id, selected: k.id === v.konto }, k.label + (k.token ? '' : ' (Token fehlt)'))), h('option', { value: '', selected: !v.konto }, 'Neues Cloudflare-Konto'));
   const area = h('div', { class: 'stack' });
   let zones = [];
   const cur = () => kn.find(k => k.id === v.konto);
@@ -28892,7 +29575,7 @@ function ViewWeb(root) {
     try { await api('/api/web/install', { what }); toast(what + ' ist installiert.', 'ok'); sig = ''; load(); } catch (e) { fail(e); }
   }
   function newSite() {
-    const v = { name: '', domains: S.me.host ? S.me.host : '', kind: 'static', proxy_port: '' };
+    const v = { name: '', domains: S.me.host && !(D.sites || []).some(x => x.domains.includes(S.me.host.toLowerCase())) ? S.me.host : '', kind: 'static', proxy_port: '' };
     const port = h('label', { class: 'field' }, h('span', null, 'Port des Programms auf diesem Server'), h('input', { type: 'text', inputmode: 'numeric', placeholder: 'z. B. 8123', oninput: e => { v.proxy_port = e.target.value; } }));
     const kind = h('select', { 'aria-label': 'Art', onchange: e => { v.kind = e.target.value; port.style.display = v.kind === 'proxy' ? '' : 'none'; } }, h('option', { value: 'static' }, 'Eigene Webseite (du lädst die Dateien hoch)'), h('option', { value: 'proxy' }, 'Weiterleitung zu einem Programm auf diesem Server'));
     port.style.display = 'none';
@@ -28904,6 +29587,7 @@ function ViewWeb(root) {
     }) }, 'Anlegen')]);
   }
   const tok = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'eyJhIjoi…', 'aria-label': 'Tunnel-Schlüssel' });
+  let advOpen = false;                                          // „Erweitert“ bleibt beim Neuzeichnen offen
   function tunnelCard() {
     const T = D.tunnel, rows = [], adv = [];
     const reload = () => { sig = ''; load(); };
@@ -28921,7 +29605,7 @@ function ViewWeb(root) {
         h('li', null, 'Trage beim Tunnel unter „Public Hostname“ deine Adresse ein (zum Beispiel www.meine-seite.de) und als Dienst „HTTP“ mit der Adresse 127.0.0.1:' + T.port + '.'), h('li', null, 'Füge dieselbe Adresse bei deiner Webseite hier unter „Adresse(n)“ hinzu.'), h('li', null, 'Füge den Schlüssel unten ein. Es entsteht ein neues Konto.'))),
       h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:240px' }, tok), h('button', { class: 'btn blue', onclick: guardClick(async () => { try { await api('/api/web/tunnel_token', { token: tok.value.trim() }); tok.value = ''; toast('Der Tunnel läuft.', 'ok'); reload(); } catch (e) { fail(e); } }) }, 'Konto anlegen')),
       h('div', { class: 'hint' }, 'Zum schnellen Ausprobieren ohne Konto gibt es bei jeder Webseite einen „Schnelltunnel“ mit zufälliger Adresse.')));
-    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', null, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand'), ...adv)));
+    rows.push(h('div', { style: 'padding:0 16px 14px' }, h('details', { open: advOpen, ontoggle: e => { advOpen = e.target.open; } }, h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Erweitert: eigener Tunnel, Schlüssel von Hand'), ...adv)));
     return h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Verbindungen ins Internet', h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, T.konten.length ? T.konten.length + (T.konten.length === 1 ? ' Konto' : ' Konten') : 'keine')), ...rows);
   }
 
@@ -29006,26 +29690,33 @@ function cfSteps() {                                          // Anleitung: Clou
     h('li', null, 'Klicke „Weiter zur Übersicht“, dann „Token erstellen“, und kopiere den Token (er wird nur einmal angezeigt, ist etwa 40 Zeichen lang und ist nicht die Konto-ID).'),
     h('li', null, 'Meldet das ServerPanel später „keine Berechtigung“, füge in der ersten Richtlinie zusätzlich „Cloudflare One Connectors“ → Edit hinzu.'));
 }
-function webUpdateSite(sid, cb) {                               // Knopf „Webseite aktualisieren“: neue ZIP- oder Einzeldatei einspielen
-  const fin = h('input', { type: 'file', style: 'display:none' });
-  document.body.append(fin);
-  fin.addEventListener('change', async () => {
-    const f = fin.files[0]; fin.remove(); if (!f) return;
-    let mode = 'merge';
-    if (/\.zip$/i.test(f.name)) {
-      mode = await new Promise(res => {
-        let v = null;
-        const d = dialog('Neue Version einspielen', h('div', { class: 'stack' }, h('p', null, '„' + f.name + '“ wird hochgeladen und ausgepackt.'),
-          h('div', { class: 'hint' }, 'Ersetzen: Der Inhalt des ZIPs wird die neue Webseite. Was nicht im ZIP steht, verschwindet. Die bisherige Version bleibt als Sicherung und lässt sich zurückholen.'), h('div', { class: 'hint' }, 'Hinzufügen: Die Dateien kommen zu den vorhandenen dazu, gleiche Namen werden überschrieben.')),
-          [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn grey', onclick: () => { v = 'merge'; d.close(); } }, 'Hinzufügen'), h('button', { class: 'btn go', onclick: () => { v = 'replace'; d.close(); } }, 'Ersetzen (empfohlen)')]);
-        d.addEventListener('close', () => res(v));
-      });
-      if (!mode) return;
-    }
-    toast('Lade „' + f.name + '“ hoch …', 'info');
-    try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: '', mode }); toast('Fertig: ' + r.msg + '.', 'ok'); if (cb) cb(); } catch (e) { fail(e); }
-  });
-  fin.click();
+function webUpdateSite(sid, cb) {                               // Knopf „Webseite aktualisieren“: ganzer Ordner, ZIP oder einzelne Datei
+  const pick = (dir, fn) => {                                   // Auswahlfenster des Browsers öffnen
+    const el = h('input', { type: 'file', style: 'display:none', multiple: dir });
+    if (dir) el.setAttribute('webkitdirectory', '');
+    document.body.append(el);
+    el.addEventListener('change', () => { const list = [...el.files]; el.remove(); if (list.length) fn(list); });
+    el.click();
+  };
+  const d = dialog('Webseite aktualisieren', h('div', { class: 'stack' }, h('p', null, 'Was möchtest du hochladen?'), h('div', { class: 'hint' }, 'Ein Ordner behält seine Unterordner. Am Handy lassen sich meist keine Ordner wählen, nimm dort ein ZIP.')),
+    [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'),
+      h('button', { class: 'btn grey', onclick: () => { d.close(); pick(false, l => webUpdateFile(sid, l[0], cb)); } }, 'ZIP oder Datei'),
+      h('button', { class: 'btn go', onclick: () => { d.close(); pick(true, async l => { if (await webUploadFolder(sid, '', l.map(f => ({ path: f.webkitRelativePath || f.name, file: f }))) && cb) cb(); }); } }, 'Ganzer Ordner')]);
+}
+async function webUpdateFile(sid, f, cb) {
+  let mode = 'merge';
+  if (/\.zip$/i.test(f.name)) {
+    mode = await new Promise(res => {
+      let v = null;
+      const d = dialog('Neue Version einspielen', h('div', { class: 'stack' }, h('p', null, '„' + f.name + '“ wird hochgeladen und ausgepackt.'),
+        h('div', { class: 'hint' }, 'Ersetzen: Der Inhalt des ZIPs wird die neue Webseite. Was nicht im ZIP steht, verschwindet. Die bisherige Version bleibt als Sicherung und lässt sich zurückholen.'), h('div', { class: 'hint' }, 'Hinzufügen: Die Dateien kommen zu den vorhandenen dazu, gleiche Namen werden überschrieben.')),
+        [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn grey', onclick: () => { v = 'merge'; d.close(); } }, 'Hinzufügen'), h('button', { class: 'btn go', onclick: () => { v = 'replace'; d.close(); } }, 'Ersetzen (empfohlen)')]);
+      d.addEventListener('close', () => res(v));
+    });
+    if (!mode) return;
+  }
+  toast('Lade „' + f.name + '“ hoch …', 'info');
+  try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: '', mode }); toast('Fertig: ' + r.msg + '.', 'ok'); if (cb) cb(); } catch (e) { fail(e); }
 }
 
 function ViewWebSite(root, sid) {
@@ -29035,18 +29726,19 @@ function ViewWebSite(root, sid) {
   const key = () => JSON.stringify(edit), dirty = () => S1 && key() !== base;
   const date = t => new Date(t * 1000).toLocaleDateString(LOC());
   const sumTxt = t => h('span', { style: 'margin-left:auto;font-weight:500;color:var(--ink3);font-size:13px' }, t);
-  async function load(force) {
+  async function load() {
     try { D = await api('/api/web'); } catch (e) { if (!D) fail(e); return; }
     if (!D.enabled) { S.me.web = false; refreshNav(); location.hash = '#/overview'; return; }
     S1 = D.sites.find(x => x.id === sid);
     if (!S1) { location.hash = '#/web'; return; }
     if (S1.kind !== 'static' && tab === 'files') tab = 'over';
-    if (!edit || (!dirty() && force !== false)) { edit = { name: S1.name, domains: S1.domains.join(', '), kind: S1.kind, proxy_port: S1.proxy_port || '', listing: S1.listing, auth_user: S1.auth_user, auth_pass: '', auth_off: false }; base = key(); }
+    // ohne eigene Änderungen immer den Stand des Servers übernehmen (sonst überschreibt „Speichern“ neue Adressen)
+    if (!edit || !dirty()) { edit = { name: S1.name, domains: S1.domains.join(', '), kind: S1.kind, proxy_port: S1.proxy_port || '', listing: S1.listing, auth_user: S1.auth_user, auth_pass: '', auth_off: false }; base = key(); }
     if (S1.kind === 'static' && !files) await loadFiles(cwd, true);
     const sg = JSON.stringify([D, edit, files, stats, range, tab]); if (sg === sig) return; sig = sg; draw();
   }
   async function loadFiles(p, quiet) {
-    try { files = await api('/api/web/files', { id: sid, path: p }); cwd = p; sig = ''; if (!quiet) draw(); } catch (e) { fail(e); }
+    try { files = await api('/api/web/files', { id: sid, path: p }); cwd = p; sig = ''; if (!quiet) draw(); } catch (e) { if (p) return loadFiles('', quiet); fail(e); }
   }
   async function save() {
     try { await api('/api/web/site_save', Object.assign({ id: sid }, edit)); toast('Gespeichert.', 'ok'); edit = null; sig = ''; await load(true); } catch (e) { fail(e); }
@@ -29066,21 +29758,30 @@ function ViewWebSite(root, sid) {
         if (!mode) continue;
       }
       toast('Lade „' + f.name + '“ hoch …', 'info');
-      try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: cwd, mode }); toast(f.name + ': ' + r.msg + '.', 'ok'); }
+      try { const up = await webUpload(f, () => { }); const r = await api('/api/web/deploy', { id: sid, upload: up, name: f.name, folder: mode === 'replace' ? '' : cwd, mode }); toast(f.name + ': ' + r.msg + '.', 'ok'); if (mode === 'replace') cwd = ''; }
       catch (e) { fail(e); }
     }
     sig = ''; await loadFiles(cwd, true); await load(false);
   }
-  async function editFile(name) {
+  let open = null;                                              // offener Editor: { ta, orig }
+  const edChanged = () => !!(open && open.ta.value !== open.orig);
+  async function editFile(name, draft) {
     const path = (cwd ? cwd + '/' : '') + name;
     let text = ''; try { text = (await api('/api/web/file_get', { id: sid, path })).text; } catch (e) { return fail(e); }
-    const ta = h('textarea', { rows: 18, spellcheck: 'false', style: 'font-family:var(--mono,monospace);width:100%;min-height:320px', 'aria-label': 'Inhalt' }, text);
-    const d = dialog(name + ' bearbeiten', ta, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => { try { await api('/api/web/file_put', { id: sid, path, text: ta.value }); d.close(); toast('Gespeichert.', 'ok'); await loadFiles(cwd, true); load(false); } catch (e) { fail(e); } }) }, 'Speichern')]);
+    const ta = h('textarea', { rows: 18, spellcheck: 'false', style: 'font-family:var(--mono,monospace);width:100%;min-height:320px', 'aria-label': 'Inhalt' }, draft === undefined ? text : draft);
+    const d = dialog(name + ' bearbeiten', ta, [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => { try { await api('/api/web/file_put', { id: sid, path, text: ta.value }); open = null; d.close(); toast('Gespeichert.', 'ok'); await loadFiles(cwd, true); load(false); } catch (e) { fail(e); } }) }, 'Speichern')]);
+    const me = open = { ta, orig: ta.value };
+    if (draft !== undefined) me.orig = text.replace(/\r\n?/g, '\n');
+    d.addEventListener('close', async () => {                   // X, Esc oder Abbrechen: Getipptes nicht stillschweigend verlieren
+      if (open !== me) return;
+      const value = ta.value, changed = value !== me.orig; open = null;
+      if (changed && box.isConnected && !await confirmBox('Änderungen verwerfen?', 'Du hast die Datei „' + name + '“ geändert und noch nicht gespeichert.', 'Verwerfen')) editFile(name, value);
+    });
   }
   function newFile() {
     const nm = h('input', { type: 'text', placeholder: 'ueber-uns.html', 'aria-label': 'Dateiname' });
     const d = dialog('Neue Textdatei', h('label', { class: 'field' }, h('span', null, 'Dateiname (.html, .css, .js, .txt …)'), nm), [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn go', onclick: guardClick(async () => {
-      try { const path = (cwd ? cwd + '/' : '') + nm.value.trim(); await api('/api/web/file_put', { id: sid, path, text: /\.html?$/i.test(path) ? '<!doctype html>\n<html lang="de">\n<head><meta charset="utf-8"><title>Neue Seite</title></head>\n<body>\n<h1>Neue Seite</h1>\n</body>\n</html>\n' : '' }); d.close(); await loadFiles(cwd, true); editFile(nm.value.trim()); } catch (e) { fail(e); }
+      try { const path = (cwd ? cwd + '/' : '') + nm.value.trim(); await api('/api/web/file_put', { id: sid, path, new: true, text: /\.html?$/i.test(path) ? '<!doctype html>\n<html lang="de">\n<head><meta charset="utf-8"><title>Neue Seite</title></head>\n<body>\n<h1>Neue Seite</h1>\n</body>\n</html>\n' : '' }); d.close(); await loadFiles(cwd, true); editFile(nm.value.trim()); } catch (e) { fail(e); }
     }) }, 'Anlegen')]);
     nm.focus();
   }
@@ -29099,7 +29800,7 @@ function ViewWebSite(root, sid) {
   async function remove() {
     const ck = h('input', { type: 'checkbox' });
     if (!await new Promise(res => { const d = dialog('Webseite „' + S1.name + '“ entfernen?', h('div', { class: 'stack' }, h('p', null, 'Die Seite ist danach nicht mehr erreichbar.'), S1.kind === 'static' ? h('label', { class: 'ck' }, ck, h('span', null, 'Auch die Dateien löschen (nicht rückgängig zu machen)')) : null), [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), h('button', { class: 'btn stop', onclick: () => { d.dataset.ok = '1'; d.close(); } }, 'Entfernen')]); d.addEventListener('close', () => res(d.dataset.ok === '1')); })) return;
-    try { await api('/api/web/site_delete', { id: sid, files: ck.checked }); toast('Entfernt.', 'ok'); location.hash = '#/web'; } catch (e) { fail(e); }
+    try { await api('/api/web/site_delete', { id: sid, files: ck.checked }); toast('Entfernt.', 'ok'); edit = JSON.parse(base); location.hash = '#/web'; } catch (e) { fail(e); }
   }
   async function loadStats() { try { const n = await api('/api/web/stats', { id: sid }); const same = stats && JSON.stringify(n) === JSON.stringify(stats); stats = n; if (tab === 'log' && !same) { calm = true; sig = ''; await load(false); calm = false; } } catch (e) { calm = false; if (!stats) fail(e); } }
   const inp = (label, k, attrs, hint) => h('label', { class: 'field' }, h('span', null, label), h('input', Object.assign({ type: 'text', value: edit[k], 'aria-label': label, oninput: e => { edit[k] = e.target.value; markDirty(); } }, attrs || {})), hint ? h('span', { class: 'hint' }, hint) : null);
@@ -29113,13 +29814,13 @@ function ViewWebSite(root, sid) {
     const chk = (kind, title, text, act) => h('div', { class: 'gmrow' }, h('div', { class: 'row', style: 'gap:12px;align-items:flex-start;flex:1;min-width:0' }, lamp(kind), h('div', { class: 'lb' }, h('b', null, title), h('div', { class: 'hint' }, text))), act || null);
     const lnk = (t, to) => h('button', { class: 'btn grey sm', onclick: () => go(to) }, t);
     return [
-      h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, S1.name, sumTxt(S1.kind === 'proxy' ? 'Weiterleitung → Port ' + S1.proxy_port : S1.files + ' Dateien · ' + fmtB(S1.size))),
+      h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, S1.name, sumTxt(S1.kind === 'proxy' ? 'Weiterleitung → Port ' + S1.proxy_port : S1.files + (S1.files === 1 ? ' Datei · ' : ' Dateien · ') + fmtB(S1.size))),
         h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, h('div', { class: 'row wrap', style: 'gap:6px' }, ...S1.urls.map(u => h('a', { class: 'chip info', href: u, target: '_blank', rel: 'noopener noreferrer' }, u.replace(/^https?:\/\//, ''))), S1.quick.url ? h('a', { class: 'chip ok', href: S1.quick.url, target: '_blank', rel: 'noopener noreferrer' }, S1.quick.url.replace('https://', '')) : null))),
         h('div', { class: 'row wrap', style: 'padding:14px 16px;gap:10px' },
           S1.kind === 'static' ? h('button', { class: 'btn go', onclick: () => webUpdateSite(sid, () => { sig = ''; files = null; load(false); }) }, icon('up'), 'Webseite aktualisieren') : null,
           h('a', { class: 'btn grey', href: S1.quick.url || S1.urls[0], target: '_blank', rel: 'noopener noreferrer' }, 'Seite öffnen'),
           S1.has_prev ? h('button', { class: 'btn grey', onclick: guardClick(async () => { if (!await confirmBox('Frühere Version zurückholen?', 'Die jetzige Version wird zur Sicherung, die frühere ist wieder online.', 'Zurückholen', 'blue')) return; try { await api('/api/web/rollback', { id: sid }); toast('Die frühere Version ist wieder online.', 'ok'); sig = ''; files = null; load(false); } catch (e) { fail(e); } }) }, 'Frühere Version zurückholen') : null),
-        S1.kind === 'static' ? h('div', { style: 'padding:0 16px 14px' }, h('div', { class: 'hint' }, 'Aktualisieren: eine ZIP-Datei mit der ganzen neuen Webseite (oder eine einzelne Datei) auswählen. Die bisherige Version bleibt als Sicherung.')) : null),
+        S1.kind === 'static' ? h('div', { style: 'padding:0 16px 14px' }, h('div', { class: 'hint' }, 'Aktualisieren: den ganzen Ordner deiner Webseite oder eine ZIP-Datei wählen, oder beides einfach hier hineinziehen. Unterordner bleiben erhalten, die bisherige Version bleibt als Sicherung.')) : null),
       h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Zustand'),
         S1.kind === 'static' ? chk(S1.has_index ? 'ok' : 'bad', S1.has_index ? 'Startseite vorhanden' : 'Startseite fehlt', S1.has_index ? 'index.html liegt im Hauptordner.' : 'Lege eine Datei „index.html“ an oder aktualisiere mit einem ZIP, in dem sie liegt.', S1.has_index ? null : lnk('Dateien', 'files')) : null,
         chk(D.nginx.active ? 'ok' : 'bad', D.nginx.active ? 'Webserver läuft' : 'Webserver läuft nicht', D.nginx.active ? 'nginx liefert die Seite aus.' : 'Oft belegt ein anderes Programm Port 80 oder 443.'),
@@ -29145,10 +29846,11 @@ function ViewWebSite(root, sid) {
       !S1.has_index ? h('div', { style: 'padding:12px 16px 0' }, h('div', { class: 'notice warn' }, 'Es fehlt eine Startseite. Lege eine Datei „index.html“ an oder lade ein ZIP hoch, in dem sie liegt.')) : null,
       h('div', { class: 'row wrap', style: 'padding:12px 16px 0;gap:4px' }, ...crumbs),
       h('div', { class: 'row wrap', style: 'padding:10px 16px 12px;gap:8px' }, fin, fdir, h('button', { class: 'btn blue sm', onclick: () => fin.click() }, icon('plus'), 'Dateien hochladen'), h('button', { class: 'btn blue sm', onclick: () => fdir.click() }, icon('plus'), 'Ordner hochladen'), h('button', { class: 'btn grey sm', onclick: newFile }, 'Neue Textdatei'), h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, cwd) }, cwd ? 'Diesen Ordner als ZIP laden' : 'Ganze Webseite als ZIP laden')),
+      files && files.more ? h('div', { style: 'padding:0 16px 10px' }, h('div', { class: 'hint' }, 'Es werden nur 500 Einträge angezeigt, ' + files.more + ' weitere sind nicht aufgelistet.')) : null,
       ...(files && files.entries.length ? files.entries.map(e => h('div', { class: 'gmrow' }, h('div', { class: 'lb' }, e.dir ? h('button', { class: 'btn lnk', style: 'font-weight:700', onclick: () => loadFiles((cwd ? cwd + '/' : '') + e.name) }, '📁 ' + e.name) : h('b', null, e.name), h('div', { class: 'hint' }, e.dir ? 'Ordner' : fmtB(e.size) + ' · ' + date(e.mtime))),
         h('div', { class: 'row', style: 'gap:6px' }, h('button', { class: 'btn grey sm', onclick: () => webDownload(sid, (cwd ? cwd + '/' : '') + e.name) }, e.dir ? 'Als ZIP' : 'Herunterladen'), e.text ? h('button', { class: 'btn grey sm', onclick: () => editFile(e.name) }, 'Bearbeiten') : null,
           h('button', { class: 'btn lnk', onclick: async () => { if (!await confirmBox('„' + e.name + '“ löschen?', e.dir ? 'Der Ordner mit allem darin wird gelöscht.' : 'Die Datei wird gelöscht.', 'Löschen')) return; try { await api('/api/web/file_delete', { id: sid, path: (cwd ? cwd + '/' : '') + e.name }); await loadFiles(cwd, true); load(false); } catch (er) { fail(er); } } }, 'Löschen')))) : [h('div', { class: 'gmrow' }, h('div', { class: 'hint' }, 'Dieser Ordner ist leer.'))]),
-      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ hinzufügen und jede Datei oder jeden Ordner (als ZIP) herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
+      h('div', { style: 'padding:10px 16px 14px' }, h('div', { class: 'hint' }, 'Hier gehören fertige Seiten hin: HTML, CSS, JavaScript, Bilder. PHP und andere Programme werden nicht ausgeführt und abgelehnt. Versteckte Dateien (wie .git oder .env) werden beim Hochladen von ZIPs und Ordnern entfernt. Ganze Ordner kannst du mit „Ordner hochladen“ wählen oder hier hineinziehen, Unterordner bleiben erhalten (am Handy geht das meist nicht, nimm dort ein ZIP). Jede Datei oder jeden Ordner (als ZIP) kannst du herunterladen. Eine ganze neue Version spielst du mit „Webseite aktualisieren“ in der Übersicht ein.')))];
   }
   function tabSet() {
     return [h('div', { class: 'gmgroup' }, h('div', { class: 'gh' }, 'Einstellungen'),
@@ -29222,8 +29924,22 @@ function ViewWebSite(root, sid) {
     }
   }
   let n_after = null, calm = false, logOpen = false;
+  const dragOk = e => S1 && S1.kind === 'static' && [...(e.dataTransfer.types || [])].includes('Files');
+  const mark = on => { box.style.outline = on ? '3px dashed var(--brand)' : ''; };
+  box.addEventListener('dragover', e => { if (dragOk(e)) { e.preventDefault(); mark(true); } });     // Ordner oder Dateien hineinziehen
+  box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) mark(false); });
+  box.addEventListener('drop', async e => {
+    if (!dragOk(e)) return;
+    e.preventDefault(); mark(false);
+    try {
+      const got = await webDropRead(e.dataTransfer);
+      if (tab !== 'files') cwd = '';
+      if (got.files) { if (got.files.length) await upload(got.files); }
+      else if (await webUploadFolder(sid, cwd, got.entries)) { sig = ''; await loadFiles(cwd, true); await load(); }
+    } catch (er) { fail(er); }
+  });
   load(true).then(() => { if (tab === 'log' && S1) loadStats(); });
-  return { poll: () => { if (!anyDialogOpen() && !dirty()) { if (tab === 'log') loadStats(); else load(false); } }, interval: 8000, dirty: () => !!dirty() };
+  return { poll: () => { if (!anyDialogOpen() && !dirty()) { if (tab === 'log') loadStats(); else load(false); } }, interval: 8000, dirty: () => !!dirty() || edChanged() };
 }
 
 const PAGES = [

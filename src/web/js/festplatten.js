@@ -215,62 +215,68 @@ function ViewDisks(root) {
           h('span', { class: 'chips' }, ...(w.procs.length ? w.procs.map(p => chip(shortName(p), p.on ? 'warn' : '', longName(p))) : [h('span', { class: 'hint' }, 'nicht erkannt (zu kurz)')]))))));
     } else kids.push(h('div', { class: 'hint' }, 'Aufwecker: noch keiner erfasst. Wird die Platte aufgeweckt, steht hier, wer es war.'));
     return h('div', { class: 'stack', style: 'gap:10px;margin-top:12px' }, ...kids);
-  };  function card(d) {
+  };  function card(d, cls) {
     const f = facts(d), testing = !!(d.test && d.test.running);
-    return h('div', { class: 'plate s12' },
-      h('div', { class: 'pt' }, d.model || d.dev, d.system ? h('span', { class: 'chip info' }, 'System-Platte') : null, d.backup ? h('span', { class: 'chip' }, 'Backup-Platte') : null, d.clone ? h('span', { class: 'chip ' + (d.clone.ok ? 'ok' : 'warn') }, 'Klon') : null, d.cloned_to ? h('span', { class: 'chip' }, 'Original') : null, h('span', { class: 'hint', style: 'font-weight:500' }, d.dev + (d.type ? ' · ' + d.type : '') + (d.size ? ' · ' + fmtB(d.size) : '')),
-        h('span', { class: 'r' }, h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %')))),
+    const bad = d.reasons.filter(([lv]) => lv === 'bad' || lv === 'warn');
+    const short = [d.facts && d.facts.temp != null ? d.facts.temp + ' °C' : null, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft'].filter(Boolean).join(' · ');
+    return h('div', { class: 'plate disk ' + cls },
+      h('div', { class: 'pt' }, d.model || d.dev, h('span', { class: 'r' }, h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %')))),
+      h('div', { class: 'row wrap', style: 'gap:8px' }, d.system ? h('span', { class: 'chip info' }, 'System-Platte') : null, d.backup ? h('span', { class: 'chip' }, 'Backup-Platte') : null, d.clone ? h('span', { class: 'chip ' + (d.clone.ok ? 'ok' : 'warn') }, 'Klon') : null, d.cloned_to ? h('span', { class: 'chip' }, 'Original') : null,
+        h('span', { class: 'hint' }, d.dev + (d.type ? ' · ' + d.type : '') + (d.size ? ' · ' + fmtB(d.size) : ''))),
       healthBar(d.score, d.status),
-      h('div', { class: 'stack', style: 'gap:6px;margin:12px 0' }, ...d.reasons.filter(([lv, t]) => !(!d.checked && /^Noch nicht geprüft/.test(t))).map(([lv, t]) => h('div', { class: lv === 'bad' || lv === 'warn' ? 'nm' : 'hint' }, (SYM[lv] || '') + t))),
-      f.length ? h('div', { class: 'kvg' }, ...f.map(([k, v]) => h('div', { class: 'kvi' }, h('span', null, k), h('b', null, v)))) : null,
-      d.clone ? h('div', { class: 'notice ' + (d.clone.ok ? 'ok' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Das ist die geklonte Platte. '),
-        'Am ' + fmtShort(d.clone.time) + ' aus ' + ((d.clone.source && d.clone.source.model) || 'deiner alten Platte') + ' kopiert. '
-        + (d.clone.ok ? 'Die Prüfung am Ende war in Ordnung, sie sollte allein starten.' : 'Bei der Prüfung am Ende war etwas nicht in Ordnung.')
-        + (d.clone.repaired ? ' Repariert am ' + fmtShort(d.clone.repaired) + '.' : '') + (d.system ? ' Dein Server läuft gerade von dieser Platte.' : ''),
-        d.clone.ok ? null : h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue sm', onclick: () => openRepair().catch(fail) }, 'Automatisch reparieren'))) : null,
-      d.cloned_to ? h('div', { class: 'hint', style: 'margin-top:10px' }, 'Von dieser Platte wurde am ' + fmtShort(d.cloned_to.time) + ' ein Klon' + (d.cloned_to.target && d.cloned_to.target.model ? ' auf ' + d.cloned_to.target.model : '') + ' gemacht. Sie bleibt als Original unverändert.') : null,
-      d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn'), style: 'margin-top:10px' }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
+      bad.length ? h('div', { class: 'stack', style: 'gap:6px' }, ...bad.map(([lv, t]) => h('div', { class: 'nm' }, (SYM[lv] || '') + t))) : null,
+      h('div', { class: 'hint' }, short),
+      d.clone && !d.clone.ok ? h('div', { class: 'notice warn' }, h('b', null, 'Das ist die geklonte Platte. '), 'Bei der Prüfung am Ende war etwas nicht in Ordnung.', h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue sm', onclick: () => openRepair().catch(fail) }, 'Automatisch reparieren'))) : null,
+      d.system && (d.status === 'bad' || d.status === 'warn') && !d.clone ? h('div', { class: 'notice ' + (d.status === 'bad' ? 'bad' : 'warn') }, h('b', null, 'Auf dieser Platte läuft dein Linux, und sie wird schlechter. '), 'Zieh dein System am besten bald auf eine andere Platte um.',
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn blue', onclick: () => openClone() }, 'Auf neue Platte klonen …'))) : null,
       testBox(d),
-      h('div', { class: 'row wrap', style: 'margin:12px 0 10px;gap:8px' },
+      h('div', { class: 'row wrap', style: 'gap:8px' },
         act('Jetzt prüfen', 'blue', async () => { if (await load(false, { dev: d.dev })) toast('Geprüft.', 'ok'); }),
-        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null,
-        h('span', { class: 'hint', style: 'margin-left:auto' }, d.checked ? 'Zuletzt geprüft ' + ago(d.checked) + (d.asleep ? ' (die Platte schläft)' : '') : 'Noch nicht geprüft')),
-      fold('disk-' + d.dev, 'Mehr: Selbsttests, Schlaf und Zugriffe' + (d.hdd ? (d.hdd.minutes ? ' · Schlaf nach ' + d.hdd.minutes + ' Min' : ' · schläft nie von selbst') : ''),
+        d.asleep ? act('Platte wecken und prüfen', 'grey', async () => { if (await load(false, { dev: d.dev, wake: true })) toast('Geprüft.', 'ok'); }) : null),
+      fold('disk-' + d.dev, 'Details, Selbsttests und Schlaf',
+        h('div', { class: 'stack', style: 'gap:6px' }, ...d.reasons.filter(([lv, t]) => lv !== 'bad' && lv !== 'warn' && !(!d.checked && /^Noch nicht geprüft/.test(t))).map(([lv, t]) => h('div', { class: 'hint' }, (SYM[lv] || '') + t))),
+        f.length ? h('div', { class: 'kvg' }, ...f.map(([k, v]) => h('div', { class: 'kvi' }, h('span', null, k), h('b', null, v)))) : null,
+        d.clone && d.clone.ok ? h('div', { class: 'notice ok' }, h('b', null, 'Das ist die geklonte Platte. '),
+          'Am ' + fmtShort(d.clone.time) + ' aus ' + ((d.clone.source && d.clone.source.model) || 'deiner alten Platte') + ' kopiert. ' + 'Die Prüfung am Ende war in Ordnung, sie sollte allein starten.'
+          + (d.clone.repaired ? ' Repariert am ' + fmtShort(d.clone.repaired) + '.' : '') + (d.system ? ' Dein Server läuft gerade von dieser Platte.' : '')) : null,
+        d.cloned_to ? h('div', { class: 'hint' }, 'Von dieser Platte wurde am ' + fmtShort(d.cloned_to.time) + ' ein Klon' + (d.cloned_to.target && d.cloned_to.target.model ? ' auf ' + d.cloned_to.target.model : '') + ' gemacht. Sie bleibt als Original unverändert.') : null,
         h('div', { class: 'row wrap', style: 'gap:8px' },
           testing ? null : act('Kurztest starten', 'grey', () => startTest(d.dev, 'short')),
-          testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); }),
-          d.system && !(d.status === 'bad' || d.status === 'warn') ? h('button', { class: 'btn sm grey', onclick: () => openClone() }, 'System klonen …') : null),
+          testing ? null : act('Langtest starten', 'grey', async () => { if (await confirmBox('Langen Test starten?', 'Der Test dauert je nach Platte ein bis mehrere Stunden und läuft im Hintergrund der Platte. Sie kann dabei etwas langsamer sein. Du siehst den Fortschritt hier.', 'Starten')) await startTest(d.dev, 'long'); })),
         hddBox(d)));
   }
+  const space = spaceCard();
   function draw() {
     if (!data) return;
     const out = [];
+    const cl = data.clone || {};
     if (!data.smartctl) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Prüfprogramm wird eingerichtet'), h('div', { class: 'stack' }, ...smartSetupNodes(data))));
+    if (cl.running) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'notice info' }, h('b', null, (cl.dry ? 'Testlauf' : 'Klonen') + ' auf ' + cl.target + ' läuft: ' + cl.pct + ' %. '), h('button', { class: 'btn sm blue', onclick: () => openClone() }, 'Fortschritt anzeigen'))));
+    out.push(space.node);
+    if (!data.disks.length) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')));
+    const n = data.disks.length;
+    data.disks.forEach((d, i) => out.push(card(d, n % 2 && i === n - 1 ? 's12' : 's6')));     // immer zwei nebeneinander, eine einzelne letzte nimmt die ganze Breite
     const pl = data.plan;
     const timeIn = h('input', { type: 'time', value: pl.time || '03:30', disabled: !pl.time, 'aria-label': 'Uhrzeit der Prüfung', style: 'max-width:150px', onchange: e => { if (e.target.value) saveSchedule(e.target.value); } });
     const modeSel = h('select', { 'aria-label': 'Wann werden die Platten geprüft?', style: 'max-width:340px', onchange: e => saveSchedule(e.target.value === 'auto' ? '' : (timeIn.value || '03:30')) },
       h('option', { value: 'auto', selected: !pl.time }, 'Automatisch und schonend (empfohlen)'), h('option', { value: 'fixed', selected: !!pl.time }, 'Jeden Tag zu einer festen Uhrzeit'));
-    out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Wann werden die Platten geprüft?'),
+    const title = t => h('div', { class: 'nm', style: 'margin-top:8px' }, t);
+    out.push(h('div', { class: 'plate s12' }, fold('tools', 'Einstellungen und Werkzeuge: Prüfzeit, Klonen, Bewertung',
+      title('Wann werden die Platten geprüft?'),
       h('div', { class: 'row wrap', style: 'gap:12px' }, modeSel, pl.time ? h('span', { class: 'row', style: 'gap:8px' }, h('span', { class: 'hint' }, 'um'), timeIn, h('span', { class: 'hint' }, 'Uhr')) : null),
-      h('p', { class: 'hint', style: 'margin-top:10px' }, pl.time
+      h('p', { class: 'hint' }, pl.time
         ? 'Zu dieser Uhrzeit werden alle Platten geprüft (im Öko-Modus nur jeden 4. Tag). Schlafende Platten werden nicht geweckt, außer sie waren ' + nf(pl.wake_days, 0) + ' Tage nie wach.'
-        : 'Das ServerPanel prüft, wenn eine Platte sowieso wach ist, und weckt schlafende Platten nur selten. Das spart Strom und schont die Platten.')));
-    if (!data.disks.length) out.push(h('div', { class: 'plate s12' }, h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')));
-    data.disks.forEach(d => out.push(card(d)));
-    const cl = data.clone || {};
-    out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Umzug auf eine neue Platte (Klonen)'),
-      cl.running ? h('div', { class: 'notice info', style: 'margin-bottom:12px' }, h('b', null, (cl.dry ? 'Testlauf' : 'Klonen') + ' auf ' + cl.target + ' läuft: ' + cl.pct + ' %. '), h('button', { class: 'btn sm blue', onclick: () => openClone() }, 'Fortschritt anzeigen')) : null,
-      h('p', { class: 'hint', style: 'margin-bottom:12px' }, 'Wird deine System-Platte alt oder schlecht, kopierst du dein ganzes Linux bei laufendem Server auf eine andere Platte. Der Testlauf zeigt vorher, was passieren würde.'),
-      h('div', { class: 'row wrap', style: 'gap:8px' }, h('button', { class: 'btn grey', onclick: () => openClone() }, 'System klonen …'), h('button', { class: 'btn grey', onclick: () => openRepair().catch(fail) }, 'Neue Platte automatisch reparieren'), h('button', { class: 'btn grey', onclick: () => openCloneHelp('') }, 'Hilfe: Die neue Platte startet nicht'))));
-    out.push(h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'So bewertet das ServerPanel'),
-      h('div', { class: 'stack', style: 'gap:6px' },
-        h('div', { class: 'hint' }, '✓ Gut (ab 90 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen. Halte ein aktuelles Backup bereit.'),
-        h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler. Sichere deine Daten und tausche sie bald aus.'),
-        h('div', { class: 'hint' }, 'Geprüft wird ' + (data.plan.time ? 'zur festen Uhrzeit' : 'etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden') + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + '. Eine Wertung ist keine Garantie, Backups bleiben wichtig.'))));
+        : 'Das ServerPanel prüft, wenn eine Platte sowieso wach ist, und weckt schlafende Platten nur selten. Das spart Strom und schont die Platten.'),
+      title('Umzug auf eine neue Platte (Klonen)'),
+      h('p', { class: 'hint' }, 'Wird deine System-Platte alt oder schlecht, kopierst du dein ganzes Linux bei laufendem Server auf eine andere Platte. Der Testlauf zeigt vorher, was passieren würde.'),
+      h('div', { class: 'row wrap', style: 'gap:8px' }, h('button', { class: 'btn grey', onclick: () => openClone() }, 'System klonen …'), h('button', { class: 'btn grey', onclick: () => openRepair().catch(fail) }, 'Neue Platte automatisch reparieren'), h('button', { class: 'btn grey', onclick: () => openCloneHelp('') }, 'Hilfe: Die neue Platte startet nicht')),
+      title('So bewertet das ServerPanel'),
+      h('div', { class: 'hint' }, '✓ Gut (ab 90 %): keine Auffälligkeiten.'), h('div', { class: 'hint' }, '⚠ Beobachten (60 bis 89 %): erste Warnzeichen. Halte ein aktuelles Backup bereit.'),
+      h('div', { class: 'hint' }, '✕ Austauschen (unter 60 %): die Platte hat Fehler. Sichere deine Daten und tausche sie bald aus.'),
+      h('div', { class: 'hint' }, 'Geprüft wird ' + (data.plan.time ? 'zur festen Uhrzeit' : 'etwa alle ' + nf(data.plan.every_h, 0) + ' Stunden') + (data.plan.eco ? ' (im Öko-Modus seltener)' : '') + '. Eine Wertung ist keine Garantie, Backups bleiben wichtig.'))));
     box.replaceChildren(...out);
   }
   load(false).catch(fail);
-  return { poll: () => { const ae = document.activeElement; if (!anyDialogOpen() && !(ae && box.contains(ae) && /INPUT|SELECT/.test(ae.tagName))) load(false).catch(() => {}); }, interval: 10000 };
+  return { poll: () => { const ae = document.activeElement; if (!anyDialogOpen() && !(ae && box.contains(ae) && /INPUT|SELECT/.test(ae.tagName))) { load(false).catch(() => {}); space.refresh(); } }, interval: 10000 };
 }
 

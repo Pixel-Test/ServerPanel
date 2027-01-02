@@ -94,7 +94,7 @@ function fwInit(box, sumEl) {                               // Firewall im Berei
   }
   if (S.me && S.me.games) api('/api/games').then(r => { games = (r.servers || []).map(s => ({ name: s.name, port: s.port })); render(); }).catch(() => { });
   load(true);
-  return { poll: () => load(false), stop: () => { if (tick) clearInterval(tick); } };
+  return { poll: () => load(false), stop: () => { if (tick) clearInterval(tick); }, dirty: () => !!dirty() };
 }
 
 function ViewNetwork(root) {
@@ -212,6 +212,6 @@ function ViewNetwork(root) {
   testBox.replaceChildren(h('p', { class: 'hint' }, 'Prüft der Reihe nach: Kabel, Router, Internet, Namen und Webseiten. So siehst du, wo es hakt.'), h('div', null, h('button', { class: 'btn blue', onclick: guardClick(runCheck) }, 'Jetzt prüfen')));
   F.test.sum.textContent = 'Kabel, Router, Internet, DNS';
   drawTools(); load(); loadPorts();
-  return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000, stop: () => { clearInterval(countT); fw.stop(); } };
+  return { poll: () => { if (!anyDialogOpen()) { load(); fw.poll(); } }, interval: 4000, stop: () => { clearInterval(countT); fw.stop(); }, dirty: () => fw.dirty() };
 }
 

@@ -1,0 +1,20 @@
+/* Datei: web/css/platz.css – Seite Festplatten: Platz-Finder und kompakte Plattenkarten */
+.pf-vol{display:flex;flex-direction:column;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--line2)}
+.pf-vol:last-child{border-bottom:0;padding-bottom:0}
+.pf-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.pf-name{overflow-wrap:anywhere;min-width:0}
+.pf-head .pf-name{flex:1 1 140px}
+.pf-help{font-weight:800;min-width:38px}
+.pf-result{gap:10px}
+.pf-result:not(:empty){margin-top:14px;padding-top:14px;border-top:1px solid var(--line2)}
+.pf-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:6px 18px}
+.pf-item{display:flex;flex-direction:column;gap:4px;align-content:start;text-align:left;font:inherit;color:inherit;background:var(--well);border:1px solid var(--line2);border-radius:10px;padding:9px 12px;min-width:0}
+.pf-dir{cursor:pointer}
+.pf-dir:hover{border-color:var(--info)}
+.pf-top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.pf-top b{white-space:nowrap}
+.pf-bar{display:block;height:4px;border-radius:4px;background:var(--line2);overflow:hidden;margin-top:auto}
+.pf-bar i{display:block;height:100%;background:var(--info)}
+.disk .pt{flex-wrap:wrap}
+.disk{display:flex;flex-direction:column;gap:10px}
+.disk>.fold{margin-top:auto}

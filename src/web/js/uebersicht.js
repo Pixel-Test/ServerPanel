@@ -3,40 +3,30 @@
 function ViewOverview(root) {
   const admin = S.me.admin;
   let m = null, bk = null, sortBy = 'cpu', busy = false;
-  const items = [
-    { id: 'cpu', name: 'Prozessor', go: 'p-cpu' }, { id: 'ram', name: 'Arbeitsspeicher', go: 'p-ram' },
-    { id: 'disk', name: 'Festplatten', go: 'p-disk' }, { id: 'hl', name: 'Plattenzustand', page: 'disks' }, { id: 'temp', name: 'Temperatur', go: 'p-temp' },
-    { id: 'svc', name: 'Dienste', page: 'services' }, { id: 'bk', name: 'Backup', page: 'backup' },
-  ].filter(i => admin || !['svc', 'bk', 'hl'].includes(i.id));
-  const lampRow = h('div', { class: 'plate lamps' + (S.lampTested ? '' : ' test'), style: `--n:${items.length}` });
-  const lm = {};
-  items.forEach((it, i) => {
-    const l = lamp(''); l.style.setProperty('--d', (i * 0.16) + 's');
-    const v = h('span', null, '…');
-    const el = h('button', { class: 'lm', type: 'button', onclick: () => { if (it.page) location.hash = '#/' + it.page + (it.id === 'svc' && m && m.failed_services ? '/bad' : ''); else document.getElementById(it.go)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, l, h('b', null, it.name), v);
-    lm[it.id] = { l, v }; lampRow.append(el);
-  });
-  S.lampTested = true;
+  const rings = {};
+  const ringRow = h('div', { class: 'ov-rings' }, ...[['cpu', 'Prozessor', 'p-perf'], ['ram', 'Arbeitsspeicher', 'p-perf'], ['temp', 'Temperatur', 'p-temp'], ['disk', 'Festplatten', 'p-disk']].map(([id, name, go]) => {
+    const val = h('span', null, '…'), ring = h('span', { class: 'ov-ring' }, val), sub = h('span', { class: 'hint' }, '');
+    rings[id] = { ring, val, sub };
+    return h('button', { class: 'plate ov-tile', type: 'button', onclick: () => document.getElementById(go)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }, ring, h('span', { class: 'ov-txt' }, h('b', null, name), sub));
+  }));
+  function setRing(id, kind, pct, val, sub) { const r = rings[id]; r.ring.className = 'ov-ring ' + kind; r.ring.style.setProperty('--p', Math.max(0, Math.min(100, pct))); r.val.textContent = val; r.sub.textContent = sub; }
+  const pillRow = h('div', { class: 'ov-pills' });
+  let pillSig = '';
+  function drawPills(list) {
+    const sig = JSON.stringify(list); if (sig === pillSig) return; pillSig = sig;
+    pillRow.replaceChildren(...list.map(x => h('div', { class: 'ov-pill ' + x.level, title: x.tip || '' }, lamp(x.level === 'off' ? '' : x.level), h('b', null, h('span', null, x.label), ': ', h('span', null, x.value)), x.go && (x.level === 'warn' || x.level === 'bad') ? h('a', { class: 'btn blue sm', href: x.go }, x.btn || 'Ansehen') : null)));
+  }
 
-  const headLamp = lamp('', 'xl'), title = h('h1', { class: 'h1' }, 'Einen Moment …'), sub = h('p', { class: 'sub' }, '');
+  const title = h('h1', { class: 'h1' }, 'Einen Moment …'), sub = h('p', { class: 'sub' }, '');
   const uptimeChip = h('span', { class: 'chip' }, '');
-  const hd = h('div', { class: 'head' }, h('div', { class: 'row', style: 'gap:18px;align-items:center' }, headLamp, h('div', null, title, sub)), uptimeChip);
+  const hd = h('div', { class: 'head ov-head' }, h('div', { class: 'hrow' }, h('span', { class: 'hicon' }, icon('gauge')), h('div', { style: 'min-width:0' }, title, sub)), h('div', { class: 'row wrap ov-right', style: 'gap:8px' }, uptimeChip));
 
-  // Prozessor
-  const cpuBig = h('span', { class: 'big' }, '0'), cpuLed = led(40), cores = h('div', { class: 'cores' }), loadT = h('div', { class: 'lbl' }), cpuModel = h('span', { class: 'hint', style: 'display:block;text-align:right;font-weight:500;line-height:1.25' }, '');
-  const cpuMhzBig = h('span', { class: 'big', style: 'font-size:46px' }, ''), cpuMhzUnit = h('span', { class: 'unit', style: 'font-size:22px' }, ''), cpuMhzT = h('div', { class: 'lbl' });
-  const cpuMhzBox = h('span', { class: 'row', style: 'gap:2px;align-items:baseline;margin-left:26px;flex-wrap:nowrap', title: 'Aktueller Takt des Prozessors' }, cpuMhzBig, cpuMhzUnit);
-  cpuMhzBox.hidden = true;
-  const cpuPlate = h('div', { class: 'plate s7', id: 'p-cpu' }, h('div', { class: 'pt' }, 'Prozessor', h('span', { class: 'r', style: 'flex:1 1 0;min-width:0' }, cpuModel)),
-    h('div', { class: 'rd' }, cpuBig, h('span', { class: 'unit' }, '%'), cpuMhzBox), loadT, cpuMhzT, h('div', { class: 'sp' }), h('div', { class: 'well' }, cpuLed), cores);
-  // Speicher
-  const ramBig = h('span', { class: 'big' }, '0'), ramUnit = h('span', { class: 'unit' }, 'GB'), ramLed = led(30), ramOf = h('div', { class: 'lbl' }), swapT = h('div', { class: 'lbl' }), swapLed = led(30, 'sm');
-  const ramPlate = h('div', { class: 'plate s5', id: 'p-ram' }, h('div', { class: 'pt' }, 'Arbeitsspeicher'),
-    h('div', { class: 'rd' }, ramBig, ramUnit), ramOf, h('div', { class: 'sp' }), h('div', { class: 'well' }, ramLed), h('div', { class: 'sp' }), swapT, swapLed);
-  // Verlauf
-  const ch = chart([{ color: 'var(--info)' }, { color: 'var(--teal)', fill: false }]);
-  const histPlate = h('div', { class: 'plate s8' }, h('div', { class: 'pt' }, 'Verlauf der letzten 10 Minuten'), ch,
-    h('div', { class: 'key' }, h('span', null, h('i', { style: 'background:var(--info)' }), 'Prozessor'), h('span', null, h('i', { style: 'background:var(--teal)' }), 'Arbeitsspeicher')));
+  // Leistung: Verlauf, Kerne, Takt und Arbeitsspeicher in einer Karte
+  const ch = chart([{ color: 'var(--info)' }, { color: 'var(--teal)', fill: false }], 110);
+  const cores = h('div', { class: 'cores' }), loadT = h('div', { class: 'hint' }), cpuMhzT = h('div', { class: 'hint' }), cpuModel = h('div', { class: 'hint' });
+  const ramOf = h('div', { class: 'hint' }), swapT = h('div', { class: 'hint' }), swapLed = led(30, 'sm');
+  const perfPlate = h('div', { class: 'plate s4', id: 'p-perf' }, h('div', { class: 'pt' }, 'Leistung', h('span', { class: 'r hint' }, '10 Minuten')),
+    h('div', { class: 'stack', style: 'gap:6px' }, ch, h('div', { class: 'key' }, h('span', null, h('i', { style: 'background:var(--info)' }), 'Prozessor'), h('span', null, h('i', { style: 'background:var(--teal)' }), 'Arbeitsspeicher')), cores, ramOf, swapT, swapLed, loadT, cpuMhzT, cpuModel));
   // Netzwerk
   const rxT = h('span', { class: 'big sm' }, '0'), txT = h('span', { class: 'big sm' }, '0'), netCh = chart([{ color: 'var(--teal)' }, { color: 'var(--info)', fill: false }], 90), netIf = h('div', { class: 'lbl' }), pingBox = h('div', { class: 'row', style: 'gap:4px 8px;flex-wrap:wrap;align-items:center;margin-top:6px;font-size:13px', title: 'Antwortzeit ins Internet (Cloudflare und Google), alle 10 Sekunden gemessen' });
   const netPlate = h('div', { class: 'plate s4' }, h('div', { class: 'pt' }, 'Netzwerk'),
@@ -44,11 +34,13 @@ function ViewOverview(root) {
   // Temperatur
   const tempBox = h('div', { class: 'stack' });
   let tempSig = '', diskSig = '';                              // nur neu zeichnen, wenn sich etwas Sichtbares ändert (sonst blinken die LED-Balken bei jeder Abfrage)
+  let hlOpen = false;
   let tempOpen = false;                                      // Aufgeklapptes merkt sich nur diese eine Ansicht: Neu laden oder wieder aufrufen klappt alles zu
-  const tempPlate = h('div', { class: 'plate s5', id: 'p-temp' }, h('div', { class: 'pt' }, 'Temperatur'), tempBox);
+  const tempPlate = h('div', { class: 'plate s4', id: 'p-temp' }, h('div', { class: 'pt' }, 'Temperatur'), tempBox);
   // Festplatten
   const diskBox = h('div');
-  const diskPlate = h('div', { class: 'plate s7', id: 'p-disk' }, h('div', { class: 'pt' }, 'Festplatten'), diskBox);
+  const hlBox = h('div', { class: 'stack', style: 'gap:12px' });
+  const diskPlate = h('div', { class: 'plate s4', id: 'p-disk' }, h('div', { class: 'pt' }, 'Festplatten', admin ? h('span', { class: 'r' }, h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details')) : null), diskBox, admin ? h('div', { class: 'ov-health' }, h('div', { class: 'nm' }, 'Zustand'), hlBox) : null);
   // Strom und Öko-Modus
   const pwBig = h('span', { class: 'big' }, '–'), pwSrc = h('div', { class: 'lbl' }), pwDay = h('div', { class: 'nm' }), pwMonth = h('div', { class: 'hint' }), pwNote = h('div', { class: 'hint' });
   const pwEcoTxt = h('div', { class: 'hint' }), pwSave = h('div', { class: 'stack', style: 'gap:6px' });
@@ -57,10 +49,11 @@ function ViewOverview(root) {
   const pwSet = admin ? h('button', { class: 'btn grey sm', onclick: () => openPower() }, 'Einstellungen') : null;
   const pwHist = h('button', { class: 'btn grey sm', onclick: () => openPowerHistory() }, icon('gauge'), 'Verlauf');
   pwBig.style.cursor = 'pointer'; pwBig.title = 'Klicken: Verlauf anzeigen'; pwBig.onclick = () => openPowerHistory();
-  const pwrPlate = h('div', { class: 'plate s12', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus', h('span', { class: 'r row', style: 'gap:8px' }, pwHist, pwSet)),
-    h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1fr;gap:26px' },
-      h('div', { class: 'stack', style: 'gap:8px' }, h('div', { class: 'rd' }, pwBig, h('span', { class: 'unit' }, 'Watt'), pwBadge), pwSrc, pwDetect, pwDay, pwMonth, pwNote),
-      h('div', { class: 'stack', style: 'gap:10px' }, h('div', { class: 'row' }, ecoSw, h('span', { class: 'nm' }, 'Öko-Modus')), pwEcoTxt, pwSave)));
+  const pwGain = h('div', { class: 'nm' });
+  const pwrPlate = h('div', { class: 'plate s4', id: 'p-pwr' }, h('div', { class: 'pt' }, 'Stromverbrauch und Öko-Modus'),
+    h('div', { class: 'stack', style: 'gap:8px' }, h('div', { class: 'rd' }, pwBig, h('span', { class: 'unit' }, 'Watt'), pwBadge), h('div', { class: 'row' }, ecoSw, h('span', { class: 'nm' }, 'Öko-Modus')), pwDay, pwGain, pwMonth, pwNote,
+      h('div', { class: 'row wrap', style: 'gap:8px' }, pwHist, pwSet),
+      h('details', { class: 'adv' }, h('summary', null, 'Mehr dazu'), h('div', { class: 'advb stack', style: 'gap:8px' }, pwSrc, pwDetect, pwEcoTxt, pwSave))));
   const fmtWh = wh => wh >= 1000 ? nf(wh / 1000, 2) + ' kWh' : Math.round(wh) + ' Wh';
   const fmtEur = (wh, price) => '≈ ' + nf(wh / 1000 * price, 2) + ' €';
   // Verlauf des Stromverbrauchs: Linie über die Zeit, Spitzen, Öko-Zeiten, Hochrechnung und „Wann verbrauchst du viel?“
@@ -179,7 +172,8 @@ function ViewOverview(root) {
       body.replaceChildren(...kids.filter(Boolean));
     }
     load();
-  }  function openPower() {
+  }
+  function openPower() {
     const pw = m && m.power; if (!pw || !pw.settings) return;
     const s = pw.settings, v = { price: pw.eco.price, hdd_w: s.hdd_w, base_w: s.base_w, idle_w: s.idle_w, max_w: s.max_w, plug_url: s.plug_url, plug_user: s.plug_user || '', plug_pass: '', extras: {} };
     s.extras.forEach(x => { v.extras[x.key] = x.on; });
@@ -213,8 +207,8 @@ function ViewOverview(root) {
   let nasOn = false;
   const nStat = h('div', { class: 'stack', style: 'gap:8px' }), nUsers = h('div', { class: 'stack', style: 'gap:10px' });
   const nasScan = admin ? h('button', { class: 'btn grey sm', onclick: guardClick(async () => { try { await api('/api/nas/usage/scan', {}); toast('Die Belegung wird berechnet. Bei vielen Dateien dauert das ein paar Minuten.', 'ok'); } catch (e) { fail(e); } }) }, 'Neu berechnen') : null;
-  const nasPlate = h('div', { class: 'plate s12', id: 'p-nas' }, h('div', { class: 'pt' }, 'NAS-Speicher', h('span', { class: 'r row', style: 'gap:8px' }, nasScan, admin ? h('a', { class: 'btn grey sm', href: '#/nas' }, 'NAS') : null)),
-    h('div', { class: 'grid2', style: 'grid-template-columns:1fr 1.6fr;gap:26px;align-items:start' }, nStat, nUsers));
+  const nasPlate = h('div', { class: 'plate s4', id: 'p-nas' }, h('div', { class: 'pt' }, 'NAS-Speicher', h('span', { class: 'r row', style: 'gap:8px' }, nasScan, admin ? h('a', { class: 'btn grey sm', href: '#/nas' }, 'NAS') : null)),
+    h('div', { class: 'ov-nas' }, nStat, nUsers));
   function drawNas(nb) {
     if (!nb) return;
     const used = Math.max(0, nb.total - nb.free), pct = nb.total ? used / nb.total * 100 : 0, ch = (cls, t) => h('span', { class: 'chip ' + cls }, t);
@@ -230,46 +224,45 @@ function ViewOverview(root) {
   }
   // Prozesse
   const procBody = h('tbody'), sortCpu = h('button', { class: 'btn sm blue', onclick: () => { sortBy = 'cpu'; draw(); } }, 'Nach Prozessor'), sortMem = h('button', { class: 'btn sm grey', onclick: () => { sortBy = 'mem'; draw(); } }, 'Nach Speicher');
-  const procPlate = h('div', { class: 'plate s12' }, h('div', { class: 'pt' }, 'Was gerade am meisten arbeitet', h('span', { class: 'r row', style: 'gap:8px' }, sortCpu, sortMem)),
+  const procPlate = h('div', { class: 'plate s8' }, h('div', { class: 'pt' }, 'Was gerade am meisten arbeitet', h('span', { class: 'r row', style: 'gap:8px' }, sortCpu, sortMem)),
     h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Programm'), h('th', { class: 'hide-s' }, 'Benutzer'), h('th', null, 'Prozessor'), h('th', { class: 'r' }, 'Speicher'))), procBody));
 
   // ---- Überwachung (eigene Wächter) und Anordnung der Startseite
-  const TITLES = { watch: 'Überwachung', cpu: 'Prozessor', ram: 'Arbeitsspeicher', hist: 'Verlauf', net: 'Netzwerk', temp: 'Temperatur', disk: 'Festplatten (Platz)', health: 'Festplatten-Zustand', pwr: 'Strom', nas: 'NAS-Speicher', proc: 'Prozesse' };
-  const DEFAULT_SIZE = { watch: 12, cpu: 7, ram: 5, hist: 8, net: 4, temp: 5, disk: 7, health: 12, pwr: 12, nas: 12, proc: 12 };
+  const TITLES = { watch: 'Überwachung', disk: 'Festplatten', perf: 'Leistung', pwr: 'Strom', net: 'Netzwerk', temp: 'Temperatur', nas: 'NAS-Speicher', proc: 'Prozesse' };
+  const DEFAULT_SIZE = { watch: 4, disk: 4, perf: 4, pwr: 4, net: 4, temp: 4, nas: 4, proc: 8 };
   const SIZE_NAMES = [[0, 'Standard'], [4, 'Klein (⅓)'], [6, 'Mittel (½)'], [8, 'Groß (⅔)'], [12, 'Ganze Breite']];
-  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 12, cpu: 6, ram: 6, hist: 12, net: 6, temp: 6, disk: 6, health: 6, pwr: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, cpu: 12, ram: 12, hist: 12, net: 12, temp: 12, disk: 12, health: 12, pwr: 12, nas: 12, proc: 12 }]];
+  const PRESETS = [['Standard', {}], ['Kompakt: zwei nebeneinander', { watch: 6, disk: 6, perf: 6, pwr: 6, net: 6, temp: 6, nas: 6, proc: 12 }], ['Alles untereinander', { watch: 12, disk: 12, perf: 12, pwr: 12, net: 12, temp: 12, nas: 12, proc: 12 }]];
   const KINDS = [['port', 'Port eines Servers'], ['http', 'Webseite'], ['service', 'Dienst (systemd)'], ['process', 'Programm']];
   const kindsNow = () => KINDS.concat(S.me.games ? [['game', 'Spiele-Server']] : []);
   const KIND_TXT = { port: 'Server-Port', http: 'Webseite', service: 'Dienst', process: 'Programm', game: 'Spiele-Server' };
-  const DEFAULT_ORDER = ['watch', 'cpu', 'ram', 'hist', 'net', 'temp', 'disk', 'health', 'pwr', 'nas', 'proc'];
+  const DEFAULT_ORDER = ['watch', 'disk', 'perf', 'pwr', 'net', 'temp', 'nas', 'proc'];
   let W = { items: [], now: 0, max: 40, layout: { order: DEFAULT_ORDER.slice(), hidden: [], sizes: {} } }, editMode = false, layoutSig = '';
   const strip = x => { const o = { id: x.id, name: x.name, kind: x.kind }; for (const k of ['host', 'port', 'url', 'target']) if (x[k] != null) o[k] = x[k]; o.notify = x.notify !== false; return o; };
   const sinceTxt = s => { const d = Math.max(0, (W.now || Math.floor(Date.now() / 1000)) - s); return d < 60 ? 'gerade eben' : fmtDur(d); };
   const wBox = h('div', { class: 'wgrid' });
   const addBtn = h('button', { class: 'btn blue sm', onclick: () => openWatch(null) }, icon('plus'), 'Hinzufügen');
-  const watchPlate = h('div', { class: 'plate s12', id: 'p-watch' }, h('div', { class: 'pt' }, 'Überwachung', admin ? h('span', { class: 'r row', style: 'gap:8px' }, addBtn) : null), wBox);
-  // Festplatten-Zustand (SMART)
-  const hlBox = h('div', { class: 'stack', style: 'gap:14px' });
-  const hlGo = h('a', { class: 'btn grey sm', href: '#/disks' }, 'Alle Details');
-  const healthPlate = h('div', { class: 'plate s12', id: 'p-health' }, h('div', { class: 'pt' }, 'Festplatten-Zustand', h('span', { class: 'r' }, hlGo)), hlBox);
-  const plates = { watch: watchPlate, cpu: cpuPlate, ram: ramPlate, hist: histPlate, net: netPlate, temp: tempPlate, disk: diskPlate, health: healthPlate, pwr: pwrPlate, nas: nasPlate, proc: procPlate };
+  const watchPlate = h('div', { class: 'plate s4', id: 'p-watch' }, h('div', { class: 'pt' }, 'Überwachung', admin ? h('span', { class: 'r row', style: 'gap:8px' }, addBtn) : null), wBox);
+  const plates = { watch: watchPlate, disk: diskPlate, perf: perfPlate, pwr: pwrPlate, net: netPlate, temp: tempPlate, nas: nasPlate, proc: procPlate };
   Object.keys(plates).forEach(k => plates[k].dataset.lid = k);
-  const gridEl = h('div', { class: 'grid' });
+  const gridEl = h('div', { class: 'grid ov-grid' });
   const arrBtn = h('button', { class: 'btn grey sm', onclick: () => openArrange() }, icon('edit'), 'Startseite anpassen');
-  if (admin) hd.append(h('div', { class: 'row', style: 'gap:8px' }, arrBtn));
+  if (admin) hd.querySelector('.ov-right').append(arrBtn);
   async function saveLayout() { try { const r = await api('/api/layout/save', W.layout); W.layout = r.layout; layoutSig = JSON.stringify(W.layout); } catch (e) { fail(e); } }
   function moveIn(arr, id, d) { const i = arr.indexOf(id), j = i + d; if (i < 0 || j < 0 || j >= arr.length) return false; arr.splice(i, 1); arr.splice(j, 0, id); return true; }
   function moveBefore(arr, id, target) { if (id === target) return false; const i = arr.indexOf(id); if (i < 0 || arr.indexOf(target) < 0) return false; arr.splice(i, 1); arr.splice(arr.indexOf(target), 0, id); return true; }
   const sizeOf = id => (W.layout.sizes || {})[id] || DEFAULT_SIZE[id];
+  const mid = window.matchMedia('(min-width:981px) and (max-width:1180px)');
+  mid.addEventListener('change', function again() { if (!gridEl.isConnected) { mid.removeEventListener('change', again); return; } arrange(); });
   function arrange() {
-    const { order, hidden } = W.layout; const nodes = [];
+    const { order, hidden } = W.layout; const shown = [];
     order.forEach(id => {
-      const p = plates[id]; if (!p) return;
-      if (hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'health' && !admin) || (id === 'nas' && !nasOn)) return;
-      ['s4', 's5', 's6', 's7', 's8', 's12'].forEach(c => p.classList.remove(c)); p.classList.add('s' + sizeOf(id));
-      nodes.push(p);
+      if (!plates[id] || hidden.includes(id) || (id === 'watch' && !admin && !W.items.length) || (id === 'nas' && !nasOn)) return;
+      shown.push({ p: plates[id], n: mid.matches && sizeOf(id) === 4 ? 6 : sizeOf(id) });
     });
-    gridEl.replaceChildren(...nodes);
+    let used = 0;
+    shown.forEach((x, i) => { used += x.n; const next = shown[i + 1]; if (!next || used + next.n > 12) { const wide = x.n + 12 - used; if ([6, 8, 12].includes(wide)) x.n = wide; used = 0; } });
+    shown.forEach(x => { ['s4', 's6', 's8', 's12'].forEach(c => x.p.classList.remove(c)); x.p.classList.add('s' + x.n); });
+    gridEl.replaceChildren(...shown.map(x => x.p));
   }
   // Anpassen: Reihenfolge, Größe und Sichtbarkeit aller Bausteine in einer übersichtlichen Liste (wirkt sofort)
   function openArrange() {
@@ -382,9 +375,9 @@ function ViewOverview(root) {
   arrange(); renderWatch();
 
   const alertsEl = h('div', { class: 'stack', style: 'gap:8px' });
-  root.append(hd, lampRow, alertsEl, h('div', { class: 'sp' }), gridEl);
+  root.classList.add('ov');
+  root.append(hd, pillRow, alertsEl, ringRow, gridEl);
 
-  function setLamp(id, kind, text) { const x = lm[id]; if (!x) return; x.l.className = 'lamp ' + (kind === 'off' ? '' : kind); x.v.textContent = text; }
   function draw() {
     if (!m || !m.mem) return;
     const lv = (v, w, b) => v >= b ? 'bad' : v >= w ? 'warn' : 'ok';
@@ -403,37 +396,44 @@ function ViewOverview(root) {
       st.bk = !bk.config.target ? ['warn', 'einrichten', 'Backup'] : lb.ok === false ? ['bad', 'Fehler', 'Backup'] : lb.ok === true || sn ? [(sn && Date.now() / 1000 - snapTs(sn) > 3 * 86400) ? 'warn' : 'ok', sn ? ago(snapTs(sn)) : 'ok', 'Backup'] : ['warn', 'noch keins', 'Backup'];
     }
     let bad = [], warn = [];
-    for (const k in st) { setLamp(k, st[k][0], st[k][1]); if (st[k][0] === 'bad') bad.push(st[k][2]); if (st[k][0] === 'warn') warn.push(st[k][2]); }
+    for (const k in st) { if (st[k][0] === 'bad') bad.push(st[k][2]); if (st[k][0] === 'warn') warn.push(st[k][2]); }
     (W.items || []).forEach(i => { if (i.state === 'bad') bad.push(i.name); });
     const items = [];                                                                      // alles, was der Server zu sagen hat, mit Erklärung
     const tileGo = { cpu: '#/overview', ram: '#/overview', disk: '#/disks', temp: '#/overview', hl: '#/disks', svc: '#/services', bk: '#/backup' };
     const tileTxt = { cpu: 'Der Prozessor ist stark ausgelastet.', ram: 'Der Arbeitsspeicher wird knapp.', disk: 'Eine Festplatte ist fast voll.', temp: 'Der Server wird heiß.', hl: 'Eine Festplatte wird schlechter. Mach ein Backup.', svc: 'Ein Dienst ist gestört. Siehe Dienste.', bk: 'Das Backup braucht Aufmerksamkeit.' };
-    for (const k in st) if (st[k][0] === 'bad' || st[k][0] === 'warn') items.push({ level: st[k][0], title: st[k][2] + ': ' + st[k][1], text: tileTxt[k] || '', go: tileGo[k] || '' });
+    for (const k in st) if (k === 'hl' && st[k][0] === 'bad') items.push({ level: st[k][0], title: st[k][2] + ': ' + st[k][1], text: tileTxt[k] || '', go: tileGo[k] || '' });
     (W.items || []).forEach(i => { if (i.state === 'bad') items.push({ level: 'bad', title: i.name + ' ist offline', text: i.kind === 'game' ? (i.msg || 'Der Server ist aus.') : 'Die Überwachungskarte meldet einen Ausfall.', go: i.kind === 'game' ? '#/games/' + i.target : '#watch' }); });
     (m.alerts || []).forEach(a => { items.push(a); if (a.level === 'bad') bad.push(a.title); else if (a.level === 'warn') warn.push(a.title); });
     items.sort((a, b) => (b.level === 'bad') - (a.level === 'bad') || (b.level === 'warn') - (a.level === 'warn'));
     alertsEl.replaceChildren(...items.map(a => h('div', { class: 'notice ' + (a.level === 'bad' ? 'bad' : a.level === 'warn' ? 'warn' : 'info') }, h('div', { class: 'row wrap' }, h('div', { class: 'grow', style: 'min-width:200px' }, h('b', null, a.title + '. '), a.text), a.go ? h('a', { class: 'btn grey sm', href: a.go === '#watch' ? '#/overview' : a.go, onclick: a.go === '#watch' ? (e => { e.preventDefault(); watchPlate.scrollIntoView({ behavior: 'smooth', block: 'center' }); watchPlate.classList.add('flash'); setTimeout(() => watchPlate.classList.remove('flash'), 1600); }) : null }, 'Ansehen') : null))));
-    alertsEl.style.marginTop = items.length ? '14px' : '0';
-    if (bad.length) { headLamp.className = 'lamp xl bad'; title.textContent = bad.length === 1 ? 'Eine Störung' : bad.length + ' Störungen'; sub.textContent = 'Sieh dir bitte an: ' + bad.join(', ') + '.'; }
-    else if (warn.length) { headLamp.className = 'lamp xl warn'; title.textContent = 'Läuft, aber…'; sub.textContent = 'Achte auf: ' + warn.join(', ') + '.'; }
-    else { headLamp.className = 'lamp xl ok'; title.textContent = 'Alles in Ordnung'; sub.textContent = m.info.host + ' läuft ohne Probleme. ' + m.nproc + ' Programme sind aktiv.'; }
+    const pills = [];
+    const pill = (k, label, btn) => { if (st[k]) pills.push({ level: st[k][0], label, value: st[k][1], btn, go: tileGo[k], tip: st[k][0] === 'ok' ? '' : tileTxt[k] }); };
+    if (st.bk) pill('bk', 'Backup', st.bk[1] === 'einrichten' ? 'Einrichten' : 'Ansehen');
+    if (st.disk[0] !== 'ok') pill('disk', 'Festplatten');
+    if (st.svc) pill('svc', 'Dienste');
+    if (st.hl) pill('hl', 'Plattenzustand');
+    drawPills(pills);
+    setRing('cpu', st.cpu[0], m.cpu, Math.round(m.cpu) + ' %', m.mhz && m.mhz.cores.length ? nf(m.mhz.cores.reduce((a, b) => a + b, 0) / m.mhz.cores.length / 1000, 2) + ' GHz' : m.ncpu + (m.ncpu === 1 ? ' Kern' : ' Kerne'));
+    setRing('ram', st.ram[0], ramP, Math.round(ramP) + ' %', 'von ' + fmtB(m.mem.total));
+    setRing('temp', st.temp[0], m.tmax == null ? 0 : m.tmax, m.tmax == null ? '–' : Math.round(m.tmax) + ' °C', m.tmax == null ? 'kein Sensor' : st.temp[0] === 'ok' ? 'normal' : 'heiß');
+    const full = m.disks.reduce((a, d) => (d.total && (!a || d.used / d.total > a.used / a.total)) ? d : a, null);
+    setRing('disk', st.disk[0], worst, Math.round(worst) + ' %', full ? fmtB(full.free) + ' frei' : '');
+    if (bad.length) { title.textContent = bad.length === 1 ? 'Eine Störung' : bad.length + ' Störungen'; sub.textContent = 'Sieh dir bitte an: ' + bad.join(', ') + '.'; }
+    else if (warn.length) { title.textContent = 'Läuft, aber…'; sub.textContent = 'Achte auf: ' + warn.join(', ') + '.'; }
+    else { title.textContent = 'Alles in Ordnung'; sub.textContent = m.info.host + ' läuft ohne Probleme. ' + m.nproc + ' Programme sind aktiv.'; }
     uptimeChip.textContent = 'läuft seit ' + fmtDur(m.uptime);
 
-    cpuBig.textContent = Math.round(m.cpu); cpuLed.set(m.cpu, { warn: 70, bad: 90 });
     cpuModel.textContent = (m.info.cpu_model || m.info.arch) + ' mit ' + m.ncpu + (m.ncpu === 1 ? ' Kern' : ' Kernen');
     loadT.textContent = 'Auslastung der letzten 1, 5 und 15 Minuten: ' + m.load.map(x => nf(x, 2)).join('   ');
     const mh = m.mhz;
     if (mh && mh.cores.length) {
-      const avg = mh.cores.reduce((a, b) => a + b, 0) / mh.cores.length, top = Math.max(...mh.cores), ghz = v => nf(v / 1000, 2) + ' GHz';
-      cpuMhzBig.textContent = nf(avg / 1000, 2); cpuMhzUnit.textContent = 'GHz'; cpuMhzBox.hidden = false;
+      const top = Math.max(...mh.cores), ghz = v => nf(v / 1000, 2) + ' GHz';
       cpuMhzT.textContent = 'Takt im Schnitt aller Kerne. Schnellster Kern: ' + ghz(top) + (mh.max ? ' von höchstens ' + ghz(mh.limit && mh.limit < mh.max ? mh.limit : mh.max) + (mh.limit && mh.limit < mh.max ? ' (Deckel gesetzt)' : '') : '') + '.';
-    } else cpuMhzBox.hidden = true;
+    } else cpuMhzT.textContent = '';
     if (cores.children.length !== m.cores.length) { cores.replaceChildren(...m.cores.map((_, i) => { const l = led(8, 'sm'); const c = h('div', { class: 'core' }, 'Kern ' + (i + 1), l); c.l = l; return c; })); }
     [...cores.children].forEach((c, i) => c.l.set(m.cores[i], { warn: 70, bad: 90 }));
 
-    const gb = m.mem.used / 1073741824;
-    ramBig.textContent = nf(gb, gb < 10 ? 1 : 0); ramOf.textContent = 'von ' + fmtB(m.mem.total) + ' belegt (' + Math.round(ramP) + ' %)';
-    ramLed.set(ramP, { warn: 80, bad: 92 });
+    ramOf.textContent = 'Arbeitsspeicher: ' + fmtB(m.mem.used) + ' von ' + fmtB(m.mem.total) + ' belegt (' + Math.round(ramP) + ' %)';
     if (m.mem.swap_total) { swapT.textContent = 'Auslagerung: ' + fmtB(m.mem.swap_used) + ' von ' + fmtB(m.mem.swap_total); swapLed.set(m.mem.swap_used / m.mem.swap_total * 100, { warn: 40, bad: 75 }); swapLed.hidden = false; }
     else { swapT.textContent = 'Keine Auslagerung eingerichtet.'; swapLed.hidden = true; }
 
@@ -472,8 +472,8 @@ function ViewOverview(root) {
     }
 
     const dSig = JSON.stringify(m.disks.map(d => [d.mount, Math.round((d.total ? d.used / d.total : 0) * 1000), Math.round(d.free / 1e8)]));
-    if (dSig !== diskSig) diskBox.replaceChildren(...(diskSig = dSig, m.disks.length ? m.disks.map(d => { const p = d.total ? d.used / d.total * 100 : 0, l = led(40, 'sm'); l.set(p, { warn: 80, bad: 92 });
-      return h('div', { style: 'margin-bottom:16px' }, h('div', { class: 'row' }, h('span', { class: 'nm grow' }, d.mount), h('span', { class: 'hint' }, fmtB(d.free) + ' frei von ' + fmtB(d.total))), l); }) : [h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')]));
+    if (dSig !== diskSig) diskBox.replaceChildren(...(diskSig = dSig, m.disks.length ? m.disks.map(d => { const p = d.total ? d.used / d.total * 100 : 0;
+      return h('div', { style: 'margin-bottom:12px' }, h('div', { class: 'row wrap', style: 'gap:4px 10px' }, h('span', { class: 'nm grow' }, d.mount), h('span', { class: 'hint' }, fmtB(d.free) + ' frei von ' + fmtB(d.total))), h('div', { class: 'hbar ' + (p > 92 ? 'bad' : p > 80 ? 'warn' : 'ok') }, h('i', { style: 'width:' + Math.max(2, p) + '%' }))); }) : [h('div', { class: 'empty' }, 'Keine Festplatten gefunden.')]));
 
     if (m.version && S.me && S.me.version && m.version !== S.me.version && !window.__reloading && !(() => { try { return Date.now() - +(sessionStorage.getItem('sp_rl') || 0) < 60000; } catch (e) { return false; } })()) {      // das ServerPanel wurde aktualisiert: die offene Seite hat noch den alten Code
       window.__reloading = true; try { sessionStorage.setItem('sp_rl', String(Date.now())); } catch (e) { /* egal */ } toast('Das ServerPanel wurde aktualisiert. Die Seite lädt neu …', 'ok'); setTimeout(() => location.reload(), 1200); return;
@@ -507,8 +507,8 @@ function ViewOverview(root) {
       const ecoWarn = !eco.on ? [] : [eco.failed.includes('cpu') ? 'Der Energiespar-Modus des Prozessors ließ sich auf diesem Server nicht setzen.' : '', eco.turbo === true || eco.failed.includes('turbo') ? 'Der Turbo-Takt ließ sich nicht abschalten (das Mainboard oder der Treiber erlaubt es nicht).' : '', eco.turbo === null ? 'Der Turbo-Takt lässt sich auf diesem Server nicht schalten.' : ''].filter(Boolean);
       pwEcoTxt.textContent = eco.on ? 'Ist an: Der Prozessor spart Energie, Festplatten schlafen, wenn sie nicht gebraucht werden.' + (ecoWarn.length ? ' ' + ecoWarn.join(' ') : ' Der Turbo-Takt ist aus.') + (eco.applied && eco.applied.length ? ' Zusätzlich aktiv: ' + eco.applied.join(', ') + '.' : '')
         : 'Ist aus. Einschalten: Prozessor ohne Turbo-Takt, Festplatten schlafen nach 2 bis 10 Minuten ohne Zugriff. Mehr unter Einstellungen.';
-      const sv = [h('div', { class: 'nm' }, 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')'),
-        h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
+      pwGain.textContent = 'Gespart: heute ' + fmtWh(eco.today.saved_wh) + ' (' + fmtEur(eco.today.saved_wh, eco.price) + '), insgesamt ' + fmtWh(eco.total.saved_wh) + ' (' + fmtEur(eco.total.saved_wh, eco.price) + ')';
+      const sv = [h('div', { class: 'hint' }, 'Festplatten-Schlaf: ' + fmtWh(eco.total.hdd_wh) + ' · Prozessor: ' + fmtWh(eco.total.cpu_wh) + ' · Öko-Modus lief ' + nf(eco.total.eco_h, 1) + ' Std.')];
       if (est) sv.push(h('div', { class: 'hint' }, 'Bei geschätzten Werten lässt sich nur der Festplatten-Schlaf berechnen.'));
       else if (eco.on && !eco.baseline_ready) sv.push(h('div', { class: 'hint' }, 'Für die Prozessor-Ersparnis fehlen Vergleichswerte: Schalte den Öko-Modus ein paar Stunden aus.'));
       else sv.push(h('div', { class: 'hint' }, 'Alles Schätzungen: Verglichen wird der Verbrauch mit und ohne Öko-Modus bei gleicher Auslastung.'));
@@ -519,11 +519,18 @@ function ViewOverview(root) {
       const hh = m.health;
       if (!hh.smartctl) hlBox.replaceChildren(...smartSetupNodes(hh));
       else if (!hh.disks.length) hlBox.replaceChildren(h('div', { class: 'empty' }, 'Keine Festplatten gefunden.'));
-      else hlBox.replaceChildren(...hh.disks.map(d => h('div', null,
-        h('div', { class: 'row' }, h('span', { class: 'nm grow' }, (d.model || d.dev) + ' ', h('span', { class: 'hint' }, '(' + d.dev + (d.type ? ' · ' + d.type : '') + ')')),
-          h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %'))),
-        healthBar(d.score, d.status),
-        h('div', { class: 'hint' }, (d.temp != null || d.asleep || (d.test && d.test.running) ? d.msg.replace(/\.$/, '') : d.msg) + (d.temp != null ? ' · ' + d.temp + ' °C' : '') + (d.asleep ? ' · schläft, Werte von der letzten Prüfung' : '') + (d.test && d.test.running ? ' · Selbsttest läuft (' + d.test.pct_done + ' %)' : '')))));
+      else {
+        // eine Zeile je Platte; Text nur, wenn es etwas zu sagen gibt. Bei vielen Platten zuerst die auffälligen, der Rest zum Aufklappen.
+        const rank = { bad: 0, warn: 1, unknown: 2, ok: 3 };
+        const row = d => h('div', null,
+          h('div', { class: 'row wrap', style: 'gap:4px 10px' }, h('span', { class: 'grow' }, (d.model || d.dev) + ' ', h('span', { class: 'hint' }, '(' + d.dev + (d.type ? ' · ' + d.type : '') + ')' + (d.temp != null ? ' · ' + d.temp + ' °C' : ''))),
+            h('span', { class: 'chip ' + HEALTH_CLS[d.status] }, HEALTH_TXT[d.status] + (d.score == null ? '' : ' · ' + d.score + ' %'))),
+          d.status !== 'ok' || d.asleep || (d.test && d.test.running) ? h('div', { class: 'hint' }, (d.asleep || (d.test && d.test.running) ? d.msg.replace(/\.$/, '') : d.msg) + (d.asleep ? ' · schläft, Werte von der letzten Prüfung' : '') + (d.test && d.test.running ? ' · Selbsttest läuft (' + d.test.pct_done + ' %)' : '')) : null);
+        const list = [...hh.disks].sort((a, b) => rank[a.status] - rank[b.status]), more = list.slice(4);
+        const det = more.length ? h('details', { class: 'adv', open: hlOpen }, h('summary', null, 'Alle Platten (' + list.length + ')'), h('div', { class: 'advb stack', style: 'gap:10px' }, ...more.map(row))) : null;
+        if (det) det.addEventListener('toggle', () => { hlOpen = det.open; });
+        hlBox.replaceChildren(...list.slice(0, 4).map(row), ...(det ? [det] : []));
+      }
     }
 
     const procs = (sortBy === 'cpu' ? m.top_cpu : m.top_mem);

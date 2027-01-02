@@ -25,33 +25,82 @@ async function webMakeZip(list, onStep) {                       // list: [{ path
   return new Blob([...parts, ...central, end], { type: 'application/zip' });
 }
 
+// Wo liegt in einer Dateiliste die Startseite? Liefert den Ordner davor ('' = ganz oben) oder null. Gleiche Suche wie auf dem Server (ZIP).
+function webSiteRoot(list) {
+  const parts = list.map(e => e.path.split('/'));
+  for (let n = 0; n <= 3; n++) {
+    if (parts.some(p => p.length === n + 1 && (p[n] === 'index.html' || p[n] === 'index.htm'))) return parts[0].slice(0, n).join('/');
+    if (!parts.every(p => p.length > n + 1 && p[n] === parts[0][n])) break;
+  }
+  return null;
+}
+
+function webAsk(title, text, opts) {                            // Dialog mit mehreren Antworten; liefert den Wert oder null
+  return new Promise(res => {
+    let val = null;
+    const d = dialog(title, h('p', null, text), [h('button', { class: 'btn grey', onclick: () => d.close() }, 'Abbrechen'), ...opts.map(([v, t, c]) => h('button', { class: 'btn ' + c, onclick: () => { val = v; d.close(); } }, t))]);
+    d.addEventListener('close', () => res(val));
+  });
+}
+
 // Lädt einen Ordner in den Ordner `folder` der Webseite `sid`. entries: [{ path: 'ordner/unter/datei.html', file }].
+// Liegt eine Startseite darin und ist das Ziel der Hauptordner, wird der Inhalt des Ordners zur Webseite (sonst kommt er als Unterordner dazu).
 // Liefert true, wenn etwas hochgeladen wurde. Gleiche Dateinamen werden überschrieben.
 async function webUploadFolder(sid, folder, entries) {
-  const okName = /^[A-Za-z0-9_+()äöüÄÖÜß\-][A-Za-z0-9._+() äöüÄÖÜß\-]{0,99}$/, blocked = /\.(php\d?|phtml|phps|cgi|asp|aspx|jsp)$/i;
+  const okName = /^(?!\.)[^\x00-\x1f\x7f\/\\<>:"|?*]{1,200}$/, blocked = /\.(php\d?|phtml|phps|cgi|asp|aspx|jsp)$/i;
   const use = [], skip = [];
   for (const e of entries) {
     const parts = e.path.split('/');
     if (parts.some(p => p.startsWith('.'))) skip.push(e.path + ' (versteckt)');
     else if (blocked.test(e.path)) skip.push(e.path + ' (Programmdatei)');
-    else if (parts.length > 11 || parts.some(p => !okName.test(p))) skip.push(e.path + ' (Name nicht erlaubt)');
+    else if (parts.length > 30 || parts.some(p => !okName.test(p))) skip.push(e.path + ' (Name nicht erlaubt)');
     else use.push(e);
   }
   const total = use.reduce((a, e) => a + e.file.size, 0);
   if (!use.length) { toast('In diesem Ordner gibt es nichts, was hochgeladen werden darf.', 'bad'); return false; }
   if (use.length > 20000 || total > 500 * 1024 * 1024) { toast('Der Ordner ist zu groß für den direkten Upload (höchstens 20.000 Dateien und 500 MB). Packe ihn als ZIP und lade das ZIP hoch.', 'bad'); return false; }
-  const top = use[0].path.split('/')[0];
+  const first = use[0].path.split('/')[0];
+  const top = use.every(e => e.path.startsWith(first + '/')) ? first : '';
+  const what = top ? 'Ordner „' + top + '“' : 'Auswahl';
   const skipNote = skip.length ? ' Nicht hochgeladen (' + skip.length + '): ' + skip.slice(0, 5).join(', ') + (skip.length > 5 ? ' …' : '') : '';
-  if (!await confirmBox('Ordner „' + top + '“ hochladen?', use.length + ' Dateien (' + fmtB(total) + ') kommen in „' + (folder || 'Hauptordner') + '“. Gleiche Dateinamen werden überschrieben.' + skipNote, 'Hochladen', 'blue')) return false;
+  const count = use.length + ' Dateien (' + fmtB(total) + ').';
+  let how = 'sub';
+  if (!folder && webSiteRoot(use) !== null) {
+    how = await webAsk(what + ' hochladen', count + ' Darin liegt eine Startseite. „Als Webseite übernehmen“ ersetzt die jetzige Seite, die bisherige Version bleibt als Sicherung.' + skipNote,
+      [...(top ? [['sub', 'Nur als Unterordner', 'grey']] : []), ['merge', 'Dazulegen', 'grey'], ['replace', 'Als Webseite übernehmen', 'go']]);
+    if (!how) return false;
+  } else if (!await confirmBox(what + ' hochladen?', count + ' Ziel: „' + (folder || 'Hauptordner') + '“. Gleiche Dateinamen werden überschrieben.' + skipNote, 'Hochladen', 'blue')) return false;
   try {
     toast('Ordner wird gepackt …', 'info');
     const blob = await webMakeZip(use);
-    toast('Lade „' + top + '“ hoch …', 'info');
+    toast('Wird hochgeladen …', 'info');
     const up = await webUpload(new File([blob], 'ordner.zip'), () => { });
-    await api('/api/web/deploy', { id: sid, upload: up, name: 'ordner.zip', folder, mode: 'merge', keep: true });
-    toast('Fertig: Ordner „' + top + '“ hochgeladen (' + use.length + ' Dateien).', 'ok');
+    await api('/api/web/deploy', { id: sid, upload: up, name: 'ordner.zip', folder, mode: how === 'replace' ? 'replace' : 'merge', keep: how === 'sub' });
+    toast('Fertig: ' + use.length + ' Dateien hochgeladen.', 'ok');
     return true;
   } catch (e) { fail(e); return false; }
+}
+
+// Hineingezogenes lesen: sind Ordner dabei, alle Dateien samt Pfad einsammeln, sonst nur die Dateien.
+async function webDropRead(dt) {
+  const roots = [...(dt.items || [])].map(i => i.kind === 'file' && i.webkitGetAsEntry ? i.webkitGetAsEntry() : null).filter(Boolean);
+  const files = [...dt.files];                                  // sofort holen: nach dem ersten „await“ ist die Liste leer
+  if (!roots.some(r => r.isDirectory)) return { files };
+  const entries = [];
+  const walk = async (e, pre) => {
+    if (entries.length > 20000) return;
+    if (e.isFile) entries.push({ path: pre + e.name, file: await new Promise((res, rej) => e.file(res, rej)) });
+    else {
+      const rd = e.createReader();
+      for (;;) {                                                // der Browser liefert höchstens 100 Einträge auf einmal
+        const part = await new Promise((res, rej) => rd.readEntries(res, rej));
+        if (!part.length || entries.length > 20000) break;
+        for (const c of part) await walk(c, pre + e.name + '/');
+      }
+    }
+  };
+  for (const r of roots) await walk(r, '');
+  return { entries };
 }
 
 async function webDownload(sid, path) {                         // path '' = die ganze Webseite als ZIP

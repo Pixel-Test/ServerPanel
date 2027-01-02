@@ -16,7 +16,8 @@ WEB_SITE_MAX = 2 * 1024 ** 3
 WEB_FW_ID = "5e8b1c74"
 WEB_LOCK = threading.RLock()
 WEB_HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
-WEB_NAME_RE = re.compile(r"^[A-Za-z0-9_+()äöüÄÖÜß\-][A-Za-z0-9._+() äöüÄÖÜß\-]{0,99}$")
+WEB_NAME_RE = re.compile(r"^(?!\.)[^\x00-\x1f\x7f/\\<>:\"|?*]{1,200}\Z")                # Namen für neue Dateien
+WEB_SEG_RE = re.compile(r"^(?!\.)[^\x00-\x1f\x7f/]{1,255}\Z")                          # vorhandene Dateien (auch aus ZIPs) müssen erreichbar bleiben
 WEB_BLOCK_EXT = (".php", ".php3", ".php4", ".php5", ".php7", ".php8", ".phtml", ".phps", ".cgi", ".asp", ".aspx", ".jsp")
 WEB_TEXT_EXT = (".html", ".htm", ".css", ".js", ".json", ".txt", ".xml", ".svg", ".md", ".webmanifest", ".csv")
 WEB_LOCAL_TLD = (".local", ".lan", ".home", ".internal", ".localdomain", ".fritz.box", ".intranet", ".private", ".test", ".example", ".invalid", ".localhost")
@@ -130,11 +131,13 @@ def web_site_clean(b, old, others):
             port = int(b.get("proxy_port"))
         except (TypeError, ValueError):
             raise ApiError("Bitte den Port des Programms angeben, zu dem weitergeleitet wird.")
-        if not 1 <= port <= 65535 or port in (PORT, 80, 443):
+        if not 1 <= port <= 65535 or port in (PORT, 80, 443, WT_PORT):
             raise ApiError("Dieser Port ist nicht erlaubt (nicht der des ServerPanels und nicht 80 oder 443).")
     auth = dict((old or {}).get("auth") or {})
     if b.get("auth_off") is True:
         auth = {}
+    elif not str(b.get("auth_user") or "").strip() and (str(b.get("auth_pass") or "") or ("auth_user" in b and auth.get("hash"))):
+        raise ApiError("Bitte auch einen Benutzernamen eingeben. Zum Ausschalten gibt es den Knopf „Passwortschutz ausschalten“.")
     elif str(b.get("auth_user") or "").strip():
         u = str(b["auth_user"]).strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,32}", u):
@@ -558,6 +561,7 @@ def api_web_site_delete(req):
         sites = dict(web_cfg()["sites"])
         sites.pop(s["id"], None)
         web_commit(sites)
+        wk_forget_site(s["id"])
         if s.get("quick"):
             wt_remove_unit(wt_qname(s["id"]))
         if s.get("https") and web_certbot():

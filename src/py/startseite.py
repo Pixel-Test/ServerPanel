@@ -2,13 +2,29 @@
 # Anordnung der Startseite: welche Kacheln und Karten wo erscheinen.
 
 # ---------------------------------------------------------------- Anordnung der Startseite
-LAYOUT_IDS = ["watch", "cpu", "ram", "hist", "net", "temp", "disk", "health", "pwr", "nas", "proc"]
+LAYOUT_IDS = ["watch", "disk", "perf", "pwr", "net", "temp", "nas", "proc"]
+LAYOUT_OLD = {"cpu": "perf", "ram": "perf", "hist": "perf", "health": "disk"}   # Karten bis Release 2026110203
 LAYOUT_SIZES = (4, 6, 8, 12)                                          # Breite in Zwölfteln: ein Drittel, halb, zwei Drittel, ganz
+
+
+def layout_upgrade(l):
+    """Macht aus einer Anordnung mit den alten Karten eine neue: Reihenfolge und Breiten beginnen beim neuen Standard,
+    ausgeblendet bleibt eine Karte, wenn alles ausgeblendet war, was jetzt in ihr steckt."""
+    order, hidden = l.get("order") or [], l.get("hidden") or []
+    if not any(x in LAYOUT_OLD for x in list(order) + list(hidden)):
+        return l
+    gone = []
+    for new in LAYOUT_IDS:
+        parts = [o for o, n in LAYOUT_OLD.items() if n == new] + ([new] if new == "disk" else [])
+        if all(x in hidden for x in (parts or [new])):
+            gone.append(new)
+    keep_nas = ["nas"] if "nas" in order else []                     # wer die NAS-Karte schon hatte, behält sie
+    return {"order": [x for x in LAYOUT_IDS if x != "nas" or keep_nas], "hidden": gone, "sizes": {}}
 
 
 def layout_get():
     with cfg_lock:
-        l = CFG.get("layout") or {}
+        l = layout_upgrade(CFG.get("layout") or {})
     order = [x for x in l.get("order", []) if x in LAYOUT_IDS]
     for i, x in enumerate(LAYOUT_IDS):                            # neue Bausteine kommen hinter ihren Vorgänger aus der Standard-Reihenfolge
         if x not in order:

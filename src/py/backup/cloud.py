@@ -55,6 +55,13 @@ def rclone_version():
     return m.group(1) if rc == 0 and m else ""
 
 
+def cloud_forget():
+    """Ergebnisse gehören zu einer bestimmten Cloud: nach Trennen oder neu Verbinden nicht weiter anzeigen."""
+    cloud_last["upload"] = {"ok": None, "msg": "", "time": ""}
+    cloud_last["restore"] = {"ok": None, "msg": "", "time": "", "dest": ""}
+    CLOUD["last_upload"] = {}
+
+
 def cloud_connected():
     return bool(CLOUD.get("type")) and os.path.isfile(CLOUD_CONF)
 
@@ -269,7 +276,7 @@ def api_cloud_connect(req):
             raise ApiError("Bitte einen Cloud-Dienst wählen.")
         path = cloud_path(b.get("path") or "serverpanel-backup")
         enc = bool(b.get("encrypt", True))
-        if not enc and not b.get("confirm_plain"):
+        if not enc and not b.get("confirm_plain") and not b.get("restore_only"):          # beim Zurückholen wird nichts hochgeladen
             raise ApiError("Bitte bestätige, dass die Dateien unverschlüsselt in die Cloud gehen.")
         only = bool(b.get("restore_only"))                                    # Notfall: nur mit einem schon vorhandenen Backup verbinden
         key, shown = "", ""
@@ -294,6 +301,7 @@ def api_cloud_connect(req):
                 pass
         with cloud_cfg_lock:
             CLOUD.update(type=t, label=label, path=path, encrypt=enc)
+            cloud_forget()
             n = datetime.now()                                       # gerade erst verbunden: nicht sofort losladen, erst zur eingestellten Uhrzeit (oder auf Knopfdruck)
             CLOUD["last_auto_date"] = n.strftime("%Y-%m-%d") if n.strftime("%H:%M") >= CLOUD["schedule_time"] else ""
             if only:                                                 # nach einem Notfall nicht sofort das (noch leere) neue System über das Backup laden: erst später von Hand einschalten
@@ -316,6 +324,7 @@ def api_cloud_disconnect(req):
         except OSError:
             pass
     cloud_load()
+    cloud_forget()
     audit(req.user, "Cloud-Backup getrennt (die Dateien in der Cloud bleiben)")
     return {"ok": True}
 
@@ -486,7 +495,7 @@ def cloud_upload_manifest(srcs, ex):
     os.close(fd)
     try:
         try:
-            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+            os.setpriority(os.PRIO_PROCESS, 0, 19)
         except (OSError, AttributeError):
             pass
         n = cloud_manifest(srcs, ex, tmp)
@@ -599,6 +608,9 @@ def do_cloud_upload(trigger, locked=False):
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         done_b = done_f = 0
         errors, skipped = [], []
+        if not full:
+            skipped += [f"{s}: Ordner gibt es nicht (übersprungen)" for s in cfg.get("sources", []) if not os.path.lexists(s)]
+        absent = len(skipped)
         cur = {"b": 0, "tb": 0, "f": 0, "tf": 0}
 
         def on_stats(s):
@@ -636,8 +648,10 @@ def do_cloud_upload(trigger, locked=False):
             done_f += cur["f"]
             if rc != 0:
                 errors.append(f"{s}: " + (errs[-1] if errs else f"Fehler {rc}"))
-        if errors and len(errors) >= len(srcs) - len(skipped):
+        if errors and len(errors) >= len(srcs) - (len(skipped) - absent):
             raise RuntimeError(errors[0])
+        if len(skipped) - absent >= len(srcs):
+            raise RuntimeError("Es wurde nichts gesichert: " + skipped[absent])
         if not cloud_proc["cancel"]:
             try:
                 cloud_job["src"] = "Besitzer und Rechte"
@@ -717,10 +731,16 @@ def cloud_scheduler():
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
             if on and cloud_connected() and lastd != today and now.strftime("%H:%M") >= at:
-                with cloud_cfg_lock:
-                    CLOUD["last_auto_date"] = today
-                    cloud_save()
-                do_cloud_upload("automatisch")
+                if not cloud_lock.acquire(blocking=False):             # gerade belegt: später noch einmal versuchen
+                    continue
+                try:
+                    with cloud_cfg_lock:
+                        CLOUD["last_auto_date"] = today
+                        cloud_save()
+                except Exception:
+                    cloud_lock.release()
+                    raise
+                do_cloud_upload("automatisch", locked=True)
         except Exception as e:
             blog(f"Cloud-Zeitplan-Fehler: {e}")
 
@@ -805,7 +825,7 @@ def _do_cloud_restore(user, snap, sub, dest, is_dir):
     finally:
         cloud_job["running"] = False
         cloud_lock.release()
-        notify_restore()
+        notify_restore(cloud_last["restore"])
 
 
 def api_cloud_restore(req):

@@ -65,7 +65,7 @@ def settings_import(d, user):
                 pass                                                         # ohne updatedb (Dateisuche) gibt es hier nichts zu tun
         step("Backup-Zeitplan und Ordner", f)
     if "layout" in d:
-        step("Anordnung der Startseite", lambda: api_layout_save(req({k: as_dict(d["layout"]).get(k) for k in ("order", "hidden", "sizes")})))
+        step("Anordnung der Startseite", lambda: api_layout_save(req(layout_upgrade({"order": as_dict(d["layout"]).get("order") or [], "hidden": as_dict(d["layout"]).get("hidden") or [], "sizes": as_dict(d["layout"]).get("sizes") or {}}))))
     if "health" in d:
         step("Zeit der Festplatten-Prüfung", lambda: api_disks_schedule(req({"time": as_dict(d["health"]).get("time", "")})))
     if "watches" in d:

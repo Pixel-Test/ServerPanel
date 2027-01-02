@@ -223,8 +223,8 @@ def check_alerts():
         pass
 
 
-def notify_restore():
-    r = last.get("restore") or {}
+def notify_restore(r=None):
+    r = r or last.get("restore") or {}
     if r.get("ok"):
         notify("restore", "✅ Wiederherstellung fertig. " + r.get("msg", "") + (" Bitte den Server neu starten." if r.get("needs_reboot") else ""))
     else:

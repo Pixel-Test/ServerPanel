@@ -2,7 +2,7 @@
 /* ===================== Seite: Server ===================== */
 function ViewServer(root) {
   const updBox = h('div', { class: 'stack' }), setBox = h('div', { class: 'stack' }), fanBox = h('div', { class: 'stack' }), verBox = h('div', { class: 'stack' });
-  const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), logBox = h('div', { class: 'logbox well', style: 'max-height:360px' });
+  const gamesBox = h('div', { class: 'stack' }), kv = h('dl', { class: 'kv' }), hddBox = h('div', { class: 'stack' }), tgBox = h('div', { class: 'stack' }), verlauf = verlaufView();
   const langBox = h('div', { class: 'stack' });
   const srvOpen = {};                                           // nur in dieser Ansicht gemerkt: nach Neu laden oder erneutem Aufrufen ist alles zugeklappt
   const fold = (key, title, id, ...body) => {                                   // ein Bereich, der sich auf- und zuklappen lässt und zugeklappt eine Kurzinfo zeigt
@@ -12,7 +12,8 @@ function ViewServer(root) {
     return { el: det, sum: sumEl };
   };
   const F = { lang: fold('lang', 'Sprache / Language', 'p-lang', langBox), fan: fold('fan', 'Lüftersteuerung', 'p-fan', fanBox), hdd: fold('hdd', 'Festplatten schlafen legen', 'p-hdd', hddBox),
-    games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', logBox) };
+    games: fold('games', 'Menü und Spiele-Server', 'p-games', gamesBox), ver: fold('ver', 'Neue ServerPanel-Version', 'p-ver', verBox), upd: fold('upd', 'Updates', 'p-upd', updBox), set: fold('set', 'Einstellungen sichern', 'p-set', setBox), tg: fold('tg', 'Meldungen aufs Handy (Telegram)', 'p-tg', tgBox), log: fold('log', 'Aktivitäten', 'p-log', verlauf.el) };
+  F.log.el.addEventListener('toggle', () => { if (F.log.el.open) verlauf.load(); });
   const sum = (k, t) => { F[k].sum.textContent = t; };
   sum('set', 'Komplett-Sicherung mit Passwort');
   (function drawLang() {
@@ -349,8 +350,9 @@ function ViewServer(root) {
   async function load() {
     try {
       const d = await api('/api/server'); kv.replaceChildren(...[['Name', d.host], ['System', d.os || '–'], ['Kernel', d.kernel], ['Prozessor', d.cpu_model || d.arch], ['Angemeldet', d.sessions + (d.sessions === 1 ? ' Sitzung' : ' Sitzungen')], ['ServerPanel', 'Version ' + d.version]].flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
-      logBox.textContent = d.log.slice().reverse().join('\n') || 'Noch nichts passiert.';
-      sum('log', d.log.length ? d.log.length + (d.log.length === 1 ? ' Eintrag' : ' Einträge') : 'noch nichts passiert');
+      const last = d.log[d.log.length - 1] || '';
+      sum('log', last ? 'letzter Eintrag ' + verlaufWhen(last.slice(0, 19)) : 'noch nichts passiert');
+      if (F.log.el.open) verlauf.load(last + I18N.lang);
     } catch (e) { fail(e); }
   }
   load(); loadHdd(); loadTg(); loadUpd(); drawSet(); loadFan(); loadVer();
